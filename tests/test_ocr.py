@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import requests
 from bs4 import BeautifulSoup
 
-from api import decode, vision_ocr as vision
+from api import decode, ocr, vision_ocr as vision
 from api.answer import _apply_ocr_to_title_if_needed
 
 
@@ -97,16 +97,16 @@ class OCRPipelineTests(unittest.TestCase):
         self.session.get.return_value = image_response()
         self.result = Mock(return_value=vision.OCRResult("recognized", success=True))
         patches = [
-            patch.object(decode, "_OCR_URL_CACHE", OrderedDict()),
-            patch.object(decode, "_OCR_CONTENT_CACHE", OrderedDict()),
-            patch.object(decode, "_OCR_PERSISTENT_CACHE", None),
-            patch.object(decode.time, "monotonic", side_effect=lambda: self.clock[0]),
-            patch.object(decode, "get_current_session", return_value=self.session),
-            patch.object(decode, "vision_ocr_result", self.result),
-            patch.object(decode, "_PADDLE_OCR_ENGINE", None),
-            patch.object(decode, "_PADDLE_OCR_INITIALIZED", False),
-            patch.object(decode, "_PADDLE_OCR_DEVICE", None),
-            patch.object(decode, "_PADDLE_OCR_RETRY_AT", 0.0),
+            patch.object(ocr, "_OCR_URL_CACHE", OrderedDict()),
+            patch.object(ocr, "_OCR_CONTENT_CACHE", OrderedDict()),
+            patch.object(ocr, "_OCR_PERSISTENT_CACHE", None),
+            patch.object(ocr.time, "monotonic", side_effect=lambda: self.clock[0]),
+            patch.object(ocr, "get_current_session", return_value=self.session),
+            patch.object(ocr, "vision_ocr_result", self.result),
+            patch.object(ocr, "_PADDLE_OCR_ENGINE", None),
+            patch.object(ocr, "_PADDLE_OCR_INITIALIZED", False),
+            patch.object(ocr, "_PADDLE_OCR_DEVICE", None),
+            patch.object(ocr, "_PADDLE_OCR_RETRY_AT", 0.0),
             patch.dict(os.environ, {}, clear=True),
         ]
         for current in patches:
@@ -117,10 +117,10 @@ class OCRPipelineTests(unittest.TestCase):
         self.addCleanup(self.context.__exit__, None, None, None)
 
     def test_url_and_content_cache_reuse_recognition_and_borrow_account_session(self):
-        with patch("api.decode.requests.Session") as new_session:
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL + "?same-image=1"), "recognized")
+        with patch("api.ocr.requests.Session") as new_session:
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL + "?same-image=1"), "recognized")
         self.assertEqual(self.session.get.call_count, 2)
         self.result.assert_called_once()
         new_session.assert_not_called()
@@ -134,60 +134,60 @@ class OCRPipelineTests(unittest.TestCase):
                    dict(REMOTE_CONFIG, prompt="another prompt")]
         for config in configs:
             with vision.ocr_context(config):
-                self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
+                self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
         self.assertEqual(self.result.call_count, len(configs))
 
     def test_url_cache_does_not_cross_account_sessions(self):
         second_session = Mock()
         second_session.get.return_value = image_response(b"second-account-image")
         self.result.side_effect = [vision.OCRResult("first", True), vision.OCRResult("second", True)]
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "first")
-        with patch.object(decode, "get_current_session", return_value=second_session):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "second")
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "first")
+        with patch.object(ocr, "get_current_session", return_value=second_session):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "second")
         self.assertEqual(self.result.call_count, 2)
 
     def test_independent_download_closes_its_session_without_loading_cookies(self):
-        with patch.object(decode, "get_current_session", return_value=None), \
-                patch("api.decode.requests.Session", return_value=self.session), \
+        with patch.object(ocr, "get_current_session", return_value=None), \
+                patch("api.ocr.requests.Session", return_value=self.session), \
                 patch("api.cookies.use_cookies") as cookies:
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
         self.session.close.assert_called_once()
         cookies.assert_not_called()
         self.session.cookies.update.assert_not_called()
 
     def test_independent_session_is_closed_after_download_failure(self):
         self.session.get.side_effect = requests.Timeout("offline timeout")
-        with patch.object(decode, "get_current_session", return_value=None), \
-                patch("api.decode.requests.Session", return_value=self.session):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        with patch.object(ocr, "get_current_session", return_value=None), \
+                patch("api.ocr.requests.Session", return_value=self.session):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.session.close.assert_called_once()
 
     def test_download_failure_has_short_retry_window(self):
         self.session.get.side_effect = [requests.Timeout("offline timeout"), image_response()]
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.clock[0] += 1
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.assertEqual(self.session.get.call_count, 1)
-        self.clock[0] += decode._OCR_FAILURE_TTL
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
+        self.clock[0] += ocr._OCR_FAILURE_TTL
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
         self.assertEqual(self.session.get.call_count, 2)
 
     def test_remote_failure_is_retried_without_permanent_empty_cache(self):
         self.result.side_effect = [vision.OCRResult(), vision.OCRResult("recovered", True)]
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.assertEqual(self.result.call_count, 1)
-        self.clock[0] += decode._OCR_FAILURE_TTL + 1
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recovered")
+        self.clock[0] += ocr._OCR_FAILURE_TTL + 1
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recovered")
 
     def test_successful_empty_recognition_has_finite_longer_cache_window(self):
         self.result.return_value = vision.OCRResult("", True)
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
-        self.clock[0] += decode._OCR_FAILURE_TTL + 1
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
+        self.clock[0] += ocr._OCR_FAILURE_TTL + 1
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.assertEqual(self.result.call_count, 1)
-        self.clock[0] += decode._OCR_EMPTY_TTL
-        self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        self.clock[0] += ocr._OCR_EMPTY_TTL
+        self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.assertEqual(self.result.call_count, 2)
 
     def test_concurrent_requests_for_one_image_recognize_once(self):
@@ -196,7 +196,7 @@ class OCRPipelineTests(unittest.TestCase):
         def recognize(_):
             with vision.ocr_context(REMOTE_CONFIG):
                 barrier.wait(5)
-                return decode._ocr_image_to_text(IMAGE_URL)
+                return ocr._ocr_image_to_text(IMAGE_URL)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             self.assertEqual(list(pool.map(recognize, range(8))), ["recognized"] * 8)
@@ -204,34 +204,34 @@ class OCRPipelineTests(unittest.TestCase):
         self.result.assert_called_once()
 
     def test_cache_capacity_is_bounded(self):
-        with patch.object(decode, "_OCR_CACHE_MAXSIZE", 3):
+        with patch.object(ocr, "_OCR_CACHE_MAXSIZE", 3):
             for index in range(8):
                 self.session.get.return_value = image_response(str(index).encode())
-                decode._ocr_image_to_text(IMAGE_URL + str(index))
-            self.assertLessEqual(len(decode._OCR_URL_CACHE), 3)
-            self.assertLessEqual(len(decode._OCR_CONTENT_CACHE), 3)
+                ocr._ocr_image_to_text(IMAGE_URL + str(index))
+            self.assertLessEqual(len(ocr._OCR_URL_CACHE), 3)
+            self.assertLessEqual(len(ocr._OCR_CONTENT_CACHE), 3)
 
     def test_paddle_initialization_failure_backs_off_even_for_forced_device(self):
-        with patch.object(decode, "_import_paddle_ocr_class", side_effect=ImportError("offline missing paddle")) as load:
-            self.assertIsNone(decode._init_paddle_ocr())
-            self.assertIsNone(decode._init_paddle_ocr())
-            self.assertIsNone(decode._init_paddle_ocr(preferred_device="cpu"))
+        with patch.object(ocr, "_import_paddle_ocr_class", side_effect=ImportError("offline missing paddle")) as load:
+            self.assertIsNone(ocr._init_paddle_ocr())
+            self.assertIsNone(ocr._init_paddle_ocr())
+            self.assertIsNone(ocr._init_paddle_ocr(preferred_device="cpu"))
             self.assertEqual(load.call_count, 1)
-            self.clock[0] += decode._PADDLE_OCR_RETRY_SECONDS + 1
-            self.assertIsNone(decode._init_paddle_ocr())
+            self.clock[0] += ocr._PADDLE_OCR_RETRY_SECONDS + 1
+            self.assertIsNone(ocr._init_paddle_ocr())
             self.assertEqual(load.call_count, 2)
 
     def test_concurrent_paddle_initialization_constructs_only_one_engine(self):
         engine = object()
         constructor = Mock(return_value=engine)
-        with patch.object(decode, "_import_paddle_ocr_class", return_value=constructor):
+        with patch.object(ocr, "_import_paddle_ocr_class", return_value=constructor):
             with ThreadPoolExecutor(max_workers=8) as pool:
-                self.assertTrue(all(result is engine for result in pool.map(lambda _: decode._init_paddle_ocr(), range(8))))
+                self.assertTrue(all(result is engine for result in pool.map(lambda _: ocr._init_paddle_ocr(), range(8))))
         constructor.assert_called_once()
 
     def test_explicitly_disabled_ocr_does_not_download_or_initialize(self):
-        with vision.ocr_context({}), patch.object(decode, "_init_paddle_ocr") as initialize:
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        with vision.ocr_context({}), patch.object(ocr, "_init_paddle_ocr") as initialize:
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.session.get.assert_not_called()
         initialize.assert_not_called()
 
@@ -240,12 +240,12 @@ class OCRPipelineTests(unittest.TestCase):
         engine.predict.return_value = [{"rec_texts": ["x=1", "y=2"]}]
         image = object()
         with vision.ocr_context({"enable_local": True}), \
-                patch.object(decode, "PIL_AVAILABLE", True), \
-                patch.object(decode, "NUMPY_AVAILABLE", True), \
-                patch.object(decode, "_init_paddle_ocr", return_value=engine), \
-                patch.object(decode, "_preprocess_image_for_ocr", return_value=image) as preprocess:
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "x=1 y=2")
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "x=1 y=2")
+                patch.object(ocr, "PIL_AVAILABLE", True), \
+                patch.object(ocr, "NUMPY_AVAILABLE", True), \
+                patch.object(ocr, "_init_paddle_ocr", return_value=engine), \
+                patch.object(ocr, "_preprocess_image_for_ocr", return_value=image) as preprocess:
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "x=1 y=2")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "x=1 y=2")
         preprocess.assert_called_once()
         self.assertIs(engine.predict.call_args.args[0], image)
         self.result.assert_not_called()
@@ -256,12 +256,12 @@ class OCRPipelineTests(unittest.TestCase):
         cpu.predict.return_value = [{"rec_texts": ["CPU answer"]}]
         image = object()
         with vision.ocr_context({"enable_local": True}), \
-                patch.object(decode, "PIL_AVAILABLE", True), \
-                patch.object(decode, "NUMPY_AVAILABLE", True), \
-                patch.object(decode, "_PADDLE_OCR_DEVICE", "gpu"), \
-                patch.object(decode, "_init_paddle_ocr", side_effect=[gpu, cpu]) as initialize, \
-                patch.object(decode, "_preprocess_image_for_ocr", return_value=image):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "CPU answer")
+                patch.object(ocr, "PIL_AVAILABLE", True), \
+                patch.object(ocr, "NUMPY_AVAILABLE", True), \
+                patch.object(ocr, "_PADDLE_OCR_DEVICE", "gpu"), \
+                patch.object(ocr, "_init_paddle_ocr", side_effect=[gpu, cpu]) as initialize, \
+                patch.object(ocr, "_preprocess_image_for_ocr", return_value=image):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "CPU answer")
         self.assertEqual(initialize.call_count, 2)
         self.assertEqual(initialize.call_args.kwargs, {"preferred_device": "cpu"})
         self.assertIs(cpu.predict.call_args.args[0], image)
@@ -269,10 +269,10 @@ class OCRPipelineTests(unittest.TestCase):
     def test_parse_then_query_does_not_repeat_failed_model_initialization(self):
         title = BeautifulSoup(f'<div>formula<img src="{IMAGE_URL}"></div>', "html.parser").div
         with vision.ocr_context({"enable_local": True}), \
-                patch.object(decode, "_import_paddle_ocr_class", side_effect=ImportError("offline missing paddle")) as load:
+                patch.object(ocr, "_import_paddle_ocr_class", side_effect=ImportError("offline missing paddle")) as load:
             info = {"title": decode._extract_title(title)}
             _apply_ocr_to_title_if_needed(info)
-            decode._ocr_image_to_text(IMAGE_URL + "?next-image=1")
+            ocr._ocr_image_to_text(IMAGE_URL + "?next-image=1")
             self.assertEqual(load.call_count, 1)
             self.assertIn(IMAGE_URL, info["title"])
             self.assertEqual(self.session.get.call_count, 2)
@@ -282,10 +282,10 @@ class OCRPipelineTests(unittest.TestCase):
         response = Mock(status_code=200)
         response.json.return_value = {"text": ""}
         with vision.ocr_context(dict(REMOTE_CONFIG, http_endpoint="https://offline.invalid/ocr")), \
-                patch("api.decode._HTTP_OCR_SESSION.post", return_value=response):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
-            self.clock[0] += decode._OCR_FAILURE_TTL + 1
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+                patch("api.ocr._HTTP_OCR_SESSION.post", return_value=response):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
+            self.clock[0] += ocr._OCR_FAILURE_TTL + 1
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.assertEqual(self.result.call_count, 2)
         self.assertEqual(response.close.call_count, 2)
 
@@ -300,15 +300,15 @@ class OcrPersistenceTests(unittest.TestCase):
         self.session.get.return_value = image_response()
         self.result = Mock(return_value=vision.OCRResult("recognized", success=True))
         patches = [
-            patch.object(decode, "_OCR_URL_CACHE", OrderedDict()),
-            patch.object(decode, "_OCR_CONTENT_CACHE", OrderedDict()),
-            patch.object(decode.time, "monotonic", side_effect=lambda: self.clock[0]),
-            patch.object(decode, "get_current_session", return_value=self.session),
-            patch.object(decode, "vision_ocr_result", self.result),
-            patch.object(decode, "_PADDLE_OCR_ENGINE", None),
-            patch.object(decode, "_PADDLE_OCR_INITIALIZED", False),
-            patch.object(decode, "_PADDLE_OCR_DEVICE", None),
-            patch.object(decode, "_PADDLE_OCR_RETRY_AT", 0.0),
+            patch.object(ocr, "_OCR_URL_CACHE", OrderedDict()),
+            patch.object(ocr, "_OCR_CONTENT_CACHE", OrderedDict()),
+            patch.object(ocr.time, "monotonic", side_effect=lambda: self.clock[0]),
+            patch.object(ocr, "get_current_session", return_value=self.session),
+            patch.object(ocr, "vision_ocr_result", self.result),
+            patch.object(ocr, "_PADDLE_OCR_ENGINE", None),
+            patch.object(ocr, "_PADDLE_OCR_INITIALIZED", False),
+            patch.object(ocr, "_PADDLE_OCR_DEVICE", None),
+            patch.object(ocr, "_PADDLE_OCR_RETRY_AT", 0.0),
             patch.dict(os.environ, {}, clear=True),
         ]
         for current in patches:
@@ -324,51 +324,51 @@ class OcrPersistenceTests(unittest.TestCase):
         self.session.get.return_value = image_response()
         self.result.reset_mock()
         stoppers = [
-            patch.object(decode, "_OCR_URL_CACHE", OrderedDict()),
-            patch.object(decode, "_OCR_CONTENT_CACHE", OrderedDict()),
-            patch.object(decode, "get_current_session", return_value=self.session),
+            patch.object(ocr, "_OCR_URL_CACHE", OrderedDict()),
+            patch.object(ocr, "_OCR_CONTENT_CACHE", OrderedDict()),
+            patch.object(ocr, "get_current_session", return_value=self.session),
         ]
         for stopper in stoppers:
             stopper.start()
             self.addCleanup(stopper.stop)
 
     def test_recognized_text_persists_across_restart_and_skips_recognition(self):
-        with patch.object(decode, "_OCR_PERSISTENT_CACHE", decode._OcrPersistentCache(str(self.store_path))):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
+        with patch.object(ocr, "_OCR_PERSISTENT_CACHE", ocr._OcrPersistentCache(str(self.store_path))):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
         self.result.assert_called_once()
         self.assertTrue(self.store_path.is_file())
-        with patch.object(decode, "_OCR_PERSISTENT_CACHE", decode._OcrPersistentCache(str(self.store_path))):
+        with patch.object(ocr, "_OCR_PERSISTENT_CACHE", ocr._OcrPersistentCache(str(self.store_path))):
             self.restart()
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
         self.result.assert_not_called()
         self.session.get.assert_not_called()
 
     def test_persisted_text_does_not_cross_ocr_configurations(self):
-        with patch.object(decode, "_OCR_PERSISTENT_CACHE", decode._OcrPersistentCache(str(self.store_path))):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
-        with patch.object(decode, "_OCR_PERSISTENT_CACHE", decode._OcrPersistentCache(str(self.store_path))), \
+        with patch.object(ocr, "_OCR_PERSISTENT_CACHE", ocr._OcrPersistentCache(str(self.store_path))):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
+        with patch.object(ocr, "_OCR_PERSISTENT_CACHE", ocr._OcrPersistentCache(str(self.store_path))), \
                 vision.ocr_context(dict(REMOTE_CONFIG, model="another-model")):
             self.restart()
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "recognized")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "recognized")
         self.result.assert_called_once()
 
     def test_failures_and_empty_results_are_not_persisted(self):
         self.result.return_value = vision.OCRResult()
-        with patch.object(decode, "_OCR_PERSISTENT_CACHE", decode._OcrPersistentCache(str(self.store_path))):
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+        with patch.object(ocr, "_OCR_PERSISTENT_CACHE", ocr._OcrPersistentCache(str(self.store_path))):
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
             self.restart()
-            self.assertEqual(decode._ocr_image_to_text(IMAGE_URL), "")
+            self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
         self.result.assert_called_once()
         self.assertFalse(self.store_path.exists())
 
     def test_persistent_store_is_bounded_and_round_trips(self):
-        store = decode._OcrPersistentCache(str(self.store_path), maxsize=2)
+        store = ocr._OcrPersistentCache(str(self.store_path), maxsize=2)
         store.put("u1", "fp", "t1")
         store.put("u2", "fp", "t2")
         store.put("u3", "fp", "t3")
         self.assertIsNone(store.get("u1", "fp"))
         self.assertEqual(store.get("u2", "fp"), "t2")
-        reloaded = decode._OcrPersistentCache(str(self.store_path))
+        reloaded = ocr._OcrPersistentCache(str(self.store_path))
         self.assertEqual(reloaded.get("u3", "fp"), "t3")
         self.assertIsNone(reloaded.get("u1", "fp"))
 
@@ -377,8 +377,8 @@ class OCRParsingCompatibilityTests(unittest.TestCase):
     def test_paddle_two_and_three_result_formats(self):
         modern = [{"rec_texts": [" x=1 ", "y=2"]}]
         legacy = [[[[[0, 0], [1, 1]], ("x=1", 0.99)], [[[0, 0], [1, 1]], ("y=2", 0.98)]]]
-        self.assertEqual(decode._parse_paddle_ocr_result(modern), ["x=1", "y=2"])
-        self.assertEqual(decode._parse_paddle_ocr_result(legacy), ["x=1", "y=2"])
+        self.assertEqual(ocr._parse_paddle_ocr_result(modern), ["x=1", "y=2"])
+        self.assertEqual(ocr._parse_paddle_ocr_result(legacy), ["x=1", "y=2"])
 
     def test_title_and_choice_parsing_preserve_image_identity_after_failure(self):
         title = BeautifulSoup(f'<div>formula<img src="{IMAGE_URL}"></div>', "html.parser").div
