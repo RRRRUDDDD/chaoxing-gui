@@ -1,4 +1,4 @@
-"""Shared PyInstaller analysis inputs; imported by both root spec files."""
+"""Shared PyInstaller analysis inputs; imported by both spec files in packaging/."""
 
 from importlib.metadata import distribution
 from pathlib import Path
@@ -11,7 +11,6 @@ datas = [(str(ROOT / source), target) for source, target in (
     ("web/dist", "web/dist"),
     ("resource", "resource"),
     ("config.ini.example", "."),
-    ("fav.jpg", "."),
 )]
 # Read only the verified model/table; do not import ddddocr or collect beta models.
 captcha_assets = distribution("ddddocr")

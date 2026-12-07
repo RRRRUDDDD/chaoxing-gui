@@ -44,7 +44,7 @@ CI 对 48 张生成图片比较新旧预处理张量和识别结果，并在禁�
 # 本项目已配置的本机工具链环境；标准 rustup/MSVC 开发终端可直接使用。
 . ./desktop/scripts/dev-env.ps1
 python desktop/scripts/version.py --check
-./build_tauri.bat
+./packaging/build_tauri.bat
 ```
 
 构建入口安装 Node 锁定依赖、执行 Web/Desktop/Python 回归、构建 Web 与冻结后端，再执行 Rust fmt/check/clippy/test、Tauri release 构建和 NSIS/ZIP 内容比对。Cargo 使用 `--locked -j 1`；所有 PyInstaller spec/work/dist 路径应和仓库处于同一磁盘。完整 `web/dist` 继续嵌在冻结后端中。CI 已预备并验证这些输入后使用 `build-tauri.ps1 -Prepared`。
@@ -83,7 +83,7 @@ cd web && npm run dev
 cd desktop && npm run dev:tauri
 
 # Windows x64 安装包与便携包
-build_tauri.bat
+packaging\build_tauri.bat
 ```
 
-产物在 `desktop/release/tauri/`。后端仍用 `chaoxing-backend.spec` 冻结，由 Tauri 安装包一起分发。`CHAOXING_HEADLESS=1` 使后端绑定本机并关闭托盘和浏览器自启。
+产物在 `desktop/release/tauri/`。后端仍用 `packaging/chaoxing-backend.spec` 冻结，由 Tauri 安装包一起分发。`CHAOXING_HEADLESS=1` 使后端绑定本机并关闭托盘和浏览器自启。

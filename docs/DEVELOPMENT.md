@@ -1,6 +1,6 @@
 # 开发指南
 
-本文面向从源码运行、调试或参与维护的开发者。普通用户请先阅读 [README](README.md)；Windows 桌面应用的工具链、构建、签名和安装验证见 [桌面版开发与打包指南](desktop/README.md)。
+本文面向从源码运行、调试或参与维护的开发者。普通用户请先阅读 [README](../README.md)；Windows 桌面应用的工具链、构建、签名和安装验证见 [桌面版开发与打包指南](../desktop/README.md)。
 
 ## 环境与源码运行
 
@@ -42,7 +42,7 @@ npm --prefix web run dev
 
 ### 命令行模式
 
-将 [config.ini.example](config.ini.example) 复制为 `config.ini`，填写账号、课程 ID 和可选题库配置，再运行：
+将 [config.ini.example](../config.ini.example) 复制为 `config.ini`，填写账号、课程 ID 和可选题库配置，再运行：
 
 ```powershell
 .\.venv\Scripts\python.exe main.py -c config.ini
@@ -92,11 +92,11 @@ python desktop/scripts/version.py --check
 
 同步脚本更新 Web/Desktop package、lock、Cargo 和 Tauri 版本，不升级依赖，不创建 Git 标签。
 
-推送 `main` 会触发 Windows CI 测试与构建，但不会自动发布 Release。发布入口为匹配版本的 `v*` 标签，或显式启用发布选项的手动 workflow。安装包格式、签名要求和产物校验详见 [桌面版指南](desktop/README.md)。
+推送 `main` 会触发 Windows CI 测试与构建，但不会自动发布 Release。发布入口为匹配版本的 `v*` 标签，或显式启用发布选项的手动 workflow。安装包格式、签名要求和产物校验详见 [桌面版指南](../desktop/README.md)。
 
 ### 源码便携包
 
-源码便携包入口为 `clean_and_build_portable.bat`，输出 `chaoxing_portable/`。它不同于 PyInstaller 独立 EXE，也不同于 Tauri 桌面便携 ZIP。
+源码便携包入口为 `packaging/clean_and_build_portable.bat`，输出 `chaoxing_portable/`。它不同于 PyInstaller 独立 EXE，也不同于 Tauri 桌面便携 ZIP。
 
 **仅在不含个人数据的独立源码副本中运行。** 脚本会清理日志、`cache.json`、`cookies.txt`、`config.ini` 和旧构建产物，再安装嵌入式 Python 与依赖。不要在日常运行目录中使用，也不要将清理脚本视作对所有敏感文件的完整脱敏措施。
 
@@ -106,7 +106,7 @@ python desktop/scripts/version.py --check
 
 账号会话保存在数据目录的 `.cookies/` 下，各账号独立。旧 `cookies.txt` 仅供未指定账号的 CLI Cookie 登录使用。桌面端记忆账号和任务入口，不保存密码，也不依赖每次启动分配的后端端口。
 
-Tauri 正式版数据与日志位置见 [README](README.md#数据与升级)。源码运行应留意当前工作目录和 `CHAOXING_DATA_DIR`；不要将生产账号数据混入测试或打包目录。
+Tauri 正式版数据与日志位置见 [README](../README.md#数据与升级)。源码运行应留意当前工作目录和 `CHAOXING_DATA_DIR`；不要将生产账号数据混入测试或打包目录。
 
 ### 答案缓存
 
@@ -166,4 +166,4 @@ Tauri 正式版数据与日志位置见 [README](README.md#数据与升级)。�
 
 提交问题时请说明版本、运行方式、复现步骤和脱敏日志。提交代码前运行相关回归，保持前端、桌面命令、权限声明及测试同步。
 
-不要提交配置文件、账号会话、通知密钥、个人下载文件或本地运行日志。对外分发时请保留 [GPL-3.0 许可证](LICENSE) 及依赖的许可证信息。
+不要提交配置文件、账号会话、通知密钥、个人下载文件或本地运行日志。对外分发时请保留 [GPL-3.0 许可证](../LICENSE) 及依赖的许可证信息。

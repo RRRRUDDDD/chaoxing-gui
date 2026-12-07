@@ -49,7 +49,7 @@ try {
         Invoke-BuildCommand npm @('--prefix', 'desktop', 'ci')
         Invoke-BuildCommand npm @('--prefix', 'desktop', 'test')
         Invoke-BuildCommand python @('-m', 'unittest', 'discover', '-s', 'tests', '-v')
-        Invoke-BuildCommand python @('-m', 'PyInstaller', '--clean', '--noconfirm', 'chaoxing-backend.spec')
+        Invoke-BuildCommand python @('-m', 'PyInstaller', '--clean', '--noconfirm', 'packaging/chaoxing-backend.spec')
     }
     foreach ($required in @('web/dist/index.html', 'dist/chaoxing-backend/chaoxing-backend.exe', 'desktop/node_modules/@tauri-apps/cli/tauri.js')) {
         if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $required) -PathType Leaf)) {

@@ -4,7 +4,7 @@
 
 用于超星学习通课程的自动化学习与资源管理工具，提供 Windows 桌面应用、浏览器界面和命令行入口。支持密码/扫码登录、视频学习、章节测验与独立作业、OCS 与内置 AI 协同题库、AI 学习工作台与助教 Agent、课程时长工具和资源下载，并可查看任务进度与日志。
 
-[下载发行版](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) · [报告问题](https://github.com/RRRRUDDDD/chaoxing-gui/issues) · [开发指南](DEVELOPMENT.md)
+[下载发行版](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) · [报告问题](https://github.com/RRRRUDDDD/chaoxing-gui/issues) · [开发指南](docs/DEVELOPMENT.md)
 
 ## 功能
 
@@ -46,7 +46,7 @@ Release 页面同时提供 `SHA256SUMS.txt` 和各发行文件的 `.sha256` 校�
 
 ### 从源码运行
 
-如果你希望使用尚未发布的更新，或需要浏览器界面、命令行模式，请按 [开发指南](DEVELOPMENT.md) 准备环境。普通用户直接下载桌面发行包即可，无需自行构建。
+如果你希望使用尚未发布的更新，或需要浏览器界面、命令行模式，请按 [开发指南](docs/DEVELOPMENT.md) 准备环境。普通用户直接下载桌面发行包即可，无需自行构建。
 
 ## 开始使用
 
@@ -200,7 +200,7 @@ Tauri 桌面版默认询问“最小化 / 最小化到托盘 / 退出程序”�
 
 ## 开发与贡献
 
-源码运行、命令行用法和测试方法见 [开发指南](DEVELOPMENT.md)，桌面构建与打包见 [桌面版指南](desktop/README.md)。欢迎通过 Issues 反馈问题或提交 Pull Request。
+源码运行、命令行用法和测试方法见 [开发指南](docs/DEVELOPMENT.md)，桌面构建与打包见 [桌面版指南](desktop/README.md)。欢迎通过 Issues 反馈问题或提交 Pull Request。
 
 ## 许可与致谢
 

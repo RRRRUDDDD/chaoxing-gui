@@ -7,7 +7,7 @@ echo ║      超星学习通自动化工具 - 清理缓存并打包便携版   
 echo ╚══════════════════════════════════════════════════════════════╝
 echo.
 
-set "SCRIPT_DIR=%~dp0"
+for %%I in ("%~dp0..") do set "SCRIPT_DIR=%%~fI\"
 set "BUILD_DIR=%SCRIPT_DIR%portable_build"
 set "DIST_DIR=%SCRIPT_DIR%chaoxing_portable"
 set "PYTHON_VERSION=3.11.9"

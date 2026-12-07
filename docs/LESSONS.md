@@ -72,10 +72,10 @@
 
 ## 6. Tauri / WebView2 打包约束、更新器安全校验与首屏底色对齐
 
-- **相关源码**：`desktop/src-tauri/tauri.conf.json`、`desktop/src-tauri/src/lib.rs`、`desktop/src-tauri/src/updater.rs`、`desktop/src-tauri/src/webview_runtime.rs`、`chaoxing.spec`、`chaoxing-backend.spec`、`desktop/scripts/version.py`
+- **相关源码**：`desktop/src-tauri/tauri.conf.json`、`desktop/src-tauri/src/lib.rs`、`desktop/src-tauri/src/updater.rs`、`desktop/src-tauri/src/webview_runtime.rs`、`packaging/chaoxing.spec`、`packaging/chaoxing-backend.spec`、`desktop/scripts/version.py`
 - **WebView2 启动门禁与打包约束**：
   1. `webview_runtime.rs` 在创建任何 Tauri 实例、后端进程或数据目录之前检测 Edge WebView2 运行时；未安装或检测失败时弹出原生 Win32 `MessageBoxW`（包含便携版 `Install-WebView2.cmd` 与离线包指引）并以退出码 `3` 终止，禁止落入崩溃或白屏。
-  2. PyInstaller 打包脚本锁定 `ddddocr==1.6.1`（见 `tests/test_packaging_specs.py`）；`chaoxing.spec` 与 `chaoxing-backend.spec` 共享资源清单，且后端 spec 必须排除 `pystray` 防止托盘依赖泄漏。
+  2. PyInstaller 打包脚本锁定 `ddddocr==1.6.1`（见 `tests/test_packaging_specs.py`）；`packaging/chaoxing.spec` 与 `packaging/chaoxing-backend.spec` 共享资源清单，且后端 spec 必须排除 `pystray` 防止托盘依赖泄漏。
   3. 发布前必须通过 `python desktop/scripts/version.py --check` 校验 `pyproject.toml`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json`、`web/package*.json`、`desktop/package*.json` 版本号严格一致。
 - **自动更新 SHA256 强制校验与便携版识别**：
   1. `updater.rs` 流式下载安装包并边下边计算 SHA256，校验缺失或不匹配时**立即删除临时文件并返回错误**，严禁跳过校验启动未知 `.exe`。

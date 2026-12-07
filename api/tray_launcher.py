@@ -2,8 +2,8 @@
 """
 独立 exe 托盘图标、无头模式与 Tauri 宿主模式启动引导模块
 
-注意：遵循 LESSONS.md §6 约束，`pystray` 仅在独立 exe 托盘路径中按需惰性导入，
-避免 `chaoxing-backend.spec`（明确排除 `pystray`）打包或导入期产生依赖泄漏。
+注意：遵循 docs/LESSONS.md §6 约束，`pystray` 仅在独立 exe 托盘路径中按需惰性导入，
+避免 `packaging/chaoxing-backend.spec`（明确排除 `pystray`）打包或导入期产生依赖泄漏。
 """
 import os
 import socket
@@ -50,17 +50,18 @@ def wait_for_server_ready(url: str, timeout: int = 60) -> bool:
 
 
 def create_tray_icon(script_dir: str):
-    """创建托盘图标（从 fav.jpg 加载）"""
+    """创建托盘图标（从 resource/fav.jpg 加载）"""
     from PIL import Image, ImageDraw
 
+    candidates = []
     if getattr(sys, "frozen", False):
-        # 打包态：从 _MEIPASS 临时解包目录读取
-        icon_path = os.path.join(sys._MEIPASS, "fav.jpg")
-    else:
-        icon_path = os.path.join(script_dir, "fav.jpg")
+        # 打包态：从 _MEIPASS 解包目录的 resource/ 读取
+        candidates.append(os.path.join(sys._MEIPASS, "resource", "fav.jpg"))
+        candidates.append(os.path.join(sys._MEIPASS, "fav.jpg"))
+    candidates.append(os.path.join(script_dir, "resource", "fav.jpg"))
+    candidates.append(os.path.join(script_dir, "fav.jpg"))
 
-    if not os.path.exists(icon_path):
-        icon_path = os.path.join(script_dir, "fav.jpg")
+    icon_path = next((p for p in candidates if os.path.exists(p)), candidates[0])
 
     if os.path.exists(icon_path):
         return Image.open(icon_path)

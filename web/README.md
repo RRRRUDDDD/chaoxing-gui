@@ -1,6 +1,6 @@
 # 超星学习通 - Web 前端
 
-基于 React + Vite + Tailwind CSS 的 Web / Tauri 桌面共用前端界面。普通用户的使用说明见 [主 README](../README.md)，完整环境搭建见 [开发指南](../DEVELOPMENT.md)。
+基于 React + Vite + Tailwind CSS 的 Web / Tauri 桌面共用前端界面。普通用户的使用说明见 [主 README](../README.md)，完整环境搭建见 [开发指南](../docs/DEVELOPMENT.md)。
 
 ## 开发与校验命令
 

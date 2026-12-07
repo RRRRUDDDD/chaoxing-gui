@@ -191,7 +191,7 @@ jobs:
 
       - name: Build single-file executable
         run: |
-          python -m PyInstaller --clean --noconfirm chaoxing.spec
+          python -m PyInstaller --clean --noconfirm packaging/chaoxing.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # A missing hidden import only warns; the tray must really be bundled.
           if ((Get-Content -Raw -LiteralPath build/chaoxing/PYZ-00.toc) -notmatch "\('pystray',") { throw 'pystray is missing from the single-file executable' }
@@ -219,7 +219,7 @@ jobs:
 
       - name: Build desktop backend executable
         run: |
-          python -m PyInstaller --clean --noconfirm chaoxing-backend.spec
+          python -m PyInstaller --clean --noconfirm packaging/chaoxing-backend.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Content -Raw -LiteralPath build/chaoxing-backend/PYZ-00.toc) -match "\('pystray',") { throw 'pystray leaked into the desktop backend' }
 

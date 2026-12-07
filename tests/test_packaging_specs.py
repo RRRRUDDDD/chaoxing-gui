@@ -21,13 +21,14 @@ class PackagingSpecTests(unittest.TestCase):
         analysis = Mock(side_effect=lambda *args, **kwargs: (
             calls.append(kwargs) or SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])))
         exe = Mock(side_effect=lambda *args, **kwargs: (exe_calls.append(kwargs) or Mock()))
-        context = dict(SPECPATH=str(ROOT), Analysis=analysis, PYZ=Mock(), EXE=exe, COLLECT=Mock())
+        packaging_dir = ROOT / 'packaging'
+        context = dict(SPECPATH=str(packaging_dir), Analysis=analysis, PYZ=Mock(), EXE=exe, COLLECT=Mock())
         with patch.dict(sys.modules, {'PyInstaller.utils.hooks': hooks}), \
                 patch('importlib.metadata.distribution', return_value=assets), patch.object(sys, 'path', sys.path[:]):
             sys.modules.pop('spec_common', None)
             try:
                 for name in ('chaoxing.spec', 'chaoxing-backend.spec'):
-                    runpy.run_path(str(ROOT / name), init_globals=context)
+                    runpy.run_path(str(packaging_dir / name), init_globals=context)
             finally:
                 sys.modules.pop('spec_common', None)
         return calls, exe_calls
@@ -39,16 +40,18 @@ class PackagingSpecTests(unittest.TestCase):
         self.assertNotIn('pystray', backend['hiddenimports'])
         self.assertNotIn('pystray', gui['excludes'])
         self.assertIn('pystray', backend['excludes'])
+        expected_icon = ROOT / 'resource' / 'fav.jpg'
         for spec in (gui, backend):
-            icons = [entry for entry in spec['datas'] if Path(entry[0]).name == 'fav.jpg']
-            self.assertEqual(icons, [(str(ROOT / 'fav.jpg'), '.')])
+            self.assertIn((str(ROOT / 'resource'), 'resource'), spec['datas'])
+            duplicate_icons = [entry for entry in spec['datas'] if Path(entry[0]).name == 'fav.jpg']
+            self.assertEqual(duplicate_icons, [])
             models = [Path(source).name for source, target in spec['datas'] if target == 'ddddocr']
             self.assertEqual(models, ['common_old.onnx', 'charsets.py'])
             self.assertIn('openai', spec['excludes'])
             self.assertIn('pydantic_core', spec['excludes'])
         for exe in (gui_exe, backend_exe):
-            self.assertEqual(exe['icon'], 'fav.jpg')
-            self.assertTrue((ROOT / exe['icon']).is_file(), f"Missing EXE icon: {exe['icon']}")
+            self.assertEqual(Path(exe['icon']), expected_icon)
+            self.assertTrue(Path(exe['icon']).is_file(), f"Missing EXE icon: {exe['icon']}")
 
     def test_unverified_captcha_version_fails_packaging(self):
         with self.assertRaisesRegex(SystemExit, 'ddddocr==1.6.1'):

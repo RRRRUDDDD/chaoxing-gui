@@ -11,21 +11,21 @@ class PortableScriptTests(unittest.TestCase):
         for removed in ('build_portable.bat', 'quick_build.bat'):
             self.assertFalse((ROOT / removed).exists())
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('(DEVELOPMENT.md)', readme)
-        guide = (ROOT / 'DEVELOPMENT.md').read_text(encoding='utf-8')
-        self.assertIn('clean_and_build_portable.bat', guide)
+        self.assertIn('(docs/DEVELOPMENT.md)', readme)
+        guide = (ROOT / 'docs' / 'DEVELOPMENT.md').read_text(encoding='utf-8')
+        self.assertIn('packaging/clean_and_build_portable.bat', guide)
         self.assertIn('不含个人数据的独立源码副本', guide)
 
     def test_flask_cors_comes_from_requirements_not_an_extra_install(self):
-        for filename in ('clean_and_build_portable.bat', 'start.bat'):
-            script = (ROOT / filename).read_text(encoding='utf-8')
+        for relpath in ('packaging/clean_and_build_portable.bat', 'start.bat'):
+            script = (ROOT / relpath).read_text(encoding='utf-8')
             for line in script.splitlines():
                 if 'pip install' in line:
                     self.assertNotIn('flask-cors', line)
             self.assertIn('requirements.txt', script)
 
     def test_portable_package_never_carries_personal_data(self):
-        script = (ROOT / 'clean_and_build_portable.bat').read_text(encoding='utf-8')
+        script = (ROOT / 'packaging' / 'clean_and_build_portable.bat').read_text(encoding='utf-8')
         # web_config.json 以手机号为键保存账号课程选择，不得打进便携包（首次运行自动生成）。
         self.assertNotIn('copy "%SCRIPT_DIR%web_config.json"', script)
         self.assertNotIn('exclude_list.txt', script)

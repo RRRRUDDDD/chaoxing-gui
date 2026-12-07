@@ -51,4 +51,4 @@
 - `verification.py`：课程总进度与原始任务附件的保守复核，结果独立于执行计数。
 - `course_tools.py` 的 `iter_card_pages`：共享原始卡片遍历；严格只读模式不会上报学习进度或自动处理验证码。
 
-以上能力均使用现有 `SessionManager`、取消信号及任务日志出口。边界和回归入口见 [开发指南](../DEVELOPMENT.md#上游兼容移植隐私与只读结果确认)。
+以上能力均使用现有 `SessionManager`、取消信号及任务日志出口。边界和回归入口见 [开发指南](../docs/DEVELOPMENT.md#上游兼容移植隐私与只读结果确认)。

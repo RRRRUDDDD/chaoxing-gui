@@ -432,8 +432,8 @@ windowsTest('Windows PowerShell portable entrypoints preserve check/start errors
 
 test('both Python bundles import the same resource and dependency policy', () => {
   for (const filename of ['chaoxing.spec', 'chaoxing-backend.spec']) {
-    const source = fs.readFileSync(path.join(project, filename), 'utf8');
-    assert.match(source, /Path\(SPECPATH\) \/ "packaging"/);
+    const source = fs.readFileSync(path.join(project, 'packaging', filename), 'utf8');
+    assert.match(source, /Path\(SPECPATH\)/);
     assert.match(source, /from spec_common import datas, hiddenimports, excludes/);
     assert.doesNotMatch(source, /copy_metadata|distribution\("ddddocr"\)/);
   }
