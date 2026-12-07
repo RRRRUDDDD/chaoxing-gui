@@ -21,11 +21,24 @@ from api.task_logging import task_log_sink
 from api.task_state import TaskNotFound
 
 
-TOOL_TYPES = frozenset({"visits", "catalog", "video_time", "read_time", "download"})
+TOOL_TYPES = frozenset({"visits", "catalog", "video_time", "read_time", "download", "homework_list", "homework"})
 TIMED_TOOLS = frozenset({"video_time", "read_time"})
-RESOURCE_FLAGS = {"video_time": "watchable", "read_time": "readable", "download": "downloadable"}
-TASK_LABELS = {"visits": "课程学习次数", "catalog": "读取课程资源", "video_time": "视频观看时长",
-               "read_time": "阅读时长", "download": "课程资源下载"}
+CATALOG_TYPES = frozenset({"catalog", "homework_list"})
+RESOURCE_FLAGS = {
+    "video_time": "watchable",
+    "read_time": "readable",
+    "download": "downloadable",
+    "homework": "doable",
+}
+TASK_LABELS = {
+    "visits": "课程学习次数",
+    "catalog": "读取课程资源",
+    "video_time": "视频观看时长",
+    "read_time": "阅读时长",
+    "download": "课程资源下载",
+    "homework_list": "读取独立作业列表",
+    "homework": "独立作业（仅暂存）",
+}
 MAX_ITEMS = 1000
 MAX_CATALOG_ITEMS = 5000
 MAX_READ_URLS = 50
@@ -45,6 +58,8 @@ WINDOWS_RESERVED_NAMES = frozenset(
 PUBLIC_RESOURCE_FIELDS = frozenset({
     "id", "course_id", "course_title", "chapter_id", "chapter_title", "name",
     "kind", "downloadable", "watchable", "readable", "duration",
+    "work_id", "work_answer_id", "title", "status", "deadline",
+    "expired", "submitted", "not_started", "doable",
 })
 
 
@@ -111,14 +126,18 @@ def parse_options(task_type, options):
         "video_time": {"source_task_id", "resource_ids", "minutes"},
         "read_time": {"source_task_id", "resource_ids", "urls", "minutes"},
         "download": {"source_task_id", "resource_ids", "download_dir"},
+        "homework_list": set(),
+        "homework": {"source_task_id", "homework_ids", "resource_ids"},
     }[task_type]
     if set(options) - allowed:
         raise ValueError("课程工具包含不支持的参数")
+    if task_type == "homework_list":
+        return {}
     if task_type == "visits":
         return {"count": _number(options.get("count", 10), "学习次数", 1, 1000, integer=True),
                 "interval": _number(options.get("interval", 30), "请求间隔（秒）", 1, 3600)}
     if task_type == "catalog":
-        if not isinstance(options.get("purpose"), str) or options["purpose"] not in RESOURCE_FLAGS:
+        if not isinstance(options.get("purpose"), str) or options["purpose"] not in {"video_time", "read_time", "download"}:
             raise ValueError("请选择视频时长、阅读时长或资源下载功能")
         return {"purpose": options["purpose"]}
     if task_type == "read_time" and "urls" in options:
@@ -133,13 +152,14 @@ def parse_options(task_type, options):
             "minutes": _number(options.get("minutes", 30), "每个链接的目标阅读分钟数", 0.1, 1440),
         }
     source = options.get("source_task_id")
-    ids = options.get("resource_ids")
+    ids = options.get("homework_ids") if task_type == "homework" and "homework_ids" in options else options.get("resource_ids")
+    item_label = "作业" if task_type == "homework" else "资源"
     if not isinstance(source, str) or not SAFE_ID.fullmatch(source):
-        raise ValueError("资源列表任务 ID 格式错误，请重新读取资源")
+        raise ValueError(f"{item_label}列表任务 ID 格式错误，请重新读取{item_label}")
     if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_ITEMS:
-        raise ValueError(f"请选择 1 到 {MAX_ITEMS} 个资源")
+        raise ValueError(f"请选择 1 到 {MAX_ITEMS} 个{item_label}")
     if any(not isinstance(item, str) or not SAFE_ID.fullmatch(item) for item in ids):
-        raise ValueError("资源 ID 格式错误，请重新读取资源")
+        raise ValueError(f"{item_label} ID 格式错误，请重新读取{item_label}")
     normalized = {"source_task_id": source, "resource_ids": list(dict.fromkeys(ids))}
     if task_type == "download":
         normalized["download_dir"] = _parse_download_dir(options.get("download_dir"))
@@ -172,7 +192,7 @@ def initial_status(config, details=None):
     status = {
         "task_type": kind, "task_label": label, "progress": 0, "total": total,
         "current_course": "", "current_chapter": "", "current_task": "",
-        "shutdown_on_complete": bool(config.get("shutdown_on_complete")) and kind != "catalog",
+        "shutdown_on_complete": bool(config.get("shutdown_on_complete")) and kind not in CATALOG_TYPES,
         "stats": {"total_courses": len(config["course_list"]), "completed_courses": 0,
                   "failed_courses": 0, "skipped_courses": 0, "partial_courses": 0,
                   "total_chapters": 0, "completed_chapters": 0, "empty_chapters": 0,
@@ -193,19 +213,26 @@ def _refresh_counts(status, details):
 
 def initial_details(config, resources):
     kind, options = config["task_type"], config["tool_options"]
-    unit = {"visits": "次", "catalog": "章节", "video_time": "秒", "read_time": "秒", "download": "字节"}[kind]
+    unit = {
+        "visits": "次", "catalog": "章节", "video_time": "秒",
+        "read_time": "秒", "download": "字节",
+        "homework_list": "门课程", "homework": "题",
+    }[kind]
     if kind == "visits":
         total = options["count"] * len(config["course_list"])
     elif kind == "read_time" and "urls" in options:
         total = round(options["minutes"] * 60) * len(options["urls"])
     elif kind in TIMED_TOOLS:
         total = round(options["minutes"] * 60) * len(resources)
-    elif kind == "download":
+    elif kind == "homework_list":
+        total = len(config["course_list"])
+    elif kind in {"download", "homework"}:
         total = None
     else:
         total = 0
+    purpose = "homework" if kind in {"homework_list", "homework"} else options.get("purpose", kind)
     return {"courses": [], "active_jobs": {}, "tool": {
-        "purpose": options.get("purpose", kind), "course_ids": list(config["course_list"]),
+        "purpose": purpose, "course_ids": list(config["course_list"]),
         "resources": deepcopy(resources), "results": [],
         "completed_units": 0, "total_units": total, "unit": unit, "current": None,
     }}
@@ -213,23 +240,27 @@ def initial_details(config, resources):
 
 def selected_resources(store, account, course_ids, task_type, options):
     """Resolve opaque IDs against a completed catalogue owned by this account."""
+    expected_source_type = "homework_list" if task_type == "homework" else "catalog"
+    item_label = "作业" if task_type == "homework" else "资源"
     with store.edit(options["source_task_id"]) as source:
         if source.account != account:
             raise TaskNotFound(options["source_task_id"])
-        if source.status.get("task_type") != "catalog" or source.status["status"] not in {"completed", "partial"}:
-            raise ValueError("资源列表尚未读取完成，请等待完成或重新读取")
+        if source.status.get("task_type") != expected_source_type or source.status["status"] not in {"completed", "partial"}:
+            raise ValueError(f"{item_label}列表尚未读取完成，请等待完成或重新读取")
         tool = source.details.get("tool", {})
         if tool.get("purpose") != task_type:
-            raise ValueError("资源列表与当前功能不符，请重新读取")
+            raise ValueError(f"{item_label}列表与当前功能不符，请重新读取")
         if not set(course_ids).issubset(tool.get("course_ids", [])):
-            raise ValueError("所选课程不属于当前资源列表")
+            raise ValueError(f"所选课程不属于当前{item_label}列表")
         available = {item["id"]: item for item in tool.get("resources", [])}
         selected = []
         for resource_id in options["resource_ids"]:
             resource = available.get(resource_id)
             if resource is None or resource.get("course_id") not in course_ids:
-                raise ValueError("所选资源不属于当前课程，请重新读取资源列表")
+                raise ValueError(f"所选{item_label}不属于当前课程，请重新读取{item_label}列表")
             if resource.get(RESOURCE_FLAGS[task_type]) is not True:
+                if task_type == "homework":
+                    raise ValueError("所选作业已提交、已过期或暂不可作答")
                 raise ValueError("所选资源不支持当前操作")
             selected.append(deepcopy(resource))
         probe = initial_details(
@@ -237,7 +268,7 @@ def selected_resources(store, account, course_ids, task_type, options):
             [],
         )
         if not _selection_fits(probe, selected):
-            raise ValueError("单次勾选的资源过多，请减少勾选数量后分批执行")
+            raise ValueError(f"单次勾选的{item_label}过多，请减少勾选数量后分批执行")
         return selected
 
 
@@ -322,6 +353,11 @@ def create_service(client, cancel_check, purpose=None):
     return CourseTools(client, cancel_check=cancel_check)
 
 
+def create_homework_service(client, cancel_check, tiku_config=None):
+    from api.homework import HomeworkService
+    return HomeworkService(client, cancel_check=cancel_check, tiku_config=tiku_config)
+
+
 def _sanitize_current(task):
     """分块级热路径写入只有计数器与 current 小卡片，擦洗范围收窄到 current。"""
     sanitize_errors(task.details.get("tool", {}).get("current"))
@@ -331,8 +367,11 @@ class _Progress:
     def __init__(self, store, task_id, config):
         self.store, self.task_id, self.config = store, task_id, config
         self.kind = config["task_type"]
-        self.metric = {"visits": "submitted", "catalog": "chapters", "video_time": "seconds",
-                       "read_time": "seconds", "download": "bytes"}[self.kind]
+        self.metric = {
+            "visits": "submitted", "catalog": "chapters", "video_time": "seconds",
+            "read_time": "seconds", "download": "bytes",
+            "homework_list": "scanned", "homework": "solved_count",
+        }[self.kind]
         self.completed = 0
         self._last_save = 0
         # 已记录行（含断点恢复行）的累计量：update() 增量累加，
@@ -375,7 +414,11 @@ class _Progress:
         # only while transferring; they must never be presented as saved files.
         row[self.metric] = 0 if self.kind == "download" and state != "completed" else self.completed
         if data:
-            for key in ("before", "after", "submitted", "seconds", "path", "bytes"):
+            for key in (
+                "before", "after", "submitted", "seconds", "path", "bytes",
+                "scanned", "total_questions", "solved_count", "saved",
+                "unanswered_numbers", "unsupported_numbers", "undecodable_numbers", "sources",
+            ):
                 if key in data:
                     row[key] = data[key]
         _bound_result_row(row)
@@ -385,7 +428,7 @@ class _Progress:
             self._recorded += row[self.metric]
             tool["completed_units"] = self._recorded
             tool["current"] = None
-            if self.kind in {"catalog", "visits"}:
+            if self.kind in {"catalog", "visits", "homework_list"}:
                 _set_course_status(task.details, course["courseId"], state)
             _refresh_counts(task.status, task.details)
         _checkpoint(self.store, self.task_id)
@@ -520,7 +563,7 @@ def _outcome(store, task_id, *, fatal=False):
     failed = fatal or any(result["status"] == "error" for result in results)
     partial = any(result["status"] == "partial" for result in results)
     skipped = any(result["status"] == "skipped" for result in results)
-    if status.get("task_type") == "catalog":
+    if status.get("task_type") in CATALOG_TYPES:
         useful = any(result["status"] in {"completed", "partial"} for result in results) or bool(tool.get("resources"))
     else:
         useful = any(result["status"] in {"completed", "partial"} for result in results) or tool["completed_units"] > 0
@@ -571,7 +614,13 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                                 {"id": str(course["courseId"]), "title": course["title"], "status": "pending", "chapters": []}
                                 for course in courses
                             ]
-                        if config["task_type"] in {"catalog", "visits"}:
+                        if config["task_type"] == "homework_list":
+                            hw_service = create_homework_service(client, cancelled, config.get("tiku_config"))
+                            _run_homework_list(task_id, store, config, hw_service, courses, progress, cancelled)
+                        elif config["task_type"] == "homework":
+                            hw_service = create_homework_service(client, cancelled, config.get("tiku_config"))
+                            _run_homework(task_id, store, config, hw_service, courses, progress, cancelled)
+                        elif config["task_type"] in {"catalog", "visits"}:
                             _run_courses(task_id, store, config, service, courses, progress, cancelled)
                         else:
                             _run_resources(task_id, store, config, service, courses, progress, cancelled, data_dir)
@@ -607,7 +656,7 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                 _finalize_course_statuses(task.details, cancelled=outcome == "cancelled")
         except TaskNotFound:
             pass
-        if config.get("task_type") != "catalog":
+        if config.get("task_type") not in CATALOG_TYPES:
             shutdown_manager.finish_task(store, task_id, outcome, error=error)
         else:
             store.finish(task_id, outcome, error=error)
@@ -790,3 +839,184 @@ def _run_resources(task_id, store, config, service, courses, progress, cancelled
                     break
         with store.edit(task_id) as task:
             _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+
+
+def _public_homeworks(hw_service, homeworks):
+    public = []
+    for hw in homeworks:
+        item = {key: value for key, value in hw_service.public_homework(hw).items() if key in PUBLIC_RESOURCE_FIELDS}
+        if not isinstance(item.get("id"), str) or not SAFE_ID.fullmatch(item["id"]):
+            raise ValueError("作业标识无效")
+        for key in ("name", "title", "course_title"):
+            if key in item:
+                item[key] = str(item.get(key, ""))[:120]
+        if "status" in item:
+            item["status"] = str(item.get("status", ""))[:40]
+        if "deadline" in item:
+            item["deadline"] = str(item.get("deadline", ""))[:80]
+        public.append(item)
+    return public
+
+
+def _run_homework_list(task_id, store, config, hw_service, courses, progress, cancelled):
+    for course in courses:
+        if cancelled():
+            break
+        item = {"id": str(course["courseId"]), "name": course["title"]}
+        progress.begin(course, item, 1, "页")
+        try:
+            state = "completed"
+            scanned = _public_homeworks(
+                hw_service,
+                hw_service.list_course_homeworks(
+                    course,
+                    on_page=lambda done, total: progress.update(done, total, count_units=False),
+                ),
+            )
+            doable_count = sum(1 for entry in scanned if entry.get("doable") is True)
+            with store.edit(task_id) as task:
+                resources = task.details["tool"]["resources"]
+                existing_ids = {entry["id"] for entry in resources}
+                incoming = [entry for entry in scanned if entry["id"] not in existing_ids]
+                merged = [*resources, *incoming]
+                if _catalog_fits(task.details, merged):
+                    task.details["tool"]["resources"] = merged
+                    if not scanned:
+                        message = "未检测到独立作业"
+                    else:
+                        message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答暂存）"
+                else:
+                    prioritized = [e for e in incoming if e.get("doable") is True] + [
+                        e for e in incoming if e.get("doable") is not True
+                    ]
+                    kept = _fit_catalog_prefix(task.details, resources, prioritized)
+                    if not kept:
+                        raise ValueError("作业列表过多，请减少勾选课程后分批读取")
+                    task.details["tool"]["resources"] = [*resources, *kept]
+                    state = "partial"
+                    message = f"作业列表过多，已保留前 {len(kept)} / {len(incoming)} 项"
+            progress.completed = 1
+            progress.record(course, item, state, {"scanned": 1}, message)
+            logger.info("{}：{}", course["title"], message)
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            state = "skipped" if cancelled() else "error"
+            progress.completed = 0
+            progress.record(course, item, state, {"scanned": 0}, message="已停止" if cancelled() else str(exc))
+            if not cancelled():
+                logger.error("{}作业列表读取失败：{}", course["title"], exc)
+            else:
+                break
+
+
+def _run_homework(task_id, store, config, hw_service, courses, progress, cancelled):
+    options = config["tool_options"]
+    details = store.get_details(task_id)
+    selected = details["tool"]["resources"]
+    if {item["id"] for item in selected} != set(options["resource_ids"]):
+        raise ValueError("保存的作业选择不完整，请重新读取作业列表")
+
+    tiku = hw_service.tiku_factory(hw_service.tiku_config)
+    try:
+        if getattr(tiku, "DISABLE", False):
+            raise RuntimeError("未启用 AI 答题或外部 OCS 题库，请先在设置或 AI 工作台中启用后再执行独立作业暂存")
+
+        completed = {row["id"] for row in details["tool"]["results"] if row["status"] == "completed"}
+        for course in courses:
+            if cancelled():
+                break
+            items = [item for item in selected if item["course_id"] == str(course["courseId"]) and item["id"] not in completed]
+            if not items:
+                with store.edit(task_id) as task:
+                    _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"]))
+                continue
+
+            progress.begin(course, {"name": "刷新课程作业列表"}, None, "页")
+            try:
+                fresh_list = hw_service.list_course_homeworks(
+                    course,
+                    on_page=lambda done, total: progress.update(done, total, count_units=False),
+                )
+                fresh_by_id = {hw["id"]: hw for hw in fresh_list}
+                fresh_by_work = {
+                    (hw.get("work_id", ""), hw.get("work_answer_id", "")): hw
+                    for hw in fresh_list if hw.get("work_id")
+                }
+            except CheckpointError:
+                raise
+            except Exception as exc:
+                for item in items:
+                    progress.completed = 0
+                    progress.record(course, item, "skipped" if cancelled() else "error", message="已停止" if cancelled() else str(exc))
+                with store.edit(task_id) as task:
+                    _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+                if not cancelled():
+                    logger.error("刷新课程作业列表失败：{}", exc)
+                continue
+
+            for item in items:
+                if cancelled():
+                    break
+                progress.begin(course, item, None, "题")
+                try:
+                    fresh = fresh_by_id.get(item["id"])
+                    if fresh is None and item.get("work_id"):
+                        fresh = fresh_by_work.get((item.get("work_id", ""), item.get("work_answer_id", "")))
+                    if fresh is None:
+                        raise ValueError("该作业已不可用或列表已变更，请重新读取作业列表")
+                    result = hw_service.solve_and_save_homework(
+                        course,
+                        fresh,
+                        on_progress=lambda done, total: progress.update(done, total, count_units=False),
+                        tiku=tiku,
+                    )
+                    solved_count = int(result.get("solved_count") or 0)
+                    has_gaps = bool(
+                        result.get("unanswered_numbers")
+                        or result.get("unsupported_numbers")
+                        or result.get("undecodable_numbers")
+                    )
+                    if not result.get("saved"):
+                        row_state = "skipped"
+                    elif has_gaps:
+                        row_state = "partial"
+                    else:
+                        row_state = "completed"
+                    progress.completed = solved_count
+                    row_data = {
+                        "total_questions": int(result.get("total_questions") or 0),
+                        "solved_count": solved_count,
+                        "saved": bool(result.get("saved")),
+                        "unanswered_numbers": list(result.get("unanswered_numbers") or [])[:80],
+                        "unsupported_numbers": list(result.get("unsupported_numbers") or [])[:80],
+                        "undecodable_numbers": list(result.get("undecodable_numbers") or [])[:80],
+                        "sources": dict(result.get("sources") or {}),
+                    }
+                    message = str(result.get("message") or "")
+                    progress.record(course, item, row_state, row_data, message)
+                    logger.info("{}：{}", item["name"], message)
+                except CheckpointError:
+                    raise
+                except Exception as exc:
+                    progress.completed = 0
+                    progress.record(
+                        course,
+                        item,
+                        "skipped" if cancelled() else "error",
+                        {"solved_count": 0, "saved": False},
+                        message="已停止" if cancelled() else str(exc),
+                    )
+                    if not cancelled():
+                        logger.error("独立作业「{}」处理失败：{}", item["name"], exc)
+                    else:
+                        break
+
+            with store.edit(task_id) as task:
+                _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+    finally:
+        if hasattr(tiku, "close"):
+            try:
+                tiku.close()
+            except Exception as exc:
+                logger.debug("关闭独立作业题库资源失败: {}", exc)

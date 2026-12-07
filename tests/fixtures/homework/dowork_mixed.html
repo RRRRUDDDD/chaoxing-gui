@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>独立作业示例</title></head>
+<body>
+<h2 class="mark_title">第一次独立作业：综合测验</h2>
+<form id="submitForm" name="submitForm" method="post" action="/mooc-ans/work/addStudentWorkNewWeb?_classId=300001&amp;courseid=200001&amp;token=tok123456&amp;totalQuestionNum=7">
+  <input type="hidden" name="courseId" value="200001">
+  <input type="hidden" name="classId" value="300001">
+  <input type="hidden" name="knowledgeid" value="0">
+  <input type="hidden" name="cpi" value="400001">
+  <input type="hidden" name="workRelationId" value="500001">
+  <input type="hidden" name="workAnswerId" value="600001">
+  <input type="hidden" name="enc_work" value="encwork0001">
+  <input type="hidden" name="standardEnc" value="stdenc0001">
+  <input type="hidden" name="pyFlag" id="pyFlag" value="">
+  <input type="hidden" name="answerwqbid" id="questionIds" value="">
+  <input type="hidden" name="mooc2" value="1">
+
+  <!-- Q1: Single choice with inline LaTeX and a regular image -->
+  <div class="questionLi singleQuesId" id="question1001" data="1001" typename="单选题">
+    <h3 class="mark_name">1. <span class="colorShallow">(单选题, 10.0分)</span>计算 <img class="ans-latex-moudle" data="%5Cfrac%7B1%7D%7B2%7D%2B%5Cfrac%7B1%7D%7B2%7D" src="https://p.ananas.chaoxing.com/latex1.png"> 如图 <img src="https://p.ananas.chaoxing.com/fig1.png"> 所示，结果是？</h3>
+    <div class="stem_answer">
+      <div class="answerBg"><span class="num_option" data="A">A</span><div class="answer_p"><p><img class="ans-latex-moudle" data="0" src="https://p.ananas.chaoxing.com/latex0.png"></p></div></div>
+      <div class="answerBg"><span class="num_option" data="B">B</span><div class="answer_p"><p>1</p></div></div>
+      <div class="answerBg"><span class="num_option" data="C">C</span><div class="answer_p"><p>2</p></div></div>
+    </div>
+    <input type="hidden" name="answertype1001" value="0">
+    <input type="hidden" name="answer1001" value="">
+  </div>
+
+  <!-- Q2: Multiple choice with previously saved value (tests allow_partial preservation) -->
+  <div class="questionLi singleQuesId" id="question1002" data="1002" typename="多选题">
+    <h3 class="mark_name">2. <span class="colorShallow">(多选题, 10.0分)</span>以下属于编程语言的有？</h3>
+    <div class="stem_answer">
+      <div class="answerBg"><span class="num_option_dx" data="A">A</span><div class="answer_p"><p>Python</p></div></div>
+      <div class="answerBg"><span class="num_option_dx" data="B">B</span><div class="answer_p"><p>Rust</p></div></div>
+      <div class="answerBg"><span class="num_option_dx" data="C">C</span><div class="answer_p"><p>HTML 表格线</p></div></div>
+    </div>
+    <input type="hidden" name="answertype1002" value="1">
+    <input type="hidden" name="answer1002" value="A">
+  </div>
+
+  <!-- Q3: Multi-blank completion using mooc2 answerEditor{id}{1..N} -->
+  <div class="questionLi singleQuesId" id="question1003" data="1003" typename="填空题">
+    <h3 class="mark_name">3. <span class="colorShallow">(填空题, 10.0分)</span>中国的首都是____，最大城市是____。</h3>
+    <input type="hidden" name="answertype1003" value="2">
+    <input type="hidden" name="tiankongsize1003" value="2">
+    <div class="stem_answer">
+      <div class="Answer"><textarea name="answerEditor10031" id="answerEditor10031"></textarea></div>
+      <div class="Answer"><textarea name="answerEditor10032" id="answerEditor10032"></textarea></div>
+    </div>
+  </div>
+
+  <!-- Q4: Reading comprehension with shared material and 2 sub-questions -->
+  <div class="questionLi singleQuesId" id="question1004" data="1004" typename="阅读理解">
+    <h3 class="mark_name">4. <span class="colorShallow">(阅读理解, 20.0分)</span></h3>
+    <p>阅读材料：HTTP 协议默认使用无状态请求响应模型，HTTPS 在其上引入了 TLS 加密层。</p>
+    <div class="clear"></div>
+    <input type="hidden" name="answertype1004" value="15">
+    <input type="hidden" name="answer1004" value="[{&quot;sub-item-2&quot;:{&quot;type&quot;:3,&quot;answer&quot;:true}}]">
+    <div class="readComprehensionQues" data="1004">
+      <div class="reading_answer readingItem1004" data="1004sub-item-1" itemid="sub-item-1" qtype="0">
+        <div class="reader_answer_tit">(1) <span class="read_type">(单选题)</span>HTTPS 在 HTTP 基础上引入了什么？</div>
+        <div class="stem_answer">
+          <div class="hoverDiv"><span class="num_option" data="A">A</span><div class="answer_p"><p>FTP 压缩层</p></div></div>
+          <div class="hoverDiv"><span class="num_option" data="B">B</span><div class="answer_p"><p>TLS 加密层</p></div></div>
+        </div>
+      </div>
+      <div class="reading_answer readingItem1004" data="1004sub-item-2" itemid="sub-item-2" qtype="3">
+        <div class="reader_answer_tit">(2) <span class="read_type">(判断题)</span>HTTP 默认是无状态协议。</div>
+        <div class="stem_answer">
+          <div class="hoverDiv"><span class="num_option" data="true">A</span><div class="answer_p"><p>对</p></div></div>
+          <div class="hoverDiv"><span class="num_option" data="false">B</span><div class="answer_p"><p>错</p></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Q5: Matching question with shuffled internal data attributes -->
+  <div class="questionLi singleQuesId" id="question1005" data="1005" typename="连线题">
+    <h3 class="mark_name">5. <span class="colorShallow">(连线题, 20.0分)</span>请将中英文配对。</h3>
+    <input type="hidden" name="answertype1005" value="11">
+    <div class="stem_answer">
+      <div class="line_wid_half fl">
+        <div class="lineCt"><span class="fl" data="2">1.</span><div class="fl wid350"><p>苹果</p></div></div>
+        <div class="lineCt"><span class="fl" data="1">2.</span><div class="fl wid350"><p>书籍</p></div></div>
+      </div>
+      <div class="line_wid_half fr">
+        <div class="lineCt"><span class="fl" data="B">A.</span><div class="fl wid350"><p>book</p></div></div>
+        <div class="lineCt"><span class="fl" data="A">B.</span><div class="fl wid350"><p>apple</p></div></div>
+      </div>
+      <input type="hidden" name="answer1005" value="[{&quot;name&quot;:1,&quot;content&quot;:&quot;&quot;},{&quot;name&quot;:2,&quot;content&quot;:&quot;&quot;}]">
+    </div>
+  </div>
+
+  <!-- Q6: Translation question (code 4 + typename 句子翻译题) -->
+  <div class="questionLi singleQuesId" id="question1006" data="1006" typename="句子翻译题">
+    <h3 class="mark_name">6. <span class="colorShallow">(句子翻译题, 15.0分)</span>Translate "Hello world" into Chinese.</h3>
+    <input type="hidden" name="answertype1006" value="4">
+    <div class="stem_answer">
+      <textarea name="answer1006" id="answer1006"></textarea>
+    </div>
+  </div>
+
+  <!-- Q7: Unsupported question type -->
+  <div class="questionLi singleQuesId" id="question1007" data="1007" typename="文件上传题">
+    <h3 class="mark_name">7. <span class="colorShallow">(文件上传题, 15.0分)</span>请上传实验报告附件。</h3>
+    <input type="hidden" name="answertype1007" value="17">
+    <div class="stem_answer"><div class="uploadBox"></div></div>
+  </div>
+</form>
+</body>
+</html>

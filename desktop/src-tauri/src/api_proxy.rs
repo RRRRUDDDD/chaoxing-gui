@@ -18,6 +18,8 @@ pub enum ApiOperation {
     TaskCancelShutdown,
     TaskDetails,
     TaskLogs,
+    HomeworkList,
+    HomeworkRun,
     AiRpc,
 }
 
@@ -141,6 +143,8 @@ impl ApiOperation {
             ApiOperation::TaskCancelShutdown => ("POST", "/api/task/{id}/cancel-shutdown"),
             ApiOperation::TaskDetails => ("GET", "/api/task/{id}/details"),
             ApiOperation::TaskLogs => ("GET", "/api/logs/{id}"),
+            ApiOperation::HomeworkList => ("POST", "/api/homework/list"),
+            ApiOperation::HomeworkRun => ("POST", "/api/homework/run"),
             ApiOperation::AiRpc => ("POST", "/api/ai/rpc"),
         }
     }

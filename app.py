@@ -721,6 +721,22 @@ def _study_config(data):
     return common_config, configs
 
 
+def _resolve_homework_tiku_config(data):
+    stored = load_web_config()
+    settings = stored.get("settings") if isinstance(stored, dict) else None
+    base_tiku = dict(settings.get("tiku_config")) if isinstance(settings, dict) and isinstance(settings.get("tiku_config"), dict) else {}
+    override = data.get("tiku_config")
+    if override is not None:
+        if not isinstance(override, dict):
+            raise ValueError("tiku_config 必须为对象")
+        base_tiku.update(override)
+    # 独立作业强制仅暂存：覆盖任何提交或重做相关参数。
+    base_tiku["submit"] = "false"
+    base_tiku["submit_mode"] = "save"
+    base_tiku["retry_on_fail"] = "false"
+    return base_tiku
+
+
 def _tool_config(data):
     username, password, use_cookies = _credentials(data)
     kind = data.get("task_type")
@@ -743,12 +759,15 @@ def _tool_config(data):
     shutdown_on_complete = data.get("shutdown_on_complete", False)
     if not isinstance(shutdown_on_complete, bool):
         raise ValueError("shutdown_on_complete 必须为布尔值")
-    return {
+    config = {
         "username": username, "password": password, "use_cookies": use_cookies,
         "task_type": kind, "course_list": course_list,
         "tool_options": tool_options,
-        "shutdown_on_complete": shutdown_on_complete if kind != "catalog" else False,
+        "shutdown_on_complete": shutdown_on_complete if kind not in course_tool_tasks.CATALOG_TYPES else False,
     }
+    if kind == "homework":
+        config["tiku_config"] = _resolve_homework_tiku_config(data)
+    return config
 
 
 def _launch_tool_task(task_id, store, config):
@@ -779,7 +798,8 @@ def _start_course_tool(data):
             resume_config=course_tool_tasks.resume_config(config),
         )
     except TaskNotFound:
-        return jsonify({"status": False, "msg": "资源列表已过期或不属于当前账号，请重新读取资源"}), 404
+        label = "作业" if config["task_type"] == "homework" else "资源"
+        return jsonify({"status": False, "msg": f"{label}列表已过期或不属于当前账号，请重新读取{label}"}), 404
     except TaskAlreadyRunning as exc:
         return jsonify({"status": False, "msg": redact(exc), "data": {"task_id": exc.task_id}}), 409
     except ValueError:
@@ -833,6 +853,38 @@ def start_study():
     return jsonify({"status": True, "data": {"task_id": task_id}})
 
 
+@app.route('/api/homework/list', methods=['POST'])
+def start_homework_list():
+    """Scan standalone homeworks for selected courses as a background task."""
+    try:
+        data = _json_body()
+        payload = {**data, "task_type": "homework_list", "tool_options": {}}
+        return _start_course_tool(payload)
+    except (ValueError, InputFormatError) as exc:
+        return jsonify({"status": False, "msg": redact(exc)}), 400
+
+
+@app.route('/api/homework/run', methods=['POST'])
+def start_homework_run():
+    """Solve and save-only selected standalone homeworks (never auto-submits)."""
+    try:
+        data = _json_body()
+        raw_options = data.get("tool_options")
+        if raw_options is not None and not isinstance(raw_options, dict):
+            raise ValueError("tool_options 必须为对象")
+        merged_options = dict(raw_options or {})
+        for key in ("source_task_id", "homework_ids", "resource_ids"):
+            if key in data and key not in merged_options:
+                merged_options[key] = data[key]
+        forbidden = {"submit", "auto_submit", "autoSubmit", "pyFlag", "py_flag", "submit_mode", "submitMode"}
+        if (forbidden & set(data)) or (forbidden & set(merged_options)):
+            raise ValueError("独立作业仅支持暂存，不允许自动提交")
+        payload = {**data, "task_type": "homework", "tool_options": merged_options}
+        return _start_course_tool(payload)
+    except (ValueError, InputFormatError) as exc:
+        return jsonify({"status": False, "msg": redact(exc)}), 400
+
+
 @app.route('/api/task/<task_id>/resume', methods=['POST'])
 def resume_study(task_id):
     store = task_store
@@ -845,10 +897,10 @@ def resume_study(task_id):
         saved = store.get_resume_config(task_id, username)
         if saved is not None and "task_type" in saved:
             config = _tool_config({**saved, "username": username, "password": "", "use_cookies": True})
-            if config["task_type"] in {"visits", *course_tool_tasks.TIMED_TOOLS}:
+            if config["task_type"] in {"visits", "homework", *course_tool_tasks.TIMED_TOOLS}:
                 # A sent request may have reached Chaoxing before the process
                 # died. Keep the last acknowledgement without replaying it.
-                store.finish(task_id, "partial", error="上次执行被程序退出中断，已保留执行记录。为避免重复累计，请核对平台统计后重新开始。")
+                store.finish(task_id, "partial", error="上次执行被程序退出中断，已保留执行记录。为避免重复累计或重复暂存，请核对平台状态后重新开始。")
             else:
                 details = course_tool_tasks.restored_details(config, store.get_details(task_id), DATA_DIR, task_id)
                 claimed = store.resume(task_id, username, course_tool_tasks.initial_status(config, details), details)
@@ -1211,11 +1263,11 @@ class _ChaoxingAgentBridge:
             raise ValueError("该任务没有可恢复的断点记录（或任务未处于中断状态）")
         if "task_type" in saved:
             config = _tool_config({**saved, "username": username, "password": "", "use_cookies": True})
-            if config["task_type"] in {"visits", *course_tool_tasks.TIMED_TOOLS}:
+            if config["task_type"] in {"visits", "homework", *course_tool_tasks.TIMED_TOOLS}:
                 task_store.finish(
                     resolved,
                     "partial",
-                    error="上次执行被程序退出中断，已保留执行记录。为避免重复累计，请核对平台统计后重新开始。",
+                    error="上次执行被程序退出中断，已保留执行记录。为避免重复累计或重复暂存，请核对平台状态后重新开始。",
                 )
             else:
                 details = course_tool_tasks.restored_details(config, task_store.get_details(resolved), DATA_DIR, resolved)
