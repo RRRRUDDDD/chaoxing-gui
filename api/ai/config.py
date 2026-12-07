@@ -12,6 +12,7 @@ from api.paths import data_dir
 from api.privacy import register_config, register_secret
 
 MAX_ANSWER_MODELS = 5
+PRESET_VERSION = 2
 
 VALID_PROTOCOLS = ("openai_chat", "openai_responses", "anthropic")
 VALID_PRIORITIES = ("local_ocs_ai", "local_ai_ocs", "local_ai_only", "ocs_only")
@@ -367,6 +368,7 @@ def default_platforms() -> List[Dict[str, Any]]:
 
 def default_config() -> Dict[str, Any]:
     return {
+        "presetVersion": PRESET_VERSION,
         "platforms": default_platforms(),
         "selectedTextModels": [],
         "selectedSummaryModels": [],
@@ -481,10 +483,47 @@ def _normalize_platform(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _refresh_builtin_presets(
+    platforms: List[Dict[str, Any]],
+    preset_platforms: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Losslessly append newly added preset platforms and models without touching custom platforms or user selections."""
+    preset_by_id = {p["id"]: p for p in preset_platforms}
+    existing_pids = set()
+
+    for platform in platforms:
+        pid = platform["id"]
+        existing_pids.add(pid)
+        if not platform.get("isPreset", False):
+            continue
+        preset = preset_by_id.get(pid)
+        if not preset:
+            continue
+        existing_ids = {m["id"] for m in platform.get("models", [])}
+        existing_model_ids = {m["modelId"] for m in platform.get("models", [])}
+        for preset_model in preset.get("models", []):
+            if preset_model["id"] not in existing_ids and preset_model["modelId"] not in existing_model_ids:
+                platform["models"].append(copy.deepcopy(preset_model))
+                existing_ids.add(preset_model["id"])
+                existing_model_ids.add(preset_model["modelId"])
+
+    for preset in preset_platforms:
+        if preset["id"] not in existing_pids:
+            platforms.append(copy.deepcopy(preset))
+            existing_pids.add(preset["id"])
+
+    return platforms
+
+
 def normalize_config(raw: Any) -> Dict[str, Any]:
     base = default_config()
     if not isinstance(raw, dict):
         return base
+
+    try:
+        stored_preset_version = int(raw.get("presetVersion", 0) or 0)
+    except (TypeError, ValueError):
+        stored_preset_version = 0
 
     platforms: List[Dict[str, Any]] = []
     seen_pids = set()
@@ -494,6 +533,8 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
             if norm and norm["id"] not in seen_pids:
                 seen_pids.add(norm["id"])
                 platforms.append(norm)
+        if stored_preset_version < PRESET_VERSION:
+            platforms = _refresh_builtin_presets(platforms, base["platforms"])
     else:
         platforms = base["platforms"]
 
@@ -577,6 +618,7 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
     }
 
     return {
+        "presetVersion": max(PRESET_VERSION, stored_preset_version),
         "platforms": platforms,
         "selectedTextModels": selected_text,
         "selectedSummaryModels": selected_summary,

@@ -9,7 +9,7 @@ from api.logger import logger
 from api.privacy import redact
 from api.ai.agent_runs import agent_run_manager
 from api.ai.config import SEARCH_PROVIDERS_META, default_platforms
-from api.ai.llm import test_model_connection
+from api.ai.llm import ModelCallError, list_ollama_models, ollama_tags_url, test_model_connection
 from api.ai.search import perform_web_search
 from api.ai.study_ai import (
     chat_with_tutor,
@@ -44,6 +44,7 @@ def create_ai_blueprint(get_db, get_config, get_engine, get_server, get_chaoxing
                 "server": server.status(),
             },
             "presets.platforms": lambda p: {"platforms": default_platforms()},
+            "platforms.discoverModels": lambda p: _discover_platform_models(cfg_store, p),
             "models.test": lambda p: _test_model(cfg_store, p),
             "search.test": lambda p: _test_search(cfg_store, p),
 
@@ -222,6 +223,24 @@ def create_ai_blueprint(get_db, get_config, get_engine, get_server, get_chaoxing
             logger.error("AI RPC {} 执行异常: {}", action, exc)
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
+    @bp.route("/api/ai/platforms/discover-models", methods=["POST"])
+    def ai_discover_platform_models():
+        body = request.get_json(silent=True)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            return jsonify({"status": False, "msg": "请求体必须为 JSON 对象"}), 400
+        try:
+            result = _discover_platform_models(get_config(), body)
+            return jsonify({"status": True, "data": result})
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except ModelCallError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 502
+        except Exception as exc:
+            logger.error("发现平台本地模型异常: {}", exc)
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
     return bp
 
 
@@ -270,6 +289,25 @@ def _toggle_server(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     else:
         status = server.stop()
     return status
+
+
+def _discover_platform_models(cfg_store, params: Dict[str, Any]) -> Dict[str, Any]:
+    platform_id = str(params.get("platformId") or "ollama").strip()
+    base_url = str(params.get("baseUrl") or "").strip()
+    if not base_url:
+        cfg = cfg_store.load()
+        matched = next((p for p in cfg.get("platforms", []) if p.get("id") == platform_id), None)
+        if matched:
+            base_url = str(matched.get("baseUrl") or "").strip()
+    if not base_url:
+        raise ValueError("请先填写 Ollama 服务 Base URL")
+    endpoint = ollama_tags_url(base_url)
+    models = list_ollama_models(base_url, timeout=5)
+    return {
+        "platformId": platform_id,
+        "endpoint": endpoint,
+        "models": models,
+    }
 
 
 def _test_model(cfg_store, params: Dict[str, Any]) -> Dict[str, Any]:

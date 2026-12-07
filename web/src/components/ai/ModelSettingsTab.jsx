@@ -8,7 +8,7 @@ import { ToggleSwitch, ConfirmDialog } from './aiShared';
 import {
   Plus, Trash2, Save, Eye, EyeOff, CheckCircle2, XCircle, Loader2,
   Globe, Cpu, Sliders, PlugZap, RotateCcw, Search, ChevronDown, ChevronUp,
-  ExternalLink, Sparkles, Check,
+  ExternalLink, Sparkles, Check, RefreshCw,
 } from 'lucide-react';
 
 const SETTINGS_SECTIONS = [
@@ -70,6 +70,7 @@ export default function ModelSettingsTab({
   const [platformToDelete, setPlatformToDelete] = useState(null);
 
   const [saving, setSaving] = useState(false);
+  const [discoveringModels, setDiscoveringModels] = useState(false);
   const [testingModelId, setTestingModelId] = useState(null);
   const [testResults, setTestResults] = useState({});
   const [testingSearch, setTestingSearch] = useState(false);
@@ -319,6 +320,56 @@ export default function ModelSettingsTab({
       selectedVisionModel: prev.selectedVisionModel === mid ? null : prev.selectedVisionModel,
       selectedAgentModel: prev.selectedAgentModel === mid ? null : prev.selectedAgentModel,
     }));
+  };
+
+  const handleDiscoverOllamaModels = async (platform) => {
+    if (!platform || discoveringModels) return;
+    setDiscoveringModels(true);
+    setErrorMsg('');
+    try {
+      const res = await aiApi.discoverPlatformModels({
+        platformId: platform.id,
+        baseUrl: platform.baseUrl,
+      });
+      const discovered = Array.isArray(res?.models) ? res.models : [];
+      if (discovered.length === 0) {
+        onToast?.('未在当前 Ollama 服务中检测到已安装模型', 'info');
+        return;
+      }
+      const existingIds = new Set((platform.models || []).map((m) => m.id));
+      const existingModelIds = new Set((platform.models || []).map((m) => m.modelId));
+      const added = [];
+      for (const item of discovered) {
+        const rawId = String(item?.modelId || '').trim();
+        if (!rawId) continue;
+        const uniqueId = `${platform.id}/${rawId}`;
+        if (existingIds.has(uniqueId) || existingModelIds.has(rawId)) continue;
+        existingIds.add(uniqueId);
+        existingModelIds.add(rawId);
+        added.push({
+          id: uniqueId,
+          modelId: rawId,
+          displayName: item.displayName || rawId,
+          platformId: platform.id,
+          enabled: true,
+          hasVision: Boolean(item.hasVision),
+          enableThinking: Boolean(item.enableThinking),
+          thinkingEffort: 'medium',
+          temperature: 0.2,
+          maxTokens: 4096,
+        });
+      }
+      if (added.length > 0) {
+        updatePlatform(platform.id, { models: [...(platform.models || []), ...added] });
+        onToast?.(`已读取 ${discovered.length} 个本地模型，新增 ${added.length} 个（记得保存）`, 'success');
+      } else {
+        onToast?.(`已读取 ${discovered.length} 个本地模型，全部已在列表中`, 'info');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || '读取本地 Ollama 模型失败');
+    } finally {
+      setDiscoveringModels(false);
+    }
   };
 
   const handleTestModel = async (platform, model) => {
@@ -580,7 +631,22 @@ export default function ModelSettingsTab({
                 <div className="space-y-3 border-t border-line pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold text-ink">模型列表与角色分配（{activePlatform.models.length}）</p>
-                    <span className="text-[11px] text-faint">可直接点「测试」验证连通性，并就地分配为答题 / 复核 / 视觉 / 助教</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(activePlatform.id === 'ollama' || /ollama|11434/i.test(activePlatform.baseUrl || '')) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={discoveringModels}
+                          onClick={() => void handleDiscoverOllamaModels(activePlatform)}
+                        >
+                          {discoveringModels
+                            ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            : <RefreshCw className="h-3.5 w-3.5" />}
+                          {discoveringModels ? '读取中...' : '读取本地模型'}
+                        </Button>
+                      )}
+                      <span className="text-[11px] text-faint">可直接点「测试」验证连通性，并就地分配为答题 / 复核 / 视觉 / 助教</span>
+                    </div>
                   </div>
 
                   <div className="divide-y divide-line overflow-hidden rounded-xl border border-line">

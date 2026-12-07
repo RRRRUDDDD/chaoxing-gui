@@ -104,6 +104,7 @@ export const aiApi = {
   saveConfig: (payload, opts) => aiRpc('config.save', payload, opts),
   getSummary: (opts) => aiRpc('config.summary', {}, opts),
   getPresetPlatforms: (opts) => aiRpc('presets.platforms', {}, opts),
+  discoverPlatformModels: (params, opts) => aiRpc('platforms.discoverModels', params, { timeout: 15000, ...opts }),
   testModel: (params, opts) => aiRpc('models.test', params, { timeout: 60000, ...opts }),
   testSearch: (params, opts) => aiRpc('search.test', params, { timeout: 30000, ...opts }),
 
