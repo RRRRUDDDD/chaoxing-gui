@@ -492,3 +492,111 @@ describe('shared App start lifecycle', () => {
     expect((await sessionStore.read()).activeTask).toEqual({ username: 'bob', taskId: 'bob-task' });
   });
 });
+
+describe('standalone homework save-only workflow', () => {
+  const homeworks = [
+    {
+      id: 'hw-1', course_id: 'one', course_title: '模拟课程一',
+      work_id: '5001', work_answer_id: '6001',
+      name: '第一次独立作业', title: '第一次独立作业',
+      status: '未交', deadline: '剩余 2 天',
+      expired: false, submitted: false, not_started: false, doable: true, kind: 'homework',
+    },
+    {
+      id: 'hw-2', course_id: 'one', course_title: '模拟课程一',
+      work_id: '5002', work_answer_id: '6002',
+      name: '已过期作业', title: '已过期作业',
+      status: '已过期', deadline: '已截止',
+      expired: true, submitted: false, not_started: false, doable: false, kind: 'homework',
+    },
+  ];
+
+  it('shows the save-only warning and triggers homework_list scan from CourseSelection', async () => {
+    selectionServices();
+    const start = vi.fn();
+    render(<CourseSelection userInfo={account} onStartStudy={start} />);
+    fireEvent.click(await screen.findByRole('radio', { name: '独立作业（仅暂存）' }));
+    expect(screen.getByText(/仅暂存答案，不会自动提交，请前往学习通核对后交卷/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '读取作业列表' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
+    fireEvent.click(screen.getByRole('button', { name: '读取作业列表' }));
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      task_type: 'homework_list',
+      course_list: ['one'],
+      tool_options: {},
+    });
+  });
+
+  it('disables expired homeworks, routes /homework/list and /homework/run, and renders unsupported question numbers', async () => {
+    api.get.mockImplementation(async (url) => {
+      if (url === '/config') return ok({ selectedCoursesByAccount: { alice: ['one'] } });
+      if (url === '/task/hw-list-task/details') {
+        return ok({
+          courses: [], active_jobs: {},
+          tool: { purpose: 'homework', course_ids: ['one'], resources: homeworks, results: [], completed_units: 1, total_units: 1, unit: '门课程', current: null },
+        });
+      }
+      if (url === '/task/hw-list-task') {
+        return ok({ status: 'completed', task_type: 'homework_list', task_label: '读取独立作业列表', progress: 1, total: 1 });
+      }
+      if (url === '/task/hw-run-task/details') {
+        return ok({
+          courses: [], active_jobs: {},
+          tool: {
+            purpose: 'homework', course_ids: ['one'], resources: [homeworks[0]],
+            completed_units: 4, total_units: null, unit: '题', current: null,
+            results: [{
+              id: 'hw-1', name: '第一次独立作业', course_title: '模拟课程一', status: 'partial',
+              message: '已暂存 4 / 5 题（未自动提交，请前往学习通核对后交卷）',
+              total_questions: 5, solved_count: 4, saved: true,
+              unsupported_numbers: ['5'], unanswered_numbers: [], undecodable_numbers: [],
+            }],
+          },
+        });
+      }
+      if (url === '/task/hw-run-task') {
+        return ok({ status: 'partial', task_type: 'homework', task_label: '独立作业（仅暂存）', progress: 1, total: 1 });
+      }
+      if (url.startsWith('/logs/')) return logPage();
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    api.post.mockImplementation(async (url, body) => {
+      if (url === '/login') return ok({ username: body.username });
+      if (url === '/courses') return ok(courses);
+      if (url === '/homework/list') return ok({ task_id: 'hw-list-task' });
+      if (url === '/homework/run') return ok({ task_id: 'hw-run-task' });
+      throw new Error(`Unexpected POST ${url}`);
+    });
+
+    await sessionStore.rememberLogin('alice');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('radio', { name: '独立作业（仅暂存）' }));
+    fireEvent.click(screen.getByRole('button', { name: '读取作业列表' }));
+
+    const doableBox = await screen.findByRole('checkbox', { name: '选择作业 第一次独立作业' });
+    const expiredBox = screen.getByRole('checkbox', { name: '选择作业 已过期作业' });
+    await waitFor(() => expect(doableBox.disabled).toBe(false));
+    expect(expiredBox.disabled).toBe(true);
+    expect(
+      within(screen.getByRole('region', { name: '工具执行进度' })).getByText(/仅暂存答案，不会自动提交，请前往学习通核对后交卷/),
+    ).toBeTruthy();
+
+    fireEvent.click(doableBox);
+    fireEvent.click(screen.getByRole('button', { name: '开始求解并暂存' }));
+
+    await screen.findByText('hw-run-task');
+    await screen.findByText(/暂不支持题型（需人工补答）：第 5 题/);
+    expect(screen.getByText(/暂存统计：4 \/ 5 题（已暂存，未交卷）/)).toBeTruthy();
+
+    const listCall = api.post.mock.calls.find(([url]) => url === '/homework/list');
+    const runCall = api.post.mock.calls.find(([url]) => url === '/homework/run');
+    expect(listCall).toBeTruthy();
+    expect(runCall).toBeTruthy();
+    expect(runCall[1]).toEqual({
+      ...account,
+      task_type: 'homework',
+      course_list: ['one'],
+      tool_options: { source_task_id: 'hw-list-task', homework_ids: ['hw-1'] },
+    });
+  });
+});

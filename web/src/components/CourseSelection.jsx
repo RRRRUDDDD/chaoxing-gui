@@ -25,6 +25,7 @@ const taskHeadings = {
   video_time: '选择课程并读取视频列表',
   read_time: '选择课程或粘贴章节链接以累计阅读时长',
   download: '选择课程并读取资源列表',
+  homework: '选择课程并读取独立作业（仅暂存）',
 };
 
 const previewCourses = [
@@ -204,6 +205,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
     video_time: '读取视频列表',
     read_time: readUrlMode ? '开始累计阅读时长' : '读取阅读列表',
     download: '读取资源列表',
+    homework: '读取作业列表',
   }[taskType];
 
   const selectAllVisible = useCallback(() => {
@@ -303,6 +305,8 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
         tool_options: { urls: parsedReadUrls, minutes: Number(toolOptions.readMinutes) },
         ...shutdownOption,
       });
+    } else if (taskType === 'homework') {
+      onStartStudy({ task_type: 'homework_list', course_list: selectedCourses, tool_options: {} });
     } else {
       onStartStudy({ task_type: 'catalog', course_list: selectedCourses, tool_options: { purpose: taskType } });
     }

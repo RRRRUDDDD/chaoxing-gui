@@ -28,6 +28,8 @@ describe('Tauri API contract', () => {
     ['get', '/config', undefined, {}, { operation: 'configRead' }],
     ['post', '/config', { selectedCoursesByAccount: { alice: ['one'] } }, {}, { operation: 'configWrite' }],
     ['post', '/start', { username: 'alice', course_list: ['one'] }, {}, { operation: 'start' }],
+    ['post', '/homework/list', { username: 'alice', course_list: ['one'] }, {}, { operation: 'homeworkList' }],
+    ['post', '/homework/run', { username: 'alice', course_list: ['one'], tool_options: { source_task_id: 'hw-1', homework_ids: ['a'] } }, {}, { operation: 'homeworkRun' }],
     ['get', '/task/task-1_A', undefined, {}, { operation: 'taskStatus', taskId: 'task-1_A' }],
     ['post', '/task/task-1_A/resume', { username: 'alice', password: '', use_cookies: true }, {}, { operation: 'taskResume', taskId: 'task-1_A' }],
     ['post', '/task/task-1_A/stop', { username: 'alice' }, {}, { operation: 'taskStop', taskId: 'task-1_A' }],

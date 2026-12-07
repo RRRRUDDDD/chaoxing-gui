@@ -277,12 +277,18 @@ function App() {
     try {
       const attachShutdown = settings.task_type
         && settings.task_type !== 'catalog'
+        && settings.task_type !== 'homework_list'
         && settings.shutdown_on_complete === undefined
         && shutdownOnCompleteRef.current;
       const payload = attachShutdown
         ? { ...settings, shutdown_on_complete: true, ...userInfo }
         : { ...settings, ...userInfo };
-      const response = await api.post('/start', payload, { signal: controller.signal });
+      const endpoint = settings.task_type === 'homework_list'
+        ? '/homework/list'
+        : settings.task_type === 'homework'
+          ? '/homework/run'
+          : '/start';
+      const response = await api.post(endpoint, payload, { signal: controller.signal });
       if (!isCurrent()) return;
       if (!response.data.status) throw new Error(response.data.msg || '启动学习任务失败，请检查配置后重试');
       await adoptTask(response.data.data.task_id, username, isCurrent);

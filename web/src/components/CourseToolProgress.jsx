@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Download, FileText, FolderOpen, Loader2, MonitorPlay, Search } from 'lucide-react';
+import { AlertTriangle, BookOpen, ClipboardEdit, Download, FileText, FolderOpen, Loader2, MonitorPlay, Search } from 'lucide-react';
 import api from '../api/axios';
 import { cn } from '../lib/utils';
 import { validTaskId } from '../lib/sessionStore';
@@ -11,7 +11,7 @@ import Label from './ui/Label';
 import Select from './ui/Select';
 import { courseToolLabels, validateMinutes } from './CourseToolSettings';
 
-const kinds = { video: '视频', audio: '音频', document: '文档', read: '阅读', file: '文件' };
+const kinds = { video: '视频', audio: '音频', document: '文档', read: '阅读', file: '文件', homework: '作业' };
 const sectionCls = 'rounded-xl border border-line bg-white p-5 shadow-card';
 const numberInputCls = '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
 const invalidInputCls = 'border-danger focus:border-danger focus:ring-danger/15';
@@ -62,18 +62,22 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
 
   const taskType = taskStatus.task_type;
   const purpose = tool?.purpose;
+  const isHomeworkList = taskType === 'homework_list';
+  const isHomeworkTask = taskType === 'homework';
+  const isSelectionStage = taskType === 'catalog' || isHomeworkList;
   const durationTask = purpose === 'video_time' || purpose === 'read_time';
   const durationId = purpose === 'read_time' ? 'read-minutes' : 'video-minutes';
-  const StartIcon = purpose === 'video_time' ? MonitorPlay : purpose === 'read_time' ? BookOpen : Download;
+  const StartIcon = isHomeworkList ? ClipboardEdit : purpose === 'video_time' ? MonitorPlay : purpose === 'read_time' ? BookOpen : Download;
   const rawResources = tool?.resources;
   const rawResults = tool?.results;
   const rawCourseIds = tool?.course_ids;
   const resources = useMemo(() => {
     const raw = Array.isArray(rawResources) ? rawResources : [];
+    if (isHomeworkList) return raw;
     if (purpose === 'video_time') return raw.filter((item) => item.kind === 'video');
     if (purpose === 'read_time') return raw.filter((item) => item.kind === 'read' || item.kind === 'document');
     return raw;
-  }, [rawResources, purpose]);
+  }, [rawResources, purpose, isHomeworkList]);
   const results = useMemo(() => (Array.isArray(rawResults) ? rawResults : []), [rawResults]);
   const courseIds = useMemo(
     () => new Set((Array.isArray(rawCourseIds) ? rawCourseIds : []).map(String)),
@@ -81,11 +85,13 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
   );
   const available = useCallback((resource) => typeof resource.id === 'string' && !!resource.id
     && courseIds.has(String(resource.course_id))
-    && (purpose === 'video_time'
-      ? resource.watchable === true
-      : purpose === 'read_time'
-        ? resource.readable === true
-        : purpose === 'download' && resource.downloadable === true), [courseIds, purpose]);
+    && (isHomeworkList
+      ? resource.doable === true
+      : purpose === 'video_time'
+        ? resource.watchable === true
+        : purpose === 'read_time'
+          ? resource.readable === true
+          : purpose === 'download' && resource.downloadable === true), [courseIds, purpose, isHomeworkList]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selected = useMemo(
     () => resources.filter((resource) => selectedIdSet.has(resource.id) && available(resource)),
@@ -94,13 +100,13 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return resources.filter((resource) => {
-      const matchesKind = kind === 'all' || resource.kind === kind;
+      const matchesKind = isHomeworkList || kind === 'all' || resource.kind === kind;
       if (!matchesKind) return false;
       if (!needle) return true;
-      const searchText = [resource.name, resource.course_title, resource.chapter_title].filter(Boolean).join(' ').toLowerCase();
+      const searchText = [resource.name, resource.title, resource.course_title, resource.chapter_title, resource.status, resource.deadline].filter(Boolean).join(' ').toLowerCase();
       return searchText.includes(needle);
     });
-  }, [resources, kind, query]);
+  }, [resources, kind, query, isHomeworkList]);
   const minutesError = durationTask ? validateMinutes(minutes) : '';
   const ready = catalogReady && ['completed', 'partial'].includes(taskStatus.status);
   const busy = starting || submitting;
@@ -116,7 +122,14 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
     setSubmitting(true);
     setSelectionError('');
     try {
-      await onStartStudy({
+      await onStartStudy(isHomeworkList ? {
+        task_type: 'homework',
+        course_list: [...new Set(selected.map((resource) => String(resource.course_id)))],
+        tool_options: {
+          source_task_id: taskId,
+          homework_ids: selected.map((resource) => resource.id),
+        },
+      } : {
         task_type: purpose,
         course_list: [...new Set(selected.map((resource) => String(resource.course_id)))],
         tool_options: {
@@ -164,6 +177,12 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
     <>
       <section className={sectionCls} aria-label="工具执行进度">
         <h2 className="mb-4 text-[15px] font-semibold">{taskStatus.task_label || courseToolLabels[taskType]}执行进度</h2>
+        {(isHomeworkList || isHomeworkTask) && (
+          <div role="note" className="mb-4 flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs leading-relaxed text-ink">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
+            <p className="font-medium">仅暂存答案，不会自动提交，请前往学习通核对后交卷。</p>
+          </div>
+        )}
         <UnitProgress label="累计进度" completed={tool?.completed_units ?? 0} total={tool?.total_units} unit={tool?.unit} />
         {tool?.current && (
           <div className="mt-4 rounded-lg bg-soft/60 p-4">
@@ -184,12 +203,12 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
         )}
       </section>
 
-      {taskType === 'catalog' && (
-        <section id="resource-selection" tabIndex={-1} className={`${sectionCls} focus:outline-none focus-visible:ring-4 focus-visible:ring-brand/15`} aria-label="资源选择">
+      {isSelectionStage && (
+        <section id="resource-selection" tabIndex={-1} className={`${sectionCls} focus:outline-none focus-visible:ring-4 focus-visible:ring-brand/15`} aria-label={isHomeworkList ? '作业选择' : '资源选择'}>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-              <FileText className="h-4 w-4 text-brand" aria-hidden="true" />
-              {purpose === 'video_time' ? '视频列表' : purpose === 'read_time' ? '阅读列表' : '资源列表'}
+              {isHomeworkList ? <ClipboardEdit className="h-4 w-4 text-brand" aria-hidden="true" /> : <FileText className="h-4 w-4 text-brand" aria-hidden="true" />}
+              {isHomeworkList ? '独立作业列表（仅暂存）' : purpose === 'video_time' ? '视频列表' : purpose === 'read_time' ? '阅读列表' : '资源列表'}
             </h2>
             <span className="text-xs text-faint tnum">已选 {selected.length} / 共 {resources.length}</span>
           </div>
@@ -197,23 +216,32 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
             {ready
               ? taskStatus.status === 'partial'
                 ? resources.length
-                  ? '部分资源读取失败或超出单次载入上限，可选择已读取的资源继续；详情见执行结果和日志。'
-                  : '部分课程读取失败且未找到可用资源；详情见执行结果和日志。'
-                : '请勾选需要处理的资源。'
-              : ['completed', 'partial'].includes(taskStatus.status) ? '正在获取最终资源列表…'
-                : isTerminalStatus(taskStatus.status) ? '本次读取未完成，请返回课程选择重新读取。' : '正在读取资源，请等待任务结束后选择。'}
+                  ? isHomeworkList
+                    ? '部分课程作业读取失败，可选择已读取的待做作业继续；详情见执行结果和日志。'
+                    : '部分资源读取失败或超出单次载入上限，可选择已读取的资源继续；详情见执行结果和日志。'
+                  : isHomeworkList
+                    ? '部分课程读取失败且未找到可用作业；详情见执行结果和日志。'
+                    : '部分课程读取失败且未找到可用资源；详情见执行结果和日志。'
+                : isHomeworkList
+                  ? '请勾选需要求解并暂存的待做作业；已提交、已过期或未开放的作业已自动禁用。'
+                  : '请勾选需要处理的资源。'
+              : ['completed', 'partial'].includes(taskStatus.status)
+                ? (isHomeworkList ? '正在获取最终作业列表…' : '正在获取最终资源列表…')
+                : isTerminalStatus(taskStatus.status)
+                  ? (isHomeworkList ? '本次读取未完成，请返回课程选择重新读取。' : '本次读取未完成，请返回课程选择重新读取。')
+                  : (isHomeworkList ? '正在读取独立作业，请等待任务结束后选择。' : '正在读取资源，请等待任务结束后选择。')}
           </p>
               {purpose === 'video_time' && <p className="mb-4 text-xs leading-relaxed text-faint">先勾选视频并设置每个视频增加的时长，开始后按实际时间累计，超出视频长度后从头继续。</p>}
               {purpose === 'read_time' && <p className="mb-4 text-xs leading-relaxed text-faint">先勾选阅读任务或文档并设置每项增加的阅读时长，开始后按实际时间每 30 秒上报心跳，平台统计可能次日更新。</p>}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <div className="relative min-w-40 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden="true" />
-              <Input type="search" aria-label="搜索资源" placeholder="搜索名称、课程或章节" value={query} onChange={(event) => setQuery(event.target.value)} className="pl-9" />
+              <Input type="search" aria-label={isHomeworkList ? '搜索作业' : '搜索资源'} placeholder={isHomeworkList ? '搜索作业名称、课程或状态' : '搜索名称、课程或章节'} value={query} onChange={(event) => setQuery(event.target.value)} className="pl-9" />
             </div>
             {purpose === 'download' && (
               <Select aria-label="资源类型" value={kind} onChange={(event) => setKind(event.target.value)} className="w-auto">
                 <option value="all">全部类型</option>
-                {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {Object.entries(kinds).filter(([value]) => value !== 'homework').map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </Select>
             )}
           </div>
@@ -228,7 +256,7 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
                 <li key={resource.id}>
                   <label className={`flex items-start gap-3 p-3.5 ${canSelect && usable ? 'cursor-pointer hover:bg-soft' : 'text-faint'}`}>
                     <input
-                      type="checkbox" aria-label={`选择资源 ${resource.name}`}
+                      type="checkbox" aria-label={isHomeworkList ? `选择作业 ${resource.name}` : `选择资源 ${resource.name}`}
                       checked={selectedIdSet.has(resource.id) && usable}
                       disabled={!canSelect || !usable}
                       onChange={(event) => setSelectedIds((previous) => event.target.checked ? [...new Set([...previous, resource.id])] : previous.filter((id) => id !== resource.id))}
@@ -236,12 +264,35 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
                     />
                     <span className="min-w-0 flex-1">
                       <span className="block break-words text-sm font-medium">{resource.name}</span>
-                      <span className="mt-1 block text-xs text-faint">{resource.course_title} · {resource.chapter_title}</span>
-                      <span className="mt-1 block text-xs text-faint">
-                        {kinds[resource.kind] || '资源'}
-                        {resource.duration != null && ` · ${formatToolAmount(resource.duration, '秒')}`}
-                        {!usable && (durationTask ? ' · 不可累计时长' : ' · 不可下载')}
-                      </span>
+                      {isHomeworkList ? (
+                        <>
+                          <span className="mt-1 block text-xs text-faint">
+                            {resource.course_title}
+                            {resource.status && ` · ${resource.status}`}
+                            {resource.deadline && ` · ${resource.deadline}`}
+                          </span>
+                          <span className="mt-1 block text-xs text-faint">
+                            {usable
+                              ? '可求解并暂存（不会自动交卷）'
+                              : resource.expired
+                                ? '已过期 / 已截止'
+                                : resource.submitted
+                                  ? '已提交，无需暂存'
+                                  : resource.not_started
+                                    ? '尚未开放'
+                                    : '暂不可作答'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="mt-1 block text-xs text-faint">{resource.course_title} · {resource.chapter_title}</span>
+                          <span className="mt-1 block text-xs text-faint">
+                            {kinds[resource.kind] || '资源'}
+                            {resource.duration != null && ` · ${formatToolAmount(resource.duration, '秒')}`}
+                            {!usable && (durationTask ? ' · 不可累计时长' : ' · 不可下载')}
+                          </span>
+                        </>
+                      )}
                     </span>
                   </label>
                 </li>
@@ -250,12 +301,14 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
             {!filtered.length && (
               <li className="p-8 text-center text-sm text-faint">
                 {resources.length
-                  ? '没有匹配的资源'
+                  ? (isHomeworkList ? '没有匹配的作业' : '没有匹配的资源')
                   : ready
-                    ? purpose === 'read_time'
-                      ? '未找到可用阅读资源，可查看执行结果、选择其他课程，或返回使用“按章节链接”方式。'
-                      : '未找到可用资源，请查看执行结果或选择其他课程。'
-                    : '暂无资源'}
+                    ? isHomeworkList
+                      ? '未找到独立作业，请查看执行结果或选择其他课程。'
+                      : purpose === 'read_time'
+                        ? '未找到可用阅读资源，可查看执行结果、选择其他课程，或返回使用“按章节链接”方式。'
+                        : '未找到可用资源，请查看执行结果或选择其他课程。'
+                    : (isHomeworkList ? '暂无作业' : '暂无资源')}
               </li>
             )}
           </ul>
@@ -287,9 +340,9 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <Button onClick={handleStart} disabled={!canStart}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <StartIcon className="h-4 w-4" aria-hidden="true" />}
-              {busy ? '任务启动中' : purpose === 'video_time' ? '开始累计时长' : purpose === 'read_time' ? '开始累计阅读时长' : '下载所选资源'}
+              {busy ? '任务启动中' : isHomeworkList ? '开始求解并暂存' : purpose === 'video_time' ? '开始累计时长' : purpose === 'read_time' ? '开始累计阅读时长' : '下载所选资源'}
             </Button>
-            {!selected.length && <p className="text-xs text-faint">请至少勾选一项可用资源</p>}
+            {!selected.length && <p className="text-xs text-faint">{isHomeworkList ? '请至少勾选一项待做作业' : '请至少勾选一项可用资源'}</p>}
           </div>
           {(startError || selectionError) && <p role="alert" className="mt-3 rounded-lg bg-danger/5 px-3 py-2 text-sm text-danger">{startError || selectionError}</p>}
         </section>
@@ -319,6 +372,23 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
                 {result.seconds != null && <p className="text-xs text-body tnum">已记录时长：{formatToolAmount(result.seconds, '秒')}</p>}
                 {result.bytes != null && <p className="text-xs text-body tnum">已保存：{formatToolAmount(result.bytes, '字节')}</p>}
                 {result.path && <p className="break-all text-xs text-faint">{result.path}</p>}
+                {isHomeworkTask && result.total_questions != null && (
+                  <div className="space-y-1 rounded-lg bg-soft p-3 text-xs text-body">
+                    <p className="font-medium tnum">
+                      暂存统计：{result.solved_count ?? 0} / {result.total_questions} 题
+                      {result.saved ? '（已暂存，未交卷）' : '（未暂存）'}
+                    </p>
+                    {Array.isArray(result.unsupported_numbers) && result.unsupported_numbers.length > 0 && (
+                      <p className="text-warning-ink">暂不支持题型（需人工补答）：第 {result.unsupported_numbers.join('、')} 题</p>
+                    )}
+                    {Array.isArray(result.undecodable_numbers) && result.undecodable_numbers.length > 0 && (
+                      <p className="text-warning-ink">加密字体未解码（需人工补答）：第 {result.undecodable_numbers.join('、')} 题</p>
+                    )}
+                    {Array.isArray(result.unanswered_numbers) && result.unanswered_numbers.length > 0 && (
+                      <p className="text-warning-ink">未解答题号（需人工补答）：第 {result.unanswered_numbers.join('、')} 题</p>
+                    )}
+                  </div>
+                )}
               </li>
             ))}
           </ul>

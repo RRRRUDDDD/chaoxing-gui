@@ -80,7 +80,7 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
     callbacks.current = { onStatus, onMissing };
   });
   const stopPending = stopping || taskStatus?.cancel_requested === true;
-  const isToolTask = ['visits', 'catalog', 'video_time', 'read_time', 'download'].includes(taskStatus?.task_type);
+  const isToolTask = ['visits', 'catalog', 'video_time', 'read_time', 'download', 'homework_list', 'homework'].includes(taskStatus?.task_type);
 
   useEffect(() => {
     const gen = actionGeneration;
@@ -293,8 +293,10 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
     }
   }, [preview, actionsDisabled, cancellingShutdown, username, taskId]);
 
-  // 读取列表只是中间步骤：资源可选时把视觉重心留给“继续处理”，返回入口降为次级。
-  const catalogReadyForSelection = taskStatus?.task_type === 'catalog' && finalDetailsReady && ['completed', 'partial'].includes(taskStatus.status);
+  // 读取列表只是中间步骤：资源/作业可选时把视觉重心留给“继续处理”，返回入口降为次级。
+  const isCatalogLike = taskStatus?.task_type === 'catalog' || taskStatus?.task_type === 'homework_list';
+  const isHomeworkList = taskStatus?.task_type === 'homework_list';
+  const catalogReadyForSelection = isCatalogLike && finalDetailsReady && ['completed', 'partial'].includes(taskStatus.status);
   const unverifiedCourses = !!taskDetails?.courses?.some((course) => course.verification && course.verification.status !== 'confirmed');
 
   const goToResources = () => {
@@ -375,7 +377,7 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
             {notice}
           </div>
         )}
-        {startError && taskStatus?.task_type !== 'catalog' && (
+        {startError && !isCatalogLike && (
           <div role="alert" className="mb-5 rounded-xl bg-danger/5 px-5 py-4 text-sm text-danger">{startError}</div>
         )}
         {stopError && (
@@ -523,8 +525,8 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
               </div>
               <dl className="space-y-4 p-5">
                 {isToolTask && <div>
-                  <dt className="text-xs text-faint">{taskStatus.task_type === 'catalog' ? '已读取资源' : '累计执行量'}</dt>
-                  <dd className="mt-1 text-sm font-medium">{taskStatus.task_type === 'catalog' ? taskDetails?.tool?.resources?.length || 0 : formatToolAmount(taskDetails?.tool?.completed_units ?? 0, taskDetails?.tool?.unit)}</dd>
+                  <dt className="text-xs text-faint">{isHomeworkList ? '已读取作业' : taskStatus.task_type === 'catalog' ? '已读取资源' : '累计执行量'}</dt>
+                  <dd className="mt-1 text-sm font-medium">{isCatalogLike ? taskDetails?.tool?.resources?.length || 0 : formatToolAmount(taskDetails?.tool?.completed_units ?? 0, taskDetails?.tool?.unit)}</dd>
                 </div>}
                 <div>
                   <dt className="text-xs text-faint">任务 ID</dt>
@@ -594,12 +596,12 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
               <div className="flex items-start gap-2.5 rounded-xl border border-success/25 bg-success/5 p-4 animate-fade-in" role="status">
                 <CheckCircle2 className="mt-0.5 h-4.5 w-4.5 shrink-0 text-success-ink" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-success-ink">{taskStatus.task_type === 'catalog' ? '资源列表已读取' : '所有任务已完成'}</p>
-                  <p className="mt-0.5 text-[13px] text-body">{isToolTask ? taskStatus.task_type === 'catalog' ? '请勾选资源后执行下一步' : '请查看执行结果和日志' : '所选课程已按当前配置处理完成，请核对平台进度'}</p>
+                  <p className="text-sm font-semibold text-success-ink">{isHomeworkList ? '作业列表已读取' : taskStatus.task_type === 'catalog' ? '资源列表已读取' : '所有任务已完成'}</p>
+                  <p className="mt-0.5 text-[13px] text-body">{isToolTask ? isHomeworkList ? '请勾选待做作业后执行求解与暂存' : taskStatus.task_type === 'catalog' ? '请勾选资源后执行下一步' : '请查看执行结果和日志' : '所选课程已按当前配置处理完成，请核对平台进度'}</p>
                 </div>
                 {catalogReadyForSelection && (
                   <Button size="sm" className="shrink-0 self-center" onClick={goToResources}>
-                    前往选择资源
+                    {isHomeworkList ? '前往选择作业' : '前往选择资源'}
                     <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
                 )}
