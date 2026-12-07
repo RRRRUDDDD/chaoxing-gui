@@ -14,6 +14,7 @@ from loguru import logger
 from requests import RequestException
 from tqdm import tqdm
 
+from api.account_profile import fetch_account_display_name
 from api.answer import Tiku
 from api.answer_check import cut, match_answer, parse_options
 from api.captcha import CAPTCHA_PROTOCOL_VERIFIED, CxCaptcha, is_captcha_response
@@ -429,6 +430,10 @@ class Chaoxing:
         if uid:
             return uid
         raise ValueError("Cannot get uid !")
+
+    def get_display_name(self) -> str:
+        """Return the logged-in user's Chaoxing display name, or empty string if unavailable."""
+        return fetch_account_display_name(self.session_manager.get_session())
 
     def get_course_list(self, cancel_check=None):
         _session = self.session_manager.get_session()

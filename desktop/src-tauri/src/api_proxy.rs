@@ -7,6 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 #[serde(rename_all = "camelCase")]
 pub enum ApiOperation {
     Login,
+    LoginQrCreate,
+    LoginQrStatus,
+    LoginQrCancel,
     Courses,
     ConfigRead,
     ConfigWrite,
@@ -133,6 +136,9 @@ impl ApiOperation {
     pub fn route(&self) -> (&'static str, &'static str) {
         match self {
             ApiOperation::Login => ("POST", "/api/login"),
+            ApiOperation::LoginQrCreate => ("POST", "/api/login/qr/create"),
+            ApiOperation::LoginQrStatus => ("POST", "/api/login/qr/status"),
+            ApiOperation::LoginQrCancel => ("POST", "/api/login/qr/cancel"),
             ApiOperation::Courses => ("POST", "/api/courses"),
             ApiOperation::ConfigRead => ("GET", "/api/config"),
             ApiOperation::ConfigWrite => ("POST", "/api/config"),
@@ -509,6 +515,9 @@ mod tests {
     fn dto_accepts_all_camel_case_operations() {
         for operation in [
             "login",
+            "loginQrCreate",
+            "loginQrStatus",
+            "loginQrCancel",
             "courses",
             "configRead",
             "configWrite",
@@ -529,6 +538,9 @@ mod tests {
             if matches!(
                 operation,
                 "login"
+                    | "loginQrCreate"
+                    | "loginQrStatus"
+                    | "loginQrCancel"
                     | "courses"
                     | "configWrite"
                     | "start"
@@ -581,6 +593,18 @@ mod tests {
         assert_eq!(
             build_path(ApiOperation::Login, None, None).unwrap(),
             "/api/login"
+        );
+        assert_eq!(
+            build_path(ApiOperation::LoginQrCreate, None, None).unwrap(),
+            "/api/login/qr/create"
+        );
+        assert_eq!(
+            build_path(ApiOperation::LoginQrStatus, None, None).unwrap(),
+            "/api/login/qr/status"
+        );
+        assert_eq!(
+            build_path(ApiOperation::LoginQrCancel, None, None).unwrap(),
+            "/api/login/qr/cancel"
         );
         assert_eq!(
             build_path(ApiOperation::TaskStatus, Some("t-1_2"), None).unwrap(),

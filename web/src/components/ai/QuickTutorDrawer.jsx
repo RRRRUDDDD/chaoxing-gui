@@ -306,7 +306,7 @@ export default function QuickTutorDrawer({
                     }`}
                     title={
                       chaoxingContext?.userInfo?.username
-                        ? `已绑定学习通账号 ${chaoxingContext.userInfo.username}，可直接指令操控刷课与课程`
+                        ? `已绑定学习通账号 ${chaoxingContext.userInfo.display_name || chaoxingContext.userInfo.username}，可直接指令操控刷课与课程`
                         : '未登录学习通时仅支持本地题库与答疑工具；登录后可直接操控学习通课程与刷课'
                     }
                   >

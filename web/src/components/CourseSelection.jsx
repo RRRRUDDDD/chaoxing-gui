@@ -39,6 +39,7 @@ const defaultToolOptions = () => ({
 
 const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, onOpenAI, onOpenTutor, syncedAiEngine = null, configSyncVersion = 0, starting, loggingOut = false, startError, notice = '', activeTaskId, taskRunning = false, onReturnToTask, onShutdownChange, shutdownBanner = null, preview = false, active = true }) => {
   const username = userInfo.username;
+  const displayName = (typeof userInfo?.display_name === 'string' && userInfo.display_name.trim()) || username;
   const password = userInfo.password;
   const useCookies = userInfo.use_cookies === true;
   const [courses, setCourses] = useState(() => (preview ? previewCourses : []));
@@ -354,9 +355,12 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
             )}
             <ThemeToggle />
             <RepositoryLink />
-            {userInfo?.username && (
-              <span className="hidden font-mono text-xs text-faint sm:inline tnum">
-                {userInfo.username}
+            {displayName && (
+              <span
+                className="hidden max-w-[10rem] truncate text-xs text-faint sm:inline"
+                title={displayName}
+              >
+                {displayName}
               </span>
             )}
             <Button variant="ghost" size="sm" onClick={onLogout} disabled={loggingOut}>

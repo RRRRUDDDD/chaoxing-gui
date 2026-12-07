@@ -10,13 +10,19 @@ import { sessionStore, validTaskId } from './lib/sessionStore';
 import { isTerminalStatus, startTaskPolling } from './lib/taskPolling';
 import { expiredTaskMessage } from './lib/uiText';
 
+const accountCredentials = (info) => ({
+  username: info.username,
+  password: info.password || '',
+  use_cookies: info.use_cookies === true,
+});
+
 function App() {
   // 预览模式由初始 URL 决定且整个会话不变：只解析一次，避免每次渲染重建 URLSearchParams。
   const previewMode = useMemo(() => new URLSearchParams(window.location.search).get('preview'), []);
   const isPreview = previewMode === 'courses' || previewMode === 'progress';
   const initialStep = isPreview ? previewMode : 'login';
   const [step, setStep] = useState(initialStep);
-  const [userInfo, setUserInfo] = useState(isPreview ? { username: '138****0000', password: '', use_cookies: true } : null);
+  const [userInfo, setUserInfo] = useState(isPreview ? { username: '138****0000', display_name: '演示用户', password: '', use_cookies: true } : null);
   const [taskId, setTaskId] = useState(previewMode === 'progress' ? 'preview-task' : null);
   const [taskStatus, setTaskStatus] = useState(previewMode === 'progress' ? 'completed' : null);
   const [shutdownInfo, setShutdownInfo] = useState(null);
@@ -84,7 +90,7 @@ function App() {
       && !controller.signal.aborted && recoveryController.current === controller;
     setRecovery({ username: info.username, taskId: id, pending: true, error: '' });
     try {
-      const response = await api.post(`/task/${encodeURIComponent(id)}/resume`, info, { signal: controller.signal });
+      const response = await api.post(`/task/${encodeURIComponent(id)}/resume`, accountCredentials(info), { signal: controller.signal });
       if (!isCurrent()) return;
       if (!response.data.status) throw new Error(response.data.msg || '恢复任务失败');
       if (response.data.data?.task_id !== id) throw new Error('服务返回的任务 ID 无效');
@@ -280,9 +286,10 @@ function App() {
         && settings.task_type !== 'homework_list'
         && settings.shutdown_on_complete === undefined
         && shutdownOnCompleteRef.current;
+      const creds = accountCredentials(userInfo);
       const payload = attachShutdown
-        ? { ...settings, shutdown_on_complete: true, ...userInfo }
-        : { ...settings, ...userInfo };
+        ? { ...settings, shutdown_on_complete: true, ...creds }
+        : { ...settings, ...creds };
       const endpoint = settings.task_type === 'homework_list'
         ? '/homework/list'
         : settings.task_type === 'homework'

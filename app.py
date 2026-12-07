@@ -27,6 +27,7 @@ if SCRIPT_DIR not in sys.path:
 STATIC_DIR = os.path.join(SCRIPT_DIR, "web", "dist")
 
 from api import course_tool_tasks, tray_launcher, web_tasks
+from api.account_profile import sanitize_display_name
 from api.agent_bridge import ChaoxingAgentBridge
 from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
 from api.answer import Tiku
@@ -36,6 +37,7 @@ from api.logger import logger
 from api.notification import Notification
 from api.paths import data_dir
 from api.privacy import redact
+from api.qr_login import QrLoginError, QrLoginManager
 from api.shutdown import shutdown_manager
 from api.task_state import TaskAlreadyRunning, TaskNotFound, TaskStore
 
@@ -55,7 +57,9 @@ CONFIG_FILE = os.path.join(DATA_DIR, "web_config.json")
 
 config_lock = threading.RLock()
 task_store = TaskStore(cleanup_interval=60, state_file=os.path.join(DATA_DIR, "study_tasks.json"))
+qr_login_manager = QrLoginManager()
 atexit.register(task_store.close)
+atexit.register(qr_login_manager.close_all)
 atexit.register(shutdown_ai_runtime)
 
 
@@ -244,9 +248,60 @@ def create_app(
                 result = chaoxing.login(login_with_cookies=use_cookies)
                 if not result["status"]:
                     return jsonify({"status": False, "msg": result.get("msg", "登录失败")}), 401
-                return jsonify({"status": True, "msg": "登录成功", "data": {"username": username}})
+                display_name = ""
+                get_display_name = getattr(chaoxing, "get_display_name", None)
+                if callable(get_display_name):
+                    try:
+                        display_name = sanitize_display_name(get_display_name())
+                    except Exception as exc:
+                        logger.debug("登录后获取用户名失败: {}", exc)
+                payload = {"username": username}
+                if display_name:
+                    payload["display_name"] = display_name
+                return jsonify({"status": True, "msg": "登录成功", "data": payload})
         except Exception as exc:
             logger.error(f"登录错误: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/login/qr/create", methods=["POST"])
+    def login_qr_create():
+        try:
+            _json_body()
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        try:
+            data = qr_login_manager.create_session()
+            return jsonify({"status": True, "data": data})
+        except QrLoginError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 502
+        except Exception as exc:
+            logger.error(f"创建扫码登录会话错误: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/login/qr/status", methods=["POST"])
+    def login_qr_status():
+        try:
+            body = _json_body()
+            data = qr_login_manager.poll_session(body.get("qr_token"))
+            return jsonify({"status": True, "data": data})
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except QrLoginError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 502
+        except Exception as exc:
+            logger.error(f"轮询扫码登录状态错误: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/login/qr/cancel", methods=["POST"])
+    def login_qr_cancel():
+        try:
+            body = _json_body()
+            qr_login_manager.cancel_session(body.get("qr_token"))
+            return jsonify({"status": True})
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error(f"取消扫码登录会话错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
     @flask_app.route("/api/courses", methods=["POST"])

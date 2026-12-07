@@ -24,6 +24,9 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 describe('Tauri API contract', () => {
   it.each([
     ['post', '/login', { username: 'alice', password: '', use_cookies: true }, {}, { operation: 'login' }],
+    ['post', '/login/qr/create', {}, {}, { operation: 'loginQrCreate' }],
+    ['post', '/login/qr/status', { qr_token: 'tok-1' }, {}, { operation: 'loginQrStatus' }],
+    ['post', '/login/qr/cancel', { qr_token: 'tok-1' }, {}, { operation: 'loginQrCancel' }],
     ['post', '/courses', { username: 'alice' }, {}, { operation: 'courses' }],
     ['get', '/config', undefined, {}, { operation: 'configRead' }],
     ['post', '/config', { selectedCoursesByAccount: { alice: ['one'] } }, {}, { operation: 'configWrite' }],

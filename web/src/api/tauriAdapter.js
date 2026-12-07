@@ -5,6 +5,9 @@ const MAX_LOG_CURSOR = 0xffffffff;
 const TASK_ID = '[a-zA-Z0-9_-]{1,128}';
 const ROUTES = {
   'post /login': 'login',
+  'post /login/qr/create': 'loginQrCreate',
+  'post /login/qr/status': 'loginQrStatus',
+  'post /login/qr/cancel': 'loginQrCancel',
   'post /courses': 'courses',
   'get /config': 'configRead',
   'post /config': 'configWrite',

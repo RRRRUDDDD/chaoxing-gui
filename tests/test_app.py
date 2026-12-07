@@ -510,6 +510,20 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(results, [200, 200])
             self.assertEqual(web.load_web_config()["selectedCoursesByAccount"], {"alice": ["alice"], "bob": ["bob"]})
 
+    def test_login_returns_display_name_and_tolerates_lookup_failure(self):
+        self.chaoxing.get_display_name.return_value = "张三"
+        response = self.client.post("/api/login", json={"username": "13800138000", "password": "secret"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json()["data"],
+            {"username": "13800138000", "display_name": "张三"},
+        )
+
+        self.chaoxing.get_display_name.side_effect = RuntimeError("profile unreachable")
+        fallback = self.client.post("/api/login", json={"username": "UID:20481234", "password": "", "use_cookies": True})
+        self.assertEqual(fallback.status_code, 200)
+        self.assertEqual(fallback.get_json()["data"], {"username": "UID:20481234"})
+
     def test_invalid_config_shapes_are_rejected(self):
         for data in ([], {"settings": []}, {"selectedCoursesByAccount": []}, {"selectedCoursesByAccount": {"": []}}, {"selectedCoursesByAccount": {"alice": "course-1"}}):
             with self.subTest(data=data):

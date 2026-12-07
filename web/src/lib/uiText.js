@@ -5,6 +5,9 @@ export const loginLabels = {
   phone: '手机号',
   password: '密码',
   submit: '登录',
+  passwordTab: '密码登录',
+  qrTab: '扫码登录',
+  qrRefresh: '刷新二维码',
 };
 
 export const recheckLabel = '重新检查';
