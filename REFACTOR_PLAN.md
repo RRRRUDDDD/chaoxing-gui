@@ -84,7 +84,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 > **目标**：把体积最大、职责最混杂的两个核心文件（`api/decode.py`、`app.py`）拆清边界，并消除已形成隐患的循环导入与跨模块重复代码。
 
-- [ ] **1.1 拆分 `api/decode.py`（1909 行）→ 剥离 `api/ocr.py`**
+- [x] **1.1 拆分 `api/decode.py`（1909 行）→ 剥离 `api/ocr.py`**
   - **现状问题**：`api/decode.py:L58-L621`（~560 行）是完整的 OCR 引擎、图像预处理、内存 LRU + 磁盘持久化缓存与 HTTP/Vision 调度；`L624-L1909` 才是超星 HTML/JSON 爬虫解析。
   - **具体改动**：
     1. 新建 `api/ocr.py`，将 `decode.py` 中的 OCR 引擎管理、`_OcrPersistentCache`、分片锁、图片预处理、远程/本地 OCR 调度整体迁入。
@@ -93,7 +93,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
     4. 检查 `chaoxing.spec` / `chaoxing-backend.spec` 与 `tests/test_packaging_specs.py` 是否需要显式包含新模块或受 hiddenimports 影响。
   - **验收标准**：`test_ocr.py`、`test_decode.py`、`test_decode_jobs.py`、`test_quiz_fixtures.py`、`test_packaging_specs.py` 全量通过；`api/decode.py` 降至 ~1300 行以下且不含任何 OCR 引擎实现。
 
-- [ ] **1.2 拆分 `app.py`（1868 行）并切断 `app -> main` 反向依赖**
+- [x] **1.2 拆分 `app.py`（1868 行）并切断 `app -> main` 反向依赖**
   - **现状问题**：`app.py` 塞入 7 类职责，且在 `app.py:L46` 直接 `import main as main_module` 复用 CLI 脚本里的课程初始化与执行函数；此外 `resume_study` (`L1135-L1186`) 与 `_ChaoxingAgentBridge.resume_task` (`L1512-L1558`) 重复 ~45 行恢复逻辑；模块导入即产生副作用（初始化 `task_store`、注册 `atexit`、绑定环境变量）。
   - **具体改动**：
     1. 新建 `api/study_runner.py`：把当前位于 `main.py` 中被 `app.py` 和 `main.py` 共同使用的 `init_chaoxing`、`filter_courses`、`process_course` 等核心任务执行逻辑下沉至 `api/` 层，让 `main.py` 和 `app.py` 单向依赖 `api/study_runner.py`（`main.py` 保留符号重导出兼容现有 `tests/test_main_config.py` 等）。
@@ -103,7 +103,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
     5. `app.py` 收敛为 `create_app()` 工厂 + 路由注册 + 顶层向后兼容 `app = create_app()`（保障 `tests/test_app.py`、`tests/test_tauri_entry_contract.py`、`tests/test_tray.py` 平滑过渡）。
   - **验收标准**：`test_app.py`、`test_task_*.py`、`test_course_tool_api.py`、`test_tray.py`、`test_tauri_entry_contract.py`、`test_main_config.py` 全量通过；`app.py` 降至 ~500 行以内，零 `import main`。
 
-- [ ] **1.3 解除核心循环导入并消除 `base.py` / `homework.py` / `course_tools.py` 重复代码**
+- [x] **1.3 解除核心循环导入并消除 `base.py` / `homework.py` / `course_tools.py` 重复代码**
   - **现状问题**：
     - 循环导入：`api/captcha.py:L22` ↔ `api/captcha_ocr.py:L115`；`api/answer.py:L479-L494` ↔ `api/ocs_tiku.py:L26` & `api/ai/tiku_adapter.py:L14-L48`（且直接导入私有函数）。
     - 重复代码：`api/base.py:L1095-L1173` 与 `api/homework.py:L840-L905` 重复实现人工核验答案归一化与 SQLite + `CacheDAO` 双写；`api/homework.py:L907-L959` 与 `api/course_tools.py:L228-L306` 重复实现带取消/等待/验证码处理的 HTTP 请求封装，且 `homework.py:L30` 跨模块导入 `course_tools.py` 私有函数 `_check_html`、`_scalar`。
@@ -204,3 +204,6 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 - **2026-12-07 | Phase 0.1**：已补齐 `web/src/api/tauriAdapter.js` 与 `desktop/src-tauri/src/api_proxy.rs` 的 `taskQuizReview`（`POST /api/task/{id}/quiz-review`）路由与单测，并在 `desktop/tests/ipc-contract.test.mjs` 新增 Flask / `tauriAdapter.js` / `api_proxy.rs` 三端路由静态契约校验（显式豁免 `GET /api/health` 与保留测试兼容的 `POST /api/ai/platforms/discover-models`）。验证通过：`npm --prefix web test`、`npm --prefix desktop test`（97/97）、`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（104/104）。
 - **2026-12-07 | Phase 0.2**：已加固 `api/ai/ocs_server.py` 与 `api/ai/routes.py`（Token 改用 `hmac.compare_digest` UTF-8 恒定时间比对；空 Token 严格 fail-closed 返回 401，启动或启用本地 OCS 服务时通过 `ensure_token()` 自动生成并持久化 24 字节 URL-safe 随机 Token 并自动注入 `ocsConfigJson` 的 `Authorization: Bearer` 请求头；CORS 收紧为仅对 `https://*.chaoxing.com`、`https://*.xuexi365.com` 及 `localhost`/`127.0.0.1` 反射 `Access-Control-Allow-Origin` + `Vary: Origin`，拒绝第三方 `OPTIONS` 预检返回 403）。新增 `tests/test_ocs_server.py`，验证 `test_ocs_server.py`、`test_ai.py`、`test_ai_config.py` 共 24 项测试全部通过。
 - **2026-12-07 | Phase 0.3**：已修复 `web/src/components/CourseSelection.jsx` 存量 3 处 `react-hooks/refs` ESLint 错误（将 `settingsRef`/`selectedCoursesRef`/`savedSnapshotRef` 同步迁入前置 `useEffect`）；在 `pyproject.toml` 新增轻量 `[tool.ruff]` 规则（`E9`、`F63`、`F7`、`F82`、`F401`），清理全库 8 处死导入（`api/ai/db.py`、`api/ai/study_ai.py`、`api/decode.py`、`tests/test_homework.py`、`tests/test_paths.py`）；在 `requirements-test.txt` 新增 `ruff>=0.8.0`，并在 `.github/workflows/main.yml` 中为 `test-web` 加入 `npm --prefix web run lint`、为 `test-backend` 加入 `python -m ruff check .`。全量终验通过：`uvx ruff check .` 零错误、`pyproject.toml`/`main.yml` 语法校验通过、Python 全量单测 642/642 通过、`npm --prefix web run lint` 零错误、`npm --prefix web test` 360/360 通过、`npm --prefix web run build` 通过、`desktop/tests/ipc-contract.test.mjs` 3/3 通过。
+- **2026-12-07 | Phase 1.1**：已将 `api/decode.py` 中的 OCR 引擎管理、图像预处理、内存 LRU 缓存、`_OcrPersistentCache` 磁盘持久化缓存及外部视觉/本地/HTTP OCR 调度整体剥离至 `api/ocr.py`（对外提供 `ocr_image_to_text` 及兼容别名 `_ocr_image_to_text`）；`api/decode.py` 降至 1313 行并保留 `ocr_image_to_text` / `_ocr_image_to_text` 兼容重导出；同步更新 `api/answer.py` 与 `tests/test_ocr.py` 引用及 patch 目标至 `api.ocr`；核对 `packaging/spec_common.py` 通过 `collect_submodules("api")` 自动收集新模块。验证通过：`test_ocr.py`、`test_decode.py`、`test_decode_jobs.py`、`test_quiz_fixtures.py`、`test_packaging_specs.py`、`test_question_images.py`、`test_font_map.py` 共 73/73 通过，`ruff check .` 零错误。
+- **2026-12-07 | Phase 1.2**：已将 `main.py` 中的核心学习调度逻辑下沉至 `api/study_runner.py`（`main.py` 保留符号重导出兼容 CLI 及单测），从 `app.py` 剥离 `api/web_tasks.py`（含 `StudyProgress`、`run_study_task` 及统一的 `start_study_task`/`start_course_tool_task`/`resume_study_task`，消除 Flask 与 AgentBridge 约 45 行重复恢复逻辑）、`api/agent_bridge.py`（`ChaoxingAgentBridge`）与 `api/tray_launcher.py`（惰性导入 `pystray` 严守 `chaoxing-backend.spec` 排除约束）；`app.py` 收敛为 `create_app()` 工厂 + 路由注册 + 顶层 `app = create_app()`（516 行，零 `import main`），并同步更新相关单测的 `api.study_runner` patch 目标。验证通过：`test_app.py`、`test_task_*.py`、`test_course_tool_api.py`、`test_tray.py`、`test_tauri_entry_contract.py`、`test_main_config.py`、`test_scheduler.py`、`test_study_results.py`、`test_shutdown.py`、`test_homework.py`、`test_quiz_review.py`、`test_ai.py`、`test_desktop_runtime.py` 全部通过，`ipc-contract.test.mjs` 3/3 通过，`ruff check .` 零错误。
+- **2026-12-07 | Phase 1.3**：已抽取 `api/http_helpers.py`（统一取消检查、可取消等待、带验证码拦截的 HTTP 请求封装且严格保持流式下载 `inspect_body=False`，公开 `check_html`/`scalar`/`ToolCancelled`/`NetworkRequestError` 供 `api/course_tools.py` 与 `api/homework.py` 共用，消除跨模块私有函数导入）；抽取 `api/review_sync.py` 统一 `api/base.py` 与 `api/homework.py` 的人工核验答案归一化及 AI SQLite + `CacheDAO` 双写；抽取 `api/tiku_base.py` 承接 `Tiku` 基类、`CacheDAO` 及公开化的 `apply_ocr_to_title_if_needed`/`has_ocs_tiku_config`，由 `api/answer.py` 注册具体题库工厂打破 `answer ↔ ocs_tiku / ai.tiku_adapter` 环；将 `captcha_ocr()` 单例加载迁入 `api/captcha_ocr.py` 打破 `captcha ↔ captcha_ocr` 环（保持 `CAPTCHA_PROTOCOL_VERIFIED = False` 不变）；新增 `tests/test_import_graph.py` 静态验证 `api/` 无循环导入且 `app.py`/`api/` 不反向依赖 `main.py`。Phase 1 全量终验通过：Python 全量单测 644/644 通过、`npm --prefix desktop test` 97/97 通过、`ruff check .` 零错误。
