@@ -13,7 +13,7 @@ const ROUTES = {
   'post /homework/run': 'homeworkRun',
   'post /ai/rpc': 'aiRpc',
 };
-const TASK_ACTION_RE = new RegExp(`^/task/(${TASK_ID})/(resume|stop|open-downloads|cancel-shutdown)$`);
+const TASK_ACTION_RE = new RegExp(`^/task/(${TASK_ID})/(resume|stop|open-downloads|cancel-shutdown|quiz-review)$`);
 const TASK_GET_RE = new RegExp(`^/task/(${TASK_ID})(/details)?$`);
 const TASK_LOGS_RE = new RegExp(`^/logs/(${TASK_ID})$`);
 let lastRequestId;
@@ -50,6 +50,7 @@ function requestOperation(config) {
         stop: 'taskStop',
         'open-downloads': 'taskOpenDownloads',
         'cancel-shutdown': 'taskCancelShutdown',
+        'quiz-review': 'taskQuizReview',
       }[task[2]];
       taskId = task[1];
     }

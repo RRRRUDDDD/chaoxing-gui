@@ -16,6 +16,7 @@ pub enum ApiOperation {
     TaskStop,
     TaskOpenDownloads,
     TaskCancelShutdown,
+    TaskQuizReview,
     TaskDetails,
     TaskLogs,
     HomeworkList,
@@ -141,6 +142,7 @@ impl ApiOperation {
             ApiOperation::TaskStop => ("POST", "/api/task/{id}/stop"),
             ApiOperation::TaskOpenDownloads => ("POST", "/api/task/{id}/open-downloads"),
             ApiOperation::TaskCancelShutdown => ("POST", "/api/task/{id}/cancel-shutdown"),
+            ApiOperation::TaskQuizReview => ("POST", "/api/task/{id}/quiz-review"),
             ApiOperation::TaskDetails => ("GET", "/api/task/{id}/details"),
             ApiOperation::TaskLogs => ("GET", "/api/logs/{id}"),
             ApiOperation::HomeworkList => ("POST", "/api/homework/list"),
@@ -157,6 +159,7 @@ impl ApiOperation {
                 | ApiOperation::TaskStop
                 | ApiOperation::TaskOpenDownloads
                 | ApiOperation::TaskCancelShutdown
+                | ApiOperation::TaskQuizReview
                 | ApiOperation::TaskDetails
                 | ApiOperation::TaskLogs
         )
@@ -433,6 +436,47 @@ mod tests {
     }
 
     #[test]
+    fn task_quiz_review_keeps_post_payload_and_task_path_boundaries() {
+        let raw = serde_json::json!({
+            "operation": "taskQuizReview", "requestId": 1,
+            "payload": {
+                "username": "fixture",
+                "action": "submit",
+                "review_id": "rev-1",
+                "editedAnswers": {"q-1": "A"},
+                "saveCorrections": true
+            },
+            "taskId": "t-1_2"
+        });
+        let request: ApiRequest = serde_json::from_value(raw.clone()).unwrap();
+        request.validate().unwrap();
+        assert_eq!(
+            request.operation.route(),
+            ("POST", "/api/task/{id}/quiz-review")
+        );
+        assert_eq!(
+            build_path(request.operation, request.task_id.as_deref(), None).unwrap(),
+            "/api/task/t-1_2/quiz-review"
+        );
+        for (field, value) in [
+            ("payload", serde_json::Value::Null),
+            ("payload", serde_json::json!([])),
+            ("taskId", serde_json::json!("../bad")),
+            ("taskId", serde_json::json!("a%2fb")),
+            ("after", serde_json::json!(0)),
+        ] {
+            let mut invalid = raw.clone();
+            invalid[field] = value;
+            let request: ApiRequest = serde_json::from_value(invalid).unwrap();
+            assert!(request.validate().is_err(), "accepted invalid {field}");
+        }
+        let mut missing_id = raw;
+        missing_id.as_object_mut().unwrap().remove("taskId");
+        let request: ApiRequest = serde_json::from_value(missing_id).unwrap();
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
     fn start_keeps_course_tool_payloads() {
         for (task_type, tool_options) in [
             ("visits", serde_json::json!({"count": 10, "interval": 30})),
@@ -474,8 +518,11 @@ mod tests {
             "taskStop",
             "taskOpenDownloads",
             "taskCancelShutdown",
+            "taskQuizReview",
             "taskDetails",
             "taskLogs",
+            "homeworkList",
+            "homeworkRun",
             "aiRpc",
         ] {
             let mut raw = serde_json::json!({"operation":operation, "requestId":MAX_REQUEST_ID, "payload":null});
@@ -489,6 +536,9 @@ mod tests {
                     | "taskStop"
                     | "taskOpenDownloads"
                     | "taskCancelShutdown"
+                    | "taskQuizReview"
+                    | "homeworkList"
+                    | "homeworkRun"
                     | "aiRpc"
             ) {
                 raw["payload"] = serde_json::json!({"username":"fixture"});
@@ -500,6 +550,7 @@ mod tests {
                     | "taskStop"
                     | "taskOpenDownloads"
                     | "taskCancelShutdown"
+                    | "taskQuizReview"
                     | "taskDetails"
                     | "taskLogs"
             ) {
