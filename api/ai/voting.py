@@ -1,0 +1,300 @@
+"""Multi-model concurrent execution, validation retries, summary synthesis, and majority voting."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import re
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from api.ai.llm import ModelCallResult, call_model
+from api.ai.prompts import (
+    MAX_CORRECTION_RETRIES,
+    SYSTEM_RULES,
+    build_summary_prompt,
+    extract_answer_from_output,
+    run_validator,
+)
+from api.logger import logger
+from api.privacy import redact
+
+
+def call_model_with_correction(
+    platform: Dict[str, Any],
+    model: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    *,
+    q_info: Dict[str, Any],
+    validator: Callable[..., Any],
+    timeout: int,
+    retry_count: int,
+    max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    llm_caller: Callable[..., ModelCallResult] = call_model,
+) -> Tuple[ModelCallResult, str, bool, str, int]:
+    """Invoke a model and append up to `max_correction_retries` feedback turns on validation failure.
+
+    Hard errors (HTTP 401/403/quota/network failures raised by `llm_caller`) propagate immediately
+    without triggering format-correction retries.
+    """
+    conv = list(messages)
+    max_corr = max(0, int(max_correction_retries))
+    last_res: Optional[ModelCallResult] = None
+    last_reason = ""
+
+    for corr_attempt in range(max_corr + 1):
+        res = llm_caller(
+            platform,
+            model,
+            conv,
+            timeout=timeout,
+            retry_count=retry_count,
+        )
+        last_res = res
+        ans = extract_answer_from_output(res.content)
+        ok, reason = run_validator(validator, ans, q_info)
+        if ok:
+            return res, ans, True, "", corr_attempt
+
+        last_reason = reason or "答案格式或选项匹配无效"
+        if corr_attempt < max_corr:
+            logger.debug(
+                "AI 答题结果未通过校验，触发第 {}/{} 次纠偏重试 ({}): {}",
+                corr_attempt + 1,
+                max_corr,
+                res.model_name,
+                last_reason,
+            )
+            conv.append({"role": "assistant", "content": res.content or ""})
+            conv.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"上次回答未通过校验：{last_reason}\n"
+                        '请修正后仅输出一行有效 JSON：{"answer":"..."}'
+                    ),
+                }
+            )
+
+    assert last_res is not None
+    return last_res, "", False, f"答案校验失败: {last_reason}", max_corr
+
+
+def get_most_frequent_answer(answers: List[str]) -> str:
+    stats: Dict[str, Tuple[int, int, str]] = {}
+    for idx, ans in enumerate(answers):
+        orig = str(ans or "").strip()
+        key = re.sub(r"\s+", " ", orig).lower()
+        if not key:
+            continue
+        if key in stats:
+            cnt, first_idx, sample = stats[key]
+            stats[key] = (cnt + 1, first_idx, sample)
+        else:
+            stats[key] = (1, idx, orig)
+    if not stats:
+        return ""
+    best = max(stats.values(), key=lambda item: (item[0], -item[1]))
+    return best[2]
+
+
+def run_vision_model(
+    vision_pair: Tuple[Dict[str, Any], Dict[str, Any]],
+    messages: List[Dict[str, Any]],
+    *,
+    q_info: Dict[str, Any],
+    validator: Callable[..., Any],
+    timeout: int,
+    retry_count: int,
+    max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    llm_caller: Callable[..., ModelCallResult] = call_model,
+) -> Optional[Tuple[str, str, str, List[Dict[str, Any]]]]:
+    """Try answering an image question with the configured vision model.
+
+    Returns (answer, display_model_name, reasoning, model_responses) on success, else None.
+    """
+    v_plat, v_model = vision_pair
+    try:
+        vres, answer, valid_ok, valid_err, corr_retries = call_model_with_correction(
+            v_plat,
+            v_model,
+            messages,
+            q_info=q_info,
+            validator=validator,
+            timeout=timeout,
+            retry_count=retry_count,
+            max_correction_retries=max_correction_retries,
+            llm_caller=llm_caller,
+        )
+        if valid_ok and answer:
+            display_name = f"{vres.model_name} (视觉)"
+            model_resp = [
+                {
+                    "modelId": vres.model_id,
+                    "modelName": display_name,
+                    "platformName": vres.platform_name,
+                    "raw": vres.content,
+                    "answer": answer,
+                    "reasoning": vres.reasoning,
+                    "durationMs": vres.duration_ms,
+                    "success": True,
+                    "correctionRetries": corr_retries,
+                }
+            ]
+            return answer, display_name, vres.reasoning, model_resp
+        logger.warning("AI 视觉模型回答未通过校验，回退文本模型: {}", valid_err)
+    except Exception as exc:
+        logger.warning("AI 视觉模型直答失败，回退文本模型: {}", redact(exc))
+    return None
+
+
+def run_base_models(
+    base_models: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+    base_messages: List[Dict[str, Any]],
+    *,
+    q_info: Dict[str, Any],
+    validator: Callable[..., Any],
+    timeout: int,
+    retry_count: int,
+    max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    llm_caller: Callable[..., ModelCallResult] = call_model,
+) -> List[Dict[str, Any]]:
+    """Invoke one or more base text models (concurrently when >1) and collect normalized responses."""
+    per_model_retry = retry_count if len(base_models) == 1 else min(1, retry_count)
+
+    def _invoke_one(pair: Tuple[Dict[str, Any], Dict[str, Any]]) -> Dict[str, Any]:
+        plat, mod = pair
+        try:
+            res, ans, valid_ok, valid_err, corr_retries = call_model_with_correction(
+                plat,
+                mod,
+                base_messages,
+                q_info=q_info,
+                validator=validator,
+                timeout=timeout,
+                retry_count=per_model_retry,
+                max_correction_retries=max_correction_retries,
+                llm_caller=llm_caller,
+            )
+            return {
+                "modelId": res.model_id,
+                "modelName": res.model_name,
+                "platformName": res.platform_name,
+                "raw": res.content,
+                "answer": ans if valid_ok else "",
+                "reasoning": res.reasoning,
+                "durationMs": res.duration_ms,
+                "success": bool(valid_ok and ans),
+                "error": "" if (valid_ok and ans) else (valid_err or "模型返回空答案"),
+                "correctionRetries": corr_retries,
+            }
+        except Exception as exc:
+            return {
+                "modelId": mod["id"],
+                "modelName": mod["displayName"],
+                "platformName": plat["displayName"],
+                "raw": "",
+                "answer": "",
+                "reasoning": "",
+                "durationMs": 0,
+                "success": False,
+                "error": redact(exc),
+            }
+
+    model_responses: List[Dict[str, Any]] = []
+    if len(base_models) == 1:
+        model_responses.append(_invoke_one(base_models[0]))
+    else:
+        with ThreadPoolExecutor(max_workers=min(5, len(base_models))) as pool:
+            futures = [pool.submit(_invoke_one, pair) for pair in base_models]
+            for fut in as_completed(futures):
+                model_responses.append(fut.result())
+    return model_responses
+
+
+def synthesize_answers(
+    successful: List[Dict[str, Any]],
+    summary_models: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+    *,
+    title: str,
+    options_text: str,
+    qtype: str,
+    search_context: str,
+    q_info: Dict[str, Any],
+    validator: Callable[..., Any],
+    timeout: int,
+    max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    llm_caller: Callable[..., ModelCallResult] = call_model,
+) -> Tuple[str, str, str, Optional[Dict[str, Any]]]:
+    """Synthesize final answer via summary tier model, falling back to majority vote.
+
+    Returns (final_answer, final_model_name, final_reasoning, optional_summary_response_record).
+    """
+    final_answer = ""
+    final_model_name = ""
+    final_reasoning = ""
+    summary_record: Optional[Dict[str, Any]] = None
+
+    if summary_models:
+        s_plat, s_model = summary_models[0]
+        summary_prompt = build_summary_prompt(
+            title,
+            options_text,
+            qtype,
+            successful,
+            search_context=search_context,
+        )
+        try:
+            sres, s_ans, s_ok, s_err, s_corr = call_model_with_correction(
+                s_plat,
+                s_model,
+                [{"role": "system", "content": SYSTEM_RULES}, {"role": "user", "content": summary_prompt}],
+                q_info=q_info,
+                validator=validator,
+                timeout=timeout,
+                retry_count=1,
+                max_correction_retries=max_correction_retries,
+                llm_caller=llm_caller,
+            )
+            summary_record = {
+                "modelId": f"summary:{sres.model_id}",
+                "modelName": f"总结复核: {sres.model_name}",
+                "platformName": sres.platform_name,
+                "raw": sres.content,
+                "answer": s_ans if s_ok else "",
+                "reasoning": sres.reasoning,
+                "durationMs": sres.duration_ms,
+                "success": bool(s_ok and s_ans),
+                "isSummary": True,
+                "error": "" if (s_ok and s_ans) else s_err,
+                "correctionRetries": s_corr,
+            }
+            if s_ok and s_ans:
+                final_answer = s_ans
+                final_model_name = f"{sres.model_name} (总结复核)"
+                final_reasoning = sres.reasoning
+        except Exception as exc:
+            logger.warning("AI 总结复核模型失败，回退基础模型多数投票: {}", redact(exc))
+            summary_record = {
+                "modelId": f"summary:{s_model['id']}",
+                "modelName": f"总结复核: {s_model['displayName']}",
+                "platformName": s_plat["displayName"],
+                "raw": "",
+                "answer": "",
+                "reasoning": "",
+                "durationMs": 0,
+                "success": False,
+                "isSummary": True,
+                "error": redact(exc),
+            }
+
+    if not final_answer:
+        if len(successful) == 1:
+            final_answer = successful[0]["answer"]
+            final_model_name = successful[0]["modelName"]
+            final_reasoning = successful[0]["reasoning"]
+        else:
+            final_answer = get_most_frequent_answer([m["answer"] for m in successful])
+            final_model_name = " / ".join(m["modelName"] for m in successful)
+            final_reasoning = "\n\n".join(
+                f"[{m['modelName']}]\n{m['reasoning']}" for m in successful if m.get("reasoning")
+            )
+
+    return final_answer, final_model_name, final_reasoning, summary_record
