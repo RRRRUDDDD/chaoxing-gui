@@ -239,9 +239,9 @@ class TaskRecoveryApiTests(unittest.TestCase):
         ]}
         chaoxing.get_job_list.return_value = ([], {})
         chaoxing.session_manager.context.side_effect = nullcontext
-        self.patch("app.main_module.init_chaoxing", return_value=chaoxing)
+        self.patch("api.study_runner.init_chaoxing", return_value=chaoxing)
         self.patch("app.Notification")
-        verify = self.patch("main.verify_course", return_value={"status": "confirmed", "reason": "offline fixture"})
+        verify = self.patch("api.study_runner.verify_course", return_value={"status": "confirmed", "reason": "offline fixture"})
         self.launch.side_effect = web._run_study_task
         self.assertEqual(self.resume(task_id).status_code, 200)
         verify.assert_called_once()

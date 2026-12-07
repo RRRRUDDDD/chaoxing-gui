@@ -76,7 +76,7 @@ class StudyResultTests(unittest.TestCase):
         first, second = ({'type': 'read', 'jobid': key} for key in ('j1', 'j2'))
         client = SimpleNamespace(rate_limiter=Mock(), get_job_list=Mock(side_effect=[
             ([first, second], {})] + [([second], {})] * 4))
-        with patch('main.process_job', side_effect=lambda _client, _course, job, *_a, **_k:
+        with patch('api.study_runner.process_job', side_effect=lambda _client, _course, job, *_a, **_k:
                    StudyResult.SUCCESS if job['jobid'] == 'j1' else StudyResult.ERROR):
             result = main.process_course(client, COURSE, config(chapter_result_callback=progress.chapter_result),
                                          point_list=snapshot)
@@ -231,7 +231,7 @@ class StudyResultTests(unittest.TestCase):
 
     def test_live_failure_is_reported_by_job(self):
         self.client.session_manager.set_cookies({'_uid': 'offline'})
-        with patch('main.LiveProcessor.run_live', return_value=False):
+        with patch('api.study_runner.LiveProcessor.run_live', return_value=False):
             result = main.process_job(self.client, COURSE, {'type': 'live', 'jobid': 'j'}, {}, 1)
         self.assertEqual(result, StudyResult.ERROR)
 

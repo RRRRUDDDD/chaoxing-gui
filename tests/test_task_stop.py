@@ -83,7 +83,7 @@ class StudyTaskStopTests(OfflineStopTests):
         self.chaoxing.login.return_value = {"status": True}
         self.chaoxing.get_course_list.return_value = [COURSE]
         self.chaoxing.get_course_point.return_value = {"points": []}
-        self.init = self.patch("app.main_module.init_chaoxing", return_value=self.chaoxing)
+        self.init = self.patch("api.study_runner.init_chaoxing", return_value=self.chaoxing)
         self.notification = Mock()
         self.patch("app.Notification").return_value.get_notification_from_config.return_value = self.notification
 
@@ -130,7 +130,7 @@ class StudyTaskStopTests(OfflineStopTests):
             return {"points": [point()]}
 
         self.chaoxing.get_course_point.side_effect = get_points
-        with patch("app.main_module.process_course", return_value=main.CourseResult(())) as process:
+        with patch("api.study_runner.process_course", return_value=main.CourseResult(())) as process:
             self.run_task()
         process.assert_not_called()
         self.assertEqual(self.store.get_status(self.task_id)["stats"]["completed_courses"], 0)
@@ -386,7 +386,7 @@ class LiveStopTests(OfflineStopTests):
 
     def test_stop_interrupts_live_sleep_and_job_is_skipped(self):
         client = Mock()
-        with patch("main.Live", return_value=self.live), \
+        with patch("api.study_runner.Live", return_value=self.live), \
              patch("api.base.time.sleep", side_effect=lambda delay: self.cancel.set()) as sleep:
             result = main.process_job(client, COURSE, {"type": "live", "jobid": "live-1"}, {}, 1,
                                       cancel_check=self.cancel.is_set)

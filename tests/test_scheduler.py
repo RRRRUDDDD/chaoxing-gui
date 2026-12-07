@@ -42,7 +42,7 @@ class SchedulerTests(unittest.TestCase):
         results = []
         runner = threading.Thread(target=lambda: results.append(processor.run()), daemon=True)
         with patch.object(processor._stop, 'wait', side_effect=wait_for_retry), \
-             patch('main.process_job', side_effect=lambda _client, _course, job, *_args, **_kwargs:
+             patch('api.study_runner.process_job', side_effect=lambda _client, _course, job, *_args, **_kwargs:
                    StudyResult.SUCCESS if job['jobid'] == 'done' else StudyResult.ERROR) as jobs:
             runner.start()
             try:
@@ -79,7 +79,7 @@ class SchedulerTests(unittest.TestCase):
     def test_cancel_skips_pending_chapters_and_preserves_platform_completed_ones(self):
         tasks = [main.ChapterTask(0, point(1, has_finished=True)), main.ChapterTask(1, point(2))]
         processor = main.JobProcessor(Mock(session_manager=None), COURSE, tasks, config(cancel_check=lambda: True))
-        with patch('main.process_chapter') as process:
+        with patch('api.study_runner.process_chapter') as process:
             result = processor.run()
         process.assert_not_called()
         self.assertEqual(result.completed, [tasks[0]])
@@ -90,7 +90,7 @@ class SchedulerTests(unittest.TestCase):
         callback = Mock()
         task = main.ChapterTask(0, point())
         processor = main.JobProcessor(Mock(session_manager=None), COURSE, [task], config(chapter_result_callback=callback))
-        with patch('main.process_chapter', return_value=main.ChapterResult.ERROR) as run:
+        with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.ERROR) as run:
             result = processor.run()
         self.assertFalse(result.success)
         self.assertEqual(result.failed, [task])
@@ -101,7 +101,7 @@ class SchedulerTests(unittest.TestCase):
     def test_successive_courses_leave_no_scheduler_threads(self):
         for _ in range(3):
             processor = main.JobProcessor(Mock(session_manager=None), COURSE, [main.ChapterTask(0, point())], config())
-            with patch('main.process_chapter', return_value=main.ChapterResult.SUCCESS):
+            with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.SUCCESS):
                 self.assertTrue(processor.run().success)
             self.assertTrue(all(not thread.is_alive() for thread in processor.threads))
 
@@ -110,14 +110,14 @@ class SchedulerTests(unittest.TestCase):
             with self.subTest(action=action):
                 processor = main.JobProcessor(Mock(session_manager=None), COURSE, [main.ChapterTask(0, point())],
                                               config(notopen_action=action))
-                with patch('main.process_chapter', return_value=main.ChapterResult.NOT_OPEN):
+                with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.NOT_OPEN):
                     result = processor.run()
                 self.assertFalse(result.success)
                 self.assertEqual(len(result.skipped if action == 'continue' else result.failed), 1)
 
     def test_worker_exceptions_are_reported_and_joined(self):
         processor = main.JobProcessor(Mock(session_manager=None), COURSE, [main.ChapterTask(0, point())], config())
-        with patch('main.process_chapter', side_effect=RuntimeError('offline failure')):
+        with patch('api.study_runner.process_chapter', side_effect=RuntimeError('offline failure')):
             result = processor.run()
         self.assertEqual(len(result.failed), 1)
         self.assertTrue(all(not thread.is_alive() for thread in processor.threads))
@@ -145,7 +145,7 @@ class SchedulerTests(unittest.TestCase):
             def run_job(*args, **kwargs):
                 seen.append(marker.get())
                 return StudyResult.SUCCESS
-            with patch('main.process_job', side_effect=run_job):
+            with patch('api.study_runner.process_job', side_effect=run_job):
                 result = main.JobProcessor(chaoxing, COURSE, [main.ChapterTask(0, point())], config()).run()
             self.assertTrue(result.success)
             self.assertEqual(seen, ['task-a', 'task-a'])
@@ -157,7 +157,7 @@ class SchedulerTests(unittest.TestCase):
         chapter = point(jobCount=2)
         chaoxing = SimpleNamespace(rate_limiter=Mock(), get_job_list=Mock(return_value=(
             [{'type': 'read', 'jobid': 'j1'}, {'type': 'read', 'jobid': 'j2'}], {})))
-        with patch('main.process_job', side_effect=[StudyResult.SUCCESS, StudyResult.ERROR]):
+        with patch('api.study_runner.process_job', side_effect=[StudyResult.SUCCESS, StudyResult.ERROR]):
             result = main.process_chapter(chaoxing, COURSE, chapter, 1, config(chapter_done_callback=done))
         self.assertEqual(result, main.ChapterResult.ERROR)
         self.assertEqual(chapter['_task_stats'], {'total': 2, 'completed': 1, 'failed': 1, 'skipped': 0})
@@ -171,7 +171,7 @@ class SchedulerTests(unittest.TestCase):
             ([first, second], {}), ([second], {}), ([second], {})]))
         processor = main.JobProcessor(client, COURSE, [main.ChapterTask(0, chapter)], config())
         processor.max_tries = 3
-        with patch('main.process_job', side_effect=lambda _client, _course, job, *_args, **_kw:
+        with patch('api.study_runner.process_job', side_effect=lambda _client, _course, job, *_args, **_kw:
                    StudyResult.SUCCESS if job['jobid'] == 'j1' else StudyResult.ERROR) as run:
             result = processor.run()
         self.assertFalse(result.success)
@@ -184,7 +184,7 @@ class SchedulerTests(unittest.TestCase):
         chapter = point(jobCount=2)
         client = SimpleNamespace(rate_limiter=Mock(), get_job_list=Mock(side_effect=[
             ([first, second], {}), ([], {'passed_jobs': [first, second]})]))
-        with patch('main.process_job', side_effect=[StudyResult.SUCCESS, StudyResult.ERROR]):
+        with patch('api.study_runner.process_job', side_effect=[StudyResult.SUCCESS, StudyResult.ERROR]):
             result = main.JobProcessor(client, COURSE, [main.ChapterTask(0, chapter)], config()).run()
         self.assertTrue(result.success)
         self.assertEqual(result.tasks[0].result, main.ChapterResult.SUCCESS)
@@ -197,7 +197,7 @@ class SchedulerTests(unittest.TestCase):
             ([job], {}), ([], {})]))
         processor = main.JobProcessor(client, COURSE, [main.ChapterTask(0, chapter)], config())
         processor.max_tries = 2
-        with patch('main.process_job', return_value=StudyResult.ERROR):
+        with patch('api.study_runner.process_job', return_value=StudyResult.ERROR):
             result = processor.run()
         self.assertFalse(result.success)
         self.assertEqual(chapter['_task_stats']['failed'], 1)
@@ -206,14 +206,14 @@ class SchedulerTests(unittest.TestCase):
         done = Mock()
         chaoxing = SimpleNamespace(rate_limiter=Mock(), get_job_list=Mock(return_value=(
             [{'type': 'workid', 'jobid': 'j1'}], {})))
-        with patch('main.process_job', return_value=StudyResult.SKIPPED):
+        with patch('api.study_runner.process_job', return_value=StudyResult.SKIPPED):
             result = main.process_chapter(chaoxing, COURSE, point(), 1, config(chapter_done_callback=done))
         self.assertEqual(result, main.ChapterResult.SKIPPED)
         done.assert_not_called()
 
     def test_course_uses_provided_chapter_snapshot(self):
         chaoxing = Mock(session_manager=None)
-        with patch('main.process_chapter', return_value=main.ChapterResult.SUCCESS):
+        with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.SUCCESS):
             result = main.process_course(chaoxing, COURSE, config(), point_list={'points': [point()]})
         self.assertTrue(result.success)
         chaoxing.get_course_point.assert_not_called()

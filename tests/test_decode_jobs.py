@@ -233,7 +233,7 @@ class DecodeJobResultIntegrationTests(unittest.TestCase):
             card_page([document]),
         ] + ["<div></div>"] * 4)
         done = Mock()
-        with patch("main.process_job") as run:
+        with patch("api.study_runner.process_job") as run:
             result = main.process_chapter(self.client, self.course, self.chapter, 1,
                                           {"chapter_done_callback": done})
         self.assertEqual(result, main.ChapterResult.SUCCESS)
@@ -261,7 +261,7 @@ class DecodeJobResultIntegrationTests(unittest.TestCase):
             [{"type": "document", "property": {"objectid": "document-object"}, "isPassed": True}],
         ]
         done = Mock()
-        with patch("main.process_job", return_value=StudyResult.ERROR) as run:
+        with patch("api.study_runner.process_job", return_value=StudyResult.ERROR) as run:
             self.set_card_pages([card_page(snapshots[0]), "<div></div>"])
             result = main.process_chapter(self.client, self.course, self.chapter, 1,
                                           {"chapter_done_callback": done})
@@ -284,7 +284,7 @@ class DecodeJobResultIntegrationTests(unittest.TestCase):
 
     def test_missing_failed_task_without_evidence_stays_failed_after_empty_page(self):
         done = Mock()
-        with patch("main.process_job", return_value=StudyResult.ERROR) as run:
+        with patch("api.study_runner.process_job", return_value=StudyResult.ERROR) as run:
             self.set_card_pages([
                 card_page([{"type": "document", "job": True, "jobid": "failed-job"}]),
                 "<div></div>",

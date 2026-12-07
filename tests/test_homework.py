@@ -694,7 +694,7 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
             self.assertTrue(launch_study.call_args.args[2]["include_homework"])
 
     def test_run_study_task_passes_unified_submit_mode_to_homework_service(self):
-        import main as main_module
+        from api import study_runner
 
         fake_tiku = _StubTiku({})
         fake_chaoxing = MagicMock()
@@ -744,7 +744,7 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
             "message": "已自动提交 5 / 5 题",
         }
 
-        course_result = main_module.CourseResult(
+        course_result = study_runner.CourseResult(
             tasks=(),
             verification={"status": "confirmed", "reason": "平台确认已完成"},
         )
@@ -762,8 +762,8 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
             {"courses": [], "active_jobs": {}},
         )
 
-        with patch.object(main_module, "init_chaoxing", return_value=fake_chaoxing), \
-             patch.object(main_module, "process_course", return_value=course_result), \
+        with patch.object(study_runner, "init_chaoxing", return_value=fake_chaoxing), \
+             patch.object(study_runner, "process_course", return_value=course_result), \
              patch("api.homework.HomeworkService", return_value=hw_service_mock) as hw_cls:
             web._run_study_task(task_id, self.store, common_config, tiku_config, {"provider": ""})
 
@@ -788,7 +788,7 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         self.assertTrue(hw_entries[0]["submitted"])
 
     def test_run_study_task_skips_homework_gracefully_when_tiku_disabled(self):
-        import main as main_module
+        from api import study_runner
 
         disabled_tiku = MagicMock()
         disabled_tiku.DISABLE = True
@@ -799,7 +799,7 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         fake_chaoxing.get_course_point.return_value = {
             "points": [{"id": "ch-1", "title": "第一章", "has_finished": True, "jobCount": 1}]
         }
-        course_result = main_module.CourseResult(
+        course_result = study_runner.CourseResult(
             tasks=(),
             verification={"status": "confirmed", "reason": "平台确认已完成"},
         )
@@ -815,8 +815,8 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
             {"courses": [], "active_jobs": {}},
         )
 
-        with patch.object(main_module, "init_chaoxing", return_value=fake_chaoxing), \
-             patch.object(main_module, "process_course", return_value=course_result), \
+        with patch.object(study_runner, "init_chaoxing", return_value=fake_chaoxing), \
+             patch.object(study_runner, "process_course", return_value=course_result), \
              patch("api.homework.HomeworkService") as hw_cls:
             web._run_study_task(task_id, self.store, common_config, {}, {"provider": ""})
 

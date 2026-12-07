@@ -9,11 +9,12 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 import app as web
+from api import study_runner
 from api.base import StudyResult
 from api.task_state import TaskStore
 
 
-REAL_PROCESS_COURSE = web.main_module.process_course
+REAL_PROCESS_COURSE = study_runner.process_course
 REAL_LAUNCH_TASK = web._launch_study_task
 
 
@@ -29,9 +30,9 @@ class WebAppTests(unittest.TestCase):
         self.courses = [{"courseId": "course-1", "title": "课程一", "clazzId": "class-1", "cpi": "cpi-1"}]
         self.snapshot = {"points": [{"id": "chapter-1", "title": "章节一", "jobCount": 2, "has_finished": False}]}
         self.chaoxing = self.make_client()
-        self.init = self.patch("app.main_module.init_chaoxing", return_value=self.chaoxing)
-        self.process = self.patch("app.main_module.process_course", side_effect=self.success_result)
-        self.verification = self.patch("main.verify_course", return_value={"status": "confirmed", "reason": "offline fixture"})
+        self.init = self.patch("api.study_runner.init_chaoxing", return_value=self.chaoxing)
+        self.process = self.patch("api.study_runner.process_course", side_effect=self.success_result)
+        self.verification = self.patch("api.study_runner.verify_course", return_value={"status": "confirmed", "reason": "offline fixture"})
         self.launch = self.patch("app._launch_study_task", side_effect=web._run_study_task)
         self.notification = MagicMock()
         factory = self.patch("app.Notification")
@@ -57,13 +58,13 @@ class WebAppTests(unittest.TestCase):
         self.assertIs(point_list, chaoxing.get_course_point.return_value)
         tasks = []
         for index, point in enumerate(point_list["points"]):
-            result = web.main_module.ChapterResult.SUCCESS
+            result = study_runner.ChapterResult.SUCCESS
             count = int(point.get("jobCount", 0))
             point["_task_stats"] = {"total": count, "completed": count, "failed": 0, "skipped": 0}
             config["chapter_start_callback"](course, point)
             config["chapter_result_callback"](course, point, result)
-            tasks.append(web.main_module.ChapterTask(index, point, result))
-        return web.main_module.CourseResult(tuple(tasks), {"status": "confirmed", "reason": "offline fixture"})
+            tasks.append(study_runner.ChapterTask(index, point, result))
+        return study_runner.CourseResult(tuple(tasks), {"status": "confirmed", "reason": "offline fixture"})
 
     def start(self, **overrides):
         data = {
@@ -84,7 +85,7 @@ class WebAppTests(unittest.TestCase):
                              {'status': 'pending', 'reason': 'pending tasks'}):
             def outcome(*args, **kwargs):
                 result = original(*args, **kwargs)
-                return web.main_module.CourseResult(result.tasks, verification)
+                return study_runner.CourseResult(result.tasks, verification)
             self.process.side_effect = outcome
             task_id, status = self.state(self.start())
             self.assertEqual(status['status'], 'partial')
@@ -148,13 +149,13 @@ class WebAppTests(unittest.TestCase):
             tasks = []
             for index, (point, (name, counts)) in enumerate(zip(point_list["points"], specs)):
                 point["_task_stats"] = counts
-                result = web.main_module.ChapterResult[name]
+                result = study_runner.ChapterResult[name]
                 # A duplicate callback plus final CourseResult reconciliation
                 # must not multiply progress totals.
                 config["chapter_result_callback"](course, point, result)
                 config["chapter_result_callback"](course, point, result)
-                tasks.append(web.main_module.ChapterTask(index, point, result))
-            return web.main_module.CourseResult(tuple(tasks), {"status": "confirmed", "reason": "offline fixture"})
+                tasks.append(study_runner.ChapterTask(index, point, result))
+            return study_runner.CourseResult(tuple(tasks), {"status": "confirmed", "reason": "offline fixture"})
 
         self.process.side_effect = process
         task_id, status = self.state(self.start())

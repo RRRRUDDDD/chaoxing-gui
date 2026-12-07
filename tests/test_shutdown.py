@@ -219,8 +219,8 @@ class ShutdownApiTests(unittest.TestCase):
         chaoxing.get_course_point.return_value = {"points": []}
         course_result = MagicMock(tasks=[], failed=False, skipped=False, success=True,
                                   verification={"status": "confirmed", "reason": "ok"})
-        self.patch("main.init_chaoxing", return_value=chaoxing)
-        self.patch("main.process_course", return_value=course_result)
+        self.patch("api.study_runner.init_chaoxing", return_value=chaoxing)
+        self.patch("api.study_runner.process_course", return_value=course_result)
         self.patch("app._launch_study_task", side_effect=lambda *args: web._run_study_task(*args))
 
         resp = self.client.post("/api/start", json={
