@@ -52,6 +52,11 @@ class _Task:
     # Runtime-only stop signal. It is never persisted: a restarted process has
     # no worker left to stop, and reloaded tasks start with a clear event.
     cancel: threading.Event = field(default_factory=threading.Event)
+    # Runtime-only quiz review synchronization (never persisted).
+    review_lock: threading.Lock = field(default_factory=threading.Lock)
+    review_event: threading.Event = field(default_factory=threading.Event)
+    review_decision: dict | None = None
+    active_review_id: str | None = None
 
 
 class TaskStore:
@@ -167,6 +172,9 @@ class TaskStore:
             previous = task.status, task.details, task.logs, task.sequence
             # A resumed run is a new run: never inherit an earlier stop signal.
             task.cancel.clear()
+            task.review_event.clear()
+            task.review_decision = None
+            task.active_review_id = None
             task.status = deepcopy(status)
             task.status.update(status="running", start_time=self._wall_time())
             task.details = deepcopy(details)
@@ -206,6 +214,9 @@ class TaskStore:
             if task.status["status"] in TERMINAL_STATES:
                 return "already_finished"
             task.cancel.set()
+            task.status.pop("pending_quiz_review", None)
+            task.active_review_id = None
+            task.review_event.set()
             if task.status["status"] == "interrupted":
                 self._finish_locked(task_id, task, "cancelled")
                 return "cancelled"
@@ -267,6 +278,88 @@ class TaskStore:
             task = self._tasks.get(task_id)
             return True if task is None else task.cancel.is_set()
 
+    def wait_for_quiz_review(
+        self,
+        task_id: str,
+        review_payload: dict,
+        *,
+        poll_interval: float = 0.1,
+    ) -> dict | None:
+        """Suspend the calling worker until the user submits a quiz review decision or cancels."""
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None or task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                return None
+            review_lock = task.review_lock
+
+        # Serialize concurrent quiz reviews across worker threads while honoring cancellation.
+        acquired = False
+        while not acquired:
+            if self.is_cancelled(task_id):
+                return None
+            acquired = review_lock.acquire(timeout=poll_interval)
+
+        review_id = uuid4().hex[:12]
+        try:
+            with self._lock:
+                self._cleanup_locked()
+                task = self._tasks.get(task_id)
+                if task is None or task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                    return None
+                pending = deepcopy(review_payload)
+                pending["review_id"] = review_id
+                pending["created_at"] = self._wall_time()
+                sanitize_errors(pending)
+                task.active_review_id = review_id
+                task.review_decision = None
+                task.review_event.clear()
+                task.status["pending_quiz_review"] = pending
+                review_event = task.review_event
+
+            while True:
+                if self.is_cancelled(task_id):
+                    return None
+                if review_event.wait(timeout=poll_interval):
+                    with self._lock:
+                        task = self._tasks.get(task_id)
+                        if task is None or task.cancel.is_set():
+                            return None
+                        if task.review_decision is not None:
+                            return deepcopy(task.review_decision)
+                        return None
+        finally:
+            with self._lock:
+                task = self._tasks.get(task_id)
+                if task is not None and task.active_review_id == review_id:
+                    task.status.pop("pending_quiz_review", None)
+                    task.active_review_id = None
+                    task.review_decision = None
+            review_lock.release()
+
+    def submit_quiz_review(self, task_id: str, account: str, decision: dict) -> dict:
+        """Deliver a user's review decision (submit / save_only / skip) to the waiting worker."""
+        with self.edit(task_id) as task:
+            if task.account != account:
+                raise TaskNotFound(task_id)
+            if task.status.get("status") in TERMINAL_STATES:
+                raise ValueError("任务已结束，无法提交核验结果")
+            pending = task.status.get("pending_quiz_review")
+            if not pending or not task.active_review_id:
+                raise ValueError("当前任务没有待核验的测验")
+            expected_id = decision.get("review_id")
+            if expected_id and str(expected_id) != task.active_review_id:
+                raise ValueError("核验请求已过期，请刷新后重试")
+            review_id = task.active_review_id
+            task.review_decision = deepcopy(decision)
+            task.status.pop("pending_quiz_review", None)
+            task.review_event.set()
+            return {
+                "task_id": task_id,
+                "review_id": review_id,
+                "action": decision.get("action"),
+            }
+
     def _start_cleaner_locked(self):
         if self._cleanup_interval is None or self._cleaner is not None:
             return
@@ -292,6 +385,7 @@ class TaskStore:
             # Persist the stop time once; restarting again must not extend TTL.
             state = "cancelled"
             status.update(status=state, end_time=self._wall_time())
+            status.pop("pending_quiz_review", None)
             details["active_jobs"] = {}
         expires_at = None
         if state in TERMINAL_STATES:
@@ -304,6 +398,7 @@ class TaskStore:
             expires_at = self._clock() + remaining
         else:
             status["status"] = "interrupted"
+            status.pop("pending_quiz_review", None)
             details["active_jobs"] = {}
         sequence, logs = record["sequence"], record["logs"]
         if type(sequence) is not int or sequence < 0 or not isinstance(logs, list):
@@ -510,6 +605,9 @@ class TaskStore:
             task.status.pop("error", None)
         task.status["status"] = status
         task.status["end_time"] = self._wall_time()
+        task.status.pop("pending_quiz_review", None)
+        task.active_review_id = None
+        task.review_event.set()
         if error is not None:
             task.status["error"] = redact(error)
         task.details["active_jobs"] = {}

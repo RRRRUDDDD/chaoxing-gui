@@ -36,7 +36,49 @@ def _prepare_option_lines(options) -> list[str]:
     return cleaned
 
 
-__all__ = ["CacheDAO", "Tiku"]
+__all__ = ["CacheDAO", "Tiku", "normalize_submit_mode"]
+
+
+VALID_SUBMIT_MODES = ("save", "review", "auto")
+
+
+def normalize_submit_mode(value) -> str:
+    """Normalize submit mode to 'save' | 'review' | 'auto' with legacy bool/string compatibility."""
+    if isinstance(value, bool):
+        return "auto" if value else "save"
+    if isinstance(value, (int, float)):
+        return "auto" if value else "save"
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("auto", "true", "1", "yes"):
+        return "auto"
+    if text == "review":
+        return "review"
+    return "save"
+
+
+def _parse_bool_option(value, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes", "on"):
+        return True
+    if text in ("false", "0", "no", "off", ""):
+        return False
+    return default
+
+
+def _parse_clamped_int(value, default: int, *, low: int, high: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, parsed))
 
 
 _IMG_TAG_PATTERN = re.compile(r'<img[^>]*src=["\'](.*?)["\'][^>]*>', re.IGNORECASE)
@@ -247,8 +289,13 @@ def _has_ocs_tiku_config(conf) -> bool:
 class Tiku:
     CONFIG_PATH = os.path.join(os.getcwd(), "config.ini")  # TODO: 从运行参数中获取config路径
     DISABLE = False     # 停用标志
-    SUBMIT = False      # 提交标志
+    SUBMIT = False      # 提交标志（仅 auto 模式为 True；review 模式保持 False 以防误提交）
+    SUBMIT_MODE: Optional[str] = None  # 'save' | 'review' | 'auto'
     COVER_RATE = 0.8    # 覆盖率
+    SUPPORTS_BATCH_QUERY = False
+    AUTO_RETRY_ON_FAIL = False
+    MAX_RETRY_ATTEMPTS = 1
+    BATCH_SIZE = 5
     def __init__(self) -> None:
         self.query_diagnostics = []
         self._name = None
@@ -304,9 +351,14 @@ class Tiku:
 
         conf = self._conf
 
-        # 设置提交模式（缺省为不直接提交）
-        submit_val = str(conf.get('submit', 'false')).strip().lower()
-        self.SUBMIT = submit_val == 'true'
+        # 设置提交模式（save=仅保存 / review=人工核验后提交 / auto=达覆盖率自动提交）
+        self.SUBMIT_MODE = normalize_submit_mode(conf.get('submit', 'save'))
+        self.SUBMIT = self.SUBMIT_MODE == 'auto'
+
+        # 测验未及格自动重做（默认关闭，最大重做次数默认 1，上限 2）
+        self.AUTO_RETRY_ON_FAIL = _parse_bool_option(conf.get('auto_retry_on_fail'), default=False)
+        self.MAX_RETRY_ATTEMPTS = _parse_clamped_int(conf.get('max_retry_attempts'), 1, low=1, high=2)
+        self.BATCH_SIZE = _parse_clamped_int(conf.get('batch_size'), 5, low=1, high=20)
 
         # 设置覆盖率（缺省为 0.8）
         cover_raw = conf.get('cover_rate', '0.8')
@@ -462,12 +514,20 @@ class Tiku:
             logger.error('无法判断答案 -> {} 对应的是正确还是错误, 请自行判断并加入配置文件重启脚本, 本次将会随机选择选项', answer)
             return random.choice([True,False])
 
+    def get_submit_mode(self) -> str:
+        """返回规范化的提交模式: 'save' | 'review' | 'auto'。"""
+        if self.SUBMIT_MODE == "review":
+            return "review"
+        if self.SUBMIT or self.SUBMIT_MODE == "auto":
+            return "auto"
+        return "save"
+
     def get_submit_params(self):
         """
         这是一个专用方法, 用于根据当前设置的提交模式, 响应对应的答题提交API中的pyFlag值
         """
-        # 留空直接提交, 1保存但不提交
-        if self.SUBMIT:
+        # 留空直接提交, 1保存但不提交；review 模式返回 "1" 以防旧链路误直接提交
+        if self.get_submit_mode() == "auto":
             return ""
         else:
             return "1"

@@ -52,6 +52,39 @@ def parse_records(text):
     return records
 
 
+def _extract_question_grade_status(node) -> str:
+    """Detect Chaoxing per-question grading mark: 'right' | 'wrong' | 'half' | 'unknown'."""
+    box = node.select_one('.newAnswerBx, .mark_answer, .Py_answer') or node
+    if box.select_one('.marking_bandui, .bandui, .ans-half'):
+        return 'half'
+    if box.select_one('.marking_dui, .ans-right, .icon-right, span.ri, i.ri'):
+        return 'right'
+    if box.select_one('.marking_cuo, .ans-wrong, .icon-wrong, span.wr, i.wr'):
+        return 'wrong'
+    # Check element classes/attributes inside grading box
+    for el in box.find_all(['span', 'i', 'em', 'img', 'div']):
+        classes = ' '.join(el.get('class') or ()).lower()
+        if 'marking_bandui' in classes or 'bandui' in classes:
+            return 'half'
+        if 'marking_dui' in classes:
+            return 'right'
+        if 'marking_cuo' in classes:
+            return 'wrong'
+        hint = (str(el.get('title') or '') + ' ' + str(el.get('alt') or '')).strip()
+        if hint:
+            if '半对' in hint:
+                return 'half'
+            if '正确' in hint or hint == '对':
+                return 'right'
+            if '错误' in hint or hint == '错':
+                return 'wrong'
+    return 'unknown'
+
+
+def _normalize_grade_text(value: str) -> str:
+    return re.sub(r'\s+', '', str(value or '')).strip().upper()
+
+
 def parse_detail(text):
     soup = BeautifulSoup(text, 'lxml')
     rows = []
@@ -62,10 +95,109 @@ def parse_detail(text):
                             if re.fullmatch(label + r'\s*[:：]', span.get_text(strip=True))), None)
             answer = element.find_next_sibling(['div', 'span']) if element is not None else None
             answers.append(answer.get_text(' ', strip=True) if answer is not None else None)
+
+        my_answer = answers[0]
+        correct_answer = answers[1]
+        if my_answer is None:
+            fallback = node.select_one('.newAnswerBx .answerCon')
+            if fallback is not None:
+                raw_text = fallback.get_text(' ', strip=True)
+                my_answer = re.sub(r'^我的答案\s*[:：]\s*', '', raw_text).strip() or None
+
+        status = _extract_question_grade_status(node)
+        parse_ok = all(a is not None for a in answers)
+        same_text = answers[0] == answers[1] if parse_ok else None
+        if status == 'unknown' and parse_ok:
+            status = 'right' if _normalize_grade_text(answers[0]) == _normalize_grade_text(answers[1]) else 'wrong'
+
         # Equality of displayed strings is informative, not a grading oracle.
-        rows.append({'id': node.get('data', ''), 'parse_ok': all(a is not None for a in answers),
-                     'same_text': answers[0] == answers[1] if all(a is not None for a in answers) else None})
+        rows.append({
+            'id': node.get('data', ''),
+            'parse_ok': parse_ok,
+            'same_text': same_text,
+            'status': status,
+            'my_answer': my_answer,
+            'correct_answer': correct_answer,
+        })
     return rows
+
+
+_REDO_TEXT_RE = re.compile(r'重做|重新作答|再做一次|重新测验')
+_REMAINING_REDO_RE = re.compile(r'(?:剩余(?:重做|作答)?(?:次数)?|还可(?:重做|作答)|可重做)\s*[:：]?\s*(\d+)\s*次?')
+_PASS_SCORE_RE = re.compile(r'及格(?:分|线|标准)\s*[:：]?\s*(\d+(?:\.\d+)?)')
+_FULL_SCORE_RE = re.compile(r'(?:满分|总分)\s*[:：]?\s*(\d+(?:\.\d+)?)')
+_ONCLICK_URL_RE = re.compile(r"""['"]((?:https?://[^'"]+|/mooc-ans/[^'"]+))['"]""")
+
+
+def parse_detail_meta(text, *, score=None):
+    """Parse pass/fail verdict and redo eligibility/remaining attempts from a work result page."""
+    soup = BeautifulSoup(text or '', 'lxml')
+    full_text = soup.get_text(' ', strip=True)
+
+    # 1. Pass / fail detection
+    passed = None
+    status_nodes = soup.select('.testTit_status, .mark_title, .status, .resultStatus')
+    status_text = ' '.join(node.get_text(' ', strip=True) for node in status_nodes)
+    check_text = status_text or full_text
+
+    if re.search(r'未达到及格线|未及格|不及格|未通过', check_text) or re.search(r'未达到及格线|未及格|不及格|未通过', full_text):
+        passed = False
+    elif re.search(r'已通过|已及格|达到及格线|(?<![未不])及格', check_text):
+        passed = True
+    elif score is not None:
+        pass_match = _PASS_SCORE_RE.search(full_text)
+        if pass_match:
+            passed = float(score) >= float(pass_match.group(1))
+        else:
+            full_match = _FULL_SCORE_RE.search(full_text)
+            threshold = float(full_match.group(1)) * 0.6 if full_match else 60.0
+            passed = float(score) >= threshold
+
+    # 2. Remaining redo attempts
+    remaining_redos = None
+    rem_match = _REMAINING_REDO_RE.search(full_text)
+    if rem_match:
+        remaining_redos = int(rem_match.group(1))
+
+    # 3. Redo entry button/link detection
+    redo_button = None
+    redo_url = None
+    for el in soup.find_all(['a', 'button']):
+        classes = ' '.join(el.get('class') or ()).lower()
+        if el.has_attr('disabled') or 'disabled' in classes:
+            continue
+        onclick = str(el.get('onclick') or '')
+        href = str(el.get('href') or '').strip()
+        label = el.get_text(' ', strip=True)
+        is_redo = (
+            'reediter' in onclick.lower()
+            or 'redo' in onclick.lower()
+            or 'rework' in onclick.lower()
+            or 'reedit' in classes
+            or 'redobtn' in classes
+            or bool(_REDO_TEXT_RE.search(label))
+        )
+        if is_redo:
+            redo_button = el
+            if href and not href.startswith('#') and not href.lower().startswith('javascript:'):
+                redo_url = href
+            else:
+                url_match = _ONCLICK_URL_RE.search(onclick)
+                if url_match:
+                    redo_url = url_match.group(1)
+            break
+
+    if remaining_redos is not None:
+        can_redo = remaining_redos > 0
+    else:
+        can_redo = redo_button is not None
+
+    return {
+        'passed': passed,
+        'can_redo': can_redo,
+        'remaining_redos': remaining_redos,
+        'redo_url': redo_url,
+    }
 
 
 class WorkResultReader:
@@ -108,8 +240,12 @@ class WorkResultReader:
             logger.debug('提交前作答记录不可用: {}: {}', type(exc).__name__, exc)
 
     def check(self):
-        result = {'submitted': True, 'result_status': 'unknown', 'score': None,
-                  'unknown': None, 'reason': '无法确认本次提交对应的作答记录'}
+        result = {
+            'submitted': True, 'result_status': 'unknown', 'score': None,
+            'unknown': None, 'reason': '无法确认本次提交对应的作答记录',
+            'questions': [], 'has_question_feedback': False,
+            'passed': None, 'can_redo': False, 'remaining_redos': None, 'redo_url': None,
+        }
         if self.cancelled():
             return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
         if self.baseline is None:
@@ -117,7 +253,8 @@ class WorkResultReader:
         saw_matched_record = False
         for attempt in range(_RECHECK_ATTEMPTS):
             try:
-                records = parse_records(self._read(_RECORDS))
+                records_html = self._read(_RECORDS)
+                records = parse_records(records_html)
             except InterruptedError:
                 return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
             except Exception as exc:
@@ -141,10 +278,30 @@ class WorkResultReader:
                     result.update(result_status='confirmed', score=score,
                                   reason='已读取本次提交后新增记录的成绩' if new
                                   else '已读取本次提交更新的作答记录成绩')
+                    list_meta = parse_detail_meta(records_html, score=score)
+                    result['passed'] = list_meta['passed']
+                    result['can_redo'] = list_meta['can_redo']
+                    result['remaining_redos'] = list_meta['remaining_redos']
+                    result['redo_url'] = list_meta['redo_url']
                     try:
-                        rows = parse_detail(self._read(_DETAIL, times=str(times), isdisplaytable='0',
-                                                       firstHeader='2', isWork='false', workSystem='0', archive='false'))
+                        detail_html = self._read(_DETAIL, times=str(times), isdisplaytable='0',
+                                                 firstHeader='2', isWork='false', workSystem='0', archive='false')
+                        rows = parse_detail(detail_html)
                         result['unknown'] = sum(not row['parse_ok'] for row in rows) if rows else None
+                        result['questions'] = rows
+                        result['has_question_feedback'] = any(
+                            row['status'] in ('right', 'wrong', 'half') for row in rows
+                        )
+                        detail_meta = parse_detail_meta(detail_html, score=score)
+                        if detail_meta['passed'] is not None:
+                            result['passed'] = detail_meta['passed']
+                        if detail_meta['remaining_redos'] is not None:
+                            result['remaining_redos'] = detail_meta['remaining_redos']
+                            result['can_redo'] = detail_meta['can_redo']
+                        elif detail_meta['can_redo']:
+                            result['can_redo'] = True
+                        if detail_meta['redo_url']:
+                            result['redo_url'] = detail_meta['redo_url']
                     except InterruptedError:
                         return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
                     except Exception:

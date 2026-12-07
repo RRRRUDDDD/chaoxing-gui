@@ -122,3 +122,71 @@ class WorkResultTests(unittest.TestCase):
         rows = parse_detail('<div class="TiMu singleQuesId" data="1"></div>')
         self.assertFalse(rows[0]['parse_ok'])
         self.assertIsNone(rows[0]['same_text'])
+        self.assertEqual(rows[0]['status'], 'unknown')
+
+    def test_parse_detail_extracts_right_wrong_half_grading_marks(self):
+        html = """
+        <div class="TiMu singleQuesId" data="101">
+            <div class="newAnswerBx"><span class="marking_dui"></span><div class="answerCon">我的答案：A</div></div>
+        </div>
+        <div class="TiMu singleQuesId" data="102">
+            <div class="newAnswerBx"><span class="marking_cuo"></span><div class="answerCon">我的答案：B</div></div>
+        </div>
+        <div class="TiMu singleQuesId" data="103">
+            <div class="newAnswerBx"><span class="marking_bandui"></span><div class="answerCon">我的答案：AB</div></div>
+        </div>
+        """
+        rows = parse_detail(html)
+        self.assertEqual([r['id'] for r in rows], ['101', '102', '103'])
+        self.assertEqual([r['status'] for r in rows], ['right', 'wrong', 'half'])
+        self.assertEqual([r['my_answer'] for r in rows], ['A', 'B', 'AB'])
+
+    def test_parse_detail_meta_detects_pass_fail_and_redo_entry(self):
+        from api.work_result import parse_detail_meta
+
+        failed_html = """
+        <div class="testTit_status">未达到及格线，剩余重做次数：2次</div>
+        <a class="jb_btn_bg" onclick="reediter('/mooc-ans/work/doHomeWorkNew?redo=1')">重做</a>
+        """
+        meta = parse_detail_meta(failed_html, score=40)
+        self.assertFalse(meta['passed'])
+        self.assertTrue(meta['can_redo'])
+        self.assertEqual(meta['remaining_redos'], 2)
+        self.assertEqual(meta['redo_url'], '/mooc-ans/work/doHomeWorkNew?redo=1')
+
+        exhausted_html = """
+        <div class="testTit_status">未达到及格线，剩余重做次数：0次</div>
+        <a class="jb_btn_bg" onclick="reediter()">重做</a>
+        """
+        meta_zero = parse_detail_meta(exhausted_html, score=40)
+        self.assertFalse(meta_zero['passed'])
+        self.assertFalse(meta_zero['can_redo'])
+        self.assertEqual(meta_zero['remaining_redos'], 0)
+
+        passed_html = '<div class="testTit_status">已通过</div>'
+        meta_pass = parse_detail_meta(passed_html, score=85)
+        self.assertTrue(meta_pass['passed'])
+        self.assertFalse(meta_pass['can_redo'])
+
+    def test_check_returns_question_feedback_and_redo_metadata(self):
+        detail = """
+        <div class="testTit_status">未达到及格线，还可重做 1 次</div>
+        <a class="jb_btn_bg" href="/mooc-ans/work/redo?id=4">重做</a>
+        <div class="TiMu singleQuesId" data="q1">
+            <div class="newAnswerBx"><span class="marking_dui"></span><div class="answerCon">我的答案：A</div></div>
+        </div>
+        <div class="TiMu singleQuesId" data="q2">
+            <div class="newAnswerBx"><span class="marking_cuo"></span><div class="answerCon">我的答案：B</div></div>
+        </div>
+        """
+        reader = self.reader([records((1, 0)), records((1, 50)), detail])
+        reader.capture_baseline()
+        result = reader.check()
+        self.assertEqual(result['result_status'], 'confirmed')
+        self.assertEqual(result['score'], 50)
+        self.assertFalse(result['passed'])
+        self.assertTrue(result['can_redo'])
+        self.assertEqual(result['remaining_redos'], 1)
+        self.assertEqual(result['redo_url'], '/mooc-ans/work/redo?id=4')
+        self.assertTrue(result['has_question_feedback'])
+        self.assertEqual([(q['id'], q['status']) for q in result['questions']], [('q1', 'right'), ('q2', 'wrong')])

@@ -68,6 +68,71 @@ class TestTikuHybridAdapter(unittest.TestCase):
             self.assertEqual(ans2, ans1)
             self.assertEqual(mock_call.call_count, 1)
 
+    def test_hybrid_query_batch_local_first_then_ocs_then_batched_ai_and_saves_to_sqlite(self):
+        import json
+        from unittest.mock import Mock
+        from api.answer import CacheDAO
+
+        # Seed q1 in local SQLite
+        self.db.upsert_cached_answer(
+            question="本地已缓存题",
+            options="A. 甲\nB. 乙",
+            question_type="single",
+            answer="甲",
+            model_name="本地题库",
+            is_ai=False,
+        )
+
+        tiku = TikuHybrid(ai_engine=self.engine, config_store=self.cfg)
+        tiku.config_set({"ai_enabled": True, "ai_priority": "local_ocs_ai", "batch_size": 5})
+        tiku.init_tiku()
+
+        # Attach a mock OCS that answers only q2
+        mock_ocs = Mock()
+        mock_ocs.query_diagnostics = []
+        mock_ocs._query.side_effect = lambda q: "正确" if "OCS命中" in q["title"] else None
+        tiku._ocs = mock_ocs
+
+        questions = [
+            {"id": "1", "title": "本地已缓存题", "type": "single", "options": "A. 甲\nB. 乙"},
+            {"id": "2", "title": "OCS命中题", "type": "judgement", "options": ""},
+            {"id": "3", "title": "AI批量题A", "type": "single", "options": "A. 红\nB. 蓝"},
+            {"id": "4", "title": "AI批量题B", "type": "judgement", "options": ""},
+        ]
+
+        ai_calls = []
+
+        def fake_call(platform, model, messages, **kwargs):
+            ai_calls.append(messages)
+            payload = json.loads(messages[1]["content"])
+            out = []
+            for item in payload["questions"]:
+                out.append({"id": item["id"], "answer": "蓝" if item["id"] == "3" else "错误"})
+            return ModelCallResult(content=json.dumps(out, ensure_ascii=False), model_name="DeepSeek")
+
+        # Isolate shared CacheDAO so tests do not interfere
+        isolated_cache = CacheDAO(os.path.join(self.tmpdir.name, "cache.json"))
+        with patch("api.ai.tiku_adapter.CacheDAO.get_shared", return_value=isolated_cache), \
+             patch("api.ai.engine.call_model", side_effect=fake_call):
+            answers = tiku.query_batch(questions)
+
+        self.assertEqual(answers, ["甲", "正确", "蓝", "错误"])
+        # Only q3 and q4 sent to AI in ONE batch call
+        self.assertEqual(len(ai_calls), 1)
+        sent_ids = [item["id"] for item in json.loads(ai_calls[0][1]["content"])["questions"]]
+        self.assertEqual(sent_ids, ["3", "4"])
+        self.assertEqual([m["source"] for m in tiku.last_batch_meta], ["local", "ocs", "ai_batch", "ai_batch"])
+
+        # Confirm new OCS and AI answers were persisted into local SQLite
+        for title, qtype, opts, expected in (
+            ("OCS命中题", "judgement", "", "正确"),
+            ("AI批量题A", "single", "A. 红\nB. 蓝", "蓝"),
+            ("AI批量题B", "judgement", "", "错误"),
+        ):
+            matched, status = self.engine.lookup_local({"title": title, "type": qtype, "options": opts}, allow_same_check=False)
+            self.assertEqual(status, "hit")
+            self.assertEqual(matched["answer"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

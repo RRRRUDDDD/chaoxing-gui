@@ -220,7 +220,10 @@ def init_chaoxing(common_config, tiku_config):
     query_delay = tiku_config.get("delay", 0)
 
     # 实例化超星API
-    chaoxing = Chaoxing(account=account, tiku=tiku, query_delay=query_delay)
+    extra_kwargs = {}
+    if callable(common_config.get("quiz_review_handler")):
+        extra_kwargs["quiz_review_handler"] = common_config["quiz_review_handler"]
+    chaoxing = Chaoxing(account=account, tiku=tiku, query_delay=query_delay, **extra_kwargs)
     
     return chaoxing
 
@@ -669,7 +672,12 @@ def process_chapter(chaoxing: Chaoxing, course: dict[str, Any], point: dict[str,
         # copy_context() carries the session manager binding; this thread's
         # session stays open across jobs so its pooled connections get reused.
         with _session_context(chaoxing):
-            result = process_job(chaoxing, course, job, job_info, speed,
+            effective_job_info = (
+                {**job_info, "chapter_title": point.get("title", "")}
+                if job.get("type") == "workid" and isinstance(job_info, dict) and "chapter_title" not in job_info
+                else job_info
+            )
+            result = process_job(chaoxing, course, job, effective_job_info, speed,
                                  progress_callback=video_progress_callback,
                                  cancel_check=cancel_check)
             return result if isinstance(result, StudyResult) else StudyResult.ERROR

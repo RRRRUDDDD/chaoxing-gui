@@ -590,6 +590,7 @@ def _run_study_task(task_id, store, common_config, tiku_config, notification_con
                             chapter_result_callback=progress.chapter_result,
                             video_progress_callback=progress.video_progress,
                             cancel_check=cancelled,
+                            quiz_review_handler=lambda payload: store.wait_for_quiz_review(task_id, payload),
                         )
                         chaoxing = main_module.init_chaoxing(common_config, tiku_config)
                         if cancelled():
@@ -944,6 +945,52 @@ def cancel_task_shutdown(task_id):
     except Exception as exc:
         logger.error(f"取消关机失败: {exc}")
         return jsonify({"status": False, "msg": f"取消关机失败：{redact(exc)}"}), 500
+
+
+@app.route('/api/task/<task_id>/quiz-review', methods=['POST'])
+def submit_task_quiz_review(task_id):
+    """Submit a human review decision for a suspended chapter quiz."""
+    try:
+        data = _json_body()
+        username = data.get("username")
+        if not isinstance(username, str) or not username.strip():
+            raise ValueError("提交核验结果需要当前账号")
+        action = data.get("action")
+        if not isinstance(action, str) or action.strip().lower() not in ("submit", "save_only", "skip"):
+            raise ValueError("action 必须为 submit、save_only 或 skip")
+        review_id = data.get("review_id")
+        if review_id is not None and not isinstance(review_id, str):
+            raise ValueError("review_id 格式错误")
+        raw_edits = data.get("editedAnswers", {})
+        if raw_edits is None:
+            raw_edits = {}
+        if not isinstance(raw_edits, dict):
+            raise ValueError("editedAnswers 必须为对象")
+        edited_answers = {}
+        for k, v in raw_edits.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError("editedAnswers 包含无效题号")
+            if v is not None and not isinstance(v, (str, int, float)):
+                raise ValueError("editedAnswers 答案格式错误")
+            edited_answers[k.strip()] = "" if v is None else str(v)
+        save_corrections = data.get("saveCorrections", False)
+        if not isinstance(save_corrections, bool):
+            raise ValueError("saveCorrections 必须为布尔值")
+        decision = {
+            "action": action.strip().lower(),
+            "review_id": review_id.strip() if isinstance(review_id, str) and review_id.strip() else None,
+            "editedAnswers": edited_answers,
+            "saveCorrections": save_corrections,
+        }
+        result = task_store.submit_quiz_review(task_id, username.strip(), decision)
+        return jsonify({"status": True, "data": result})
+    except TaskNotFound:
+        return jsonify({"status": False, "msg": "任务不存在或已过期"}), 404
+    except ValueError as exc:
+        return jsonify({"status": False, "msg": redact(exc)}), 400
+    except Exception as exc:
+        logger.error(f"提交人工核验决策失败: {exc}")
+        return jsonify({"status": False, "msg": redact(exc)}), 500
 
 
 @app.route('/api/task/<task_id>', methods=['GET'])

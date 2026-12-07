@@ -8,9 +8,10 @@ Supports user-selected dual-bank cooperation order:
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from re import sub
+from typing import Any, Callable, Dict, List, Optional
 
-from api.answer import Tiku, _has_ocs_tiku_config
+from api.answer import CacheDAO, Tiku, _apply_ocr_to_title_if_needed, _has_ocs_tiku_config
 from api.answer_check import check_answer, match_answer
 from api.logger import logger
 from api.ocs_tiku import TikuOcs
@@ -20,6 +21,8 @@ from api.ai.engine import normalize_question_type
 
 class TikuHybrid(Tiku):
     """Dual-bank Tiku coordinating local SQLite bank, AI engine, and external OCS Tiku."""
+
+    SUPPORTS_BATCH_QUERY = True
 
     def __init__(self, *, ai_engine=None, config_store=None) -> None:
         super().__init__()
@@ -31,6 +34,8 @@ class TikuHybrid(Tiku):
         self._ai_enabled: bool = False
         self._auto_save: bool = True
         self._default_folder_id: int = 0
+        self._batch_size: int = 5
+        self.last_batch_meta: List[Dict[str, Any]] = []
 
     def _get_engine(self):
         if self._engine is None:
@@ -59,6 +64,13 @@ class TikuHybrid(Tiku):
         self._priority = raw_priority if raw_priority in VALID_PRIORITIES else "local_ocs_ai"
         self._auto_save = bool(ai_engine_cfg.get("autoSaveToBank", True))
         self._default_folder_id = int(ai_engine_cfg.get("defaultFolderId", 0))
+        if "batch_size" in conf:
+            self._batch_size = self.BATCH_SIZE
+        else:
+            try:
+                self._batch_size = max(1, min(20, int(ai_engine_cfg.get("batchSize", 5))))
+            except (TypeError, ValueError):
+                self._batch_size = 5
 
         has_ocs = _has_ocs_tiku_config(conf)
         if has_ocs and self._priority != "local_ai_only":
@@ -171,6 +183,154 @@ class TikuHybrid(Tiku):
         if ans:
             return ans
         return self._try_ai(q_info)
+
+    def _prepare_question(self, q_info: Dict[str, Any]) -> tuple[Dict[str, Any], str]:
+        prepared = dict(q_info)
+        _apply_ocr_to_title_if_needed(prepared)
+        cache_key = CacheDAO.question_key(prepared)
+        prepared["title"] = sub(r"^\d+", "", str(prepared.get("title") or ""))
+        prepared["title"] = sub(r"（\d+\.\d+分）$", "", prepared["title"])
+        return prepared, cache_key
+
+    def query_batch(
+        self,
+        questions: List[Dict[str, Any]],
+        *,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        batch_size: Optional[int] = None,
+        skip_cache: bool = False,
+        query_delay: float = 0.0,
+        wait_fn: Optional[Callable[[float], bool]] = None,
+        auto_save: Optional[bool] = None,
+    ) -> List[Optional[str]]:
+        """Batch-query a list of questions: fast local SQLite / OCS pass first, then batched AI."""
+        self.query_diagnostics = []
+        self.last_batch_meta = [{"source": "none", "modelName": ""} for _ in questions]
+        if self.DISABLE or not questions:
+            return [None for _ in questions]
+
+        def _cancelled() -> bool:
+            return bool(callable(cancel_check) and cancel_check())
+
+        def _sleep_delay() -> bool:
+            if query_delay and query_delay > 0:
+                if callable(wait_fn):
+                    return bool(wait_fn(query_delay))
+            return _cancelled()
+
+        engine = self._get_engine()
+        cache_dao = CacheDAO.get_shared()
+        answers: List[Optional[str]] = [None] * len(questions)
+        prepared_list: List[Optional[Dict[str, Any]]] = [None] * len(questions)
+        cache_keys: List[str] = [""] * len(questions)
+        unresolved: List[int] = []
+
+        # Step 1: Preprocess & fast local CacheDAO + SQLite lookup (+ OCS first if configured)
+        for idx, raw_q in enumerate(questions):
+            if _cancelled():
+                return answers
+            if raw_q.get("undecodable"):
+                self.last_batch_meta[idx] = {"source": "undecodable", "modelName": ""}
+                continue
+
+            prepared, cache_key = self._prepare_question(raw_q)
+            prepared_list[idx] = prepared
+            cache_keys[idx] = cache_key
+
+            if not skip_cache:
+                cached = cache_dao.get_cache(cache_key)
+                if cached and prepared.get("options") and prepared.get("type") in ("single", "multiple"):
+                    if match_answer(cached, prepared).answer is None:
+                        cached = None
+                if cached:
+                    answers[idx] = cached.strip()
+                    self.last_batch_meta[idx] = {"source": "cache", "modelName": "本地缓存"}
+                    self.query_diagnostics.append({"source": "cache", "status": "selected"})
+                    logger.info("从缓存中获取答案：{} -> {}", prepared["title"], answers[idx])
+                    continue
+
+                if self._ai_enabled or self._priority != "ocs_only":
+                    matched, local_status = engine.lookup_local(prepared, allow_same_check=self._ai_enabled)
+                    if matched and matched.get("answer"):
+                        valid = self._validate_candidate(matched["answer"], prepared)
+                        if valid:
+                            answers[idx] = valid
+                            self.last_batch_meta[idx] = {
+                                "source": "local_same" if local_status == "same_hit" else "local",
+                                "modelName": matched.get("modelName") or "本地题库",
+                            }
+                            self.query_diagnostics.append({"source": f"ai_{local_status}", "status": "selected"})
+                            cache_dao.add_cache(cache_key, valid)
+                            logger.info("AI 本地题库命中 ({}): {} -> {}", local_status, prepared["title"], valid)
+                            continue
+
+            if self._priority in ("local_ocs_ai", "ocs_only") and self._ocs is not None and not skip_cache:
+                if _sleep_delay():
+                    return answers
+                ocs_ans = self._try_ocs(prepared)
+                if ocs_ans:
+                    answers[idx] = ocs_ans
+                    self.last_batch_meta[idx] = {"source": "ocs", "modelName": "外部 OCS 题库"}
+                    cache_dao.add_cache(cache_key, ocs_ans)
+                    continue
+
+            unresolved.append(idx)
+
+        # Step 2: Batch AI solving for remaining questions
+        still_unresolved: List[int] = []
+        if unresolved and self._ai_enabled and self._priority != "ocs_only" and not _cancelled():
+            batch_inputs = [prepared_list[idx] for idx in unresolved]
+            resolved_size = batch_size if batch_size is not None else self._batch_size
+            should_auto_save = self._auto_save if auto_save is None else bool(auto_save)
+            ai_results = engine.answer_questions_batch(
+                batch_inputs,
+                batch_size=resolved_size,
+                allow_local=False,
+                allow_ai=True,
+                record_log=True,
+                request_path="/chaoxing/study/batch",
+                request_method="INTERNAL",
+                cancel_check=cancel_check,
+                auto_save=should_auto_save,
+            )
+            for idx, res in zip(unresolved, ai_results):
+                prepared = prepared_list[idx]
+                raw_ans = str(res.get("answer") or "").strip() if res.get("ok") else ""
+                valid = self._validate_candidate(raw_ans, prepared) if raw_ans else None
+                self.query_diagnostics.append(
+                    {
+                        "source": res.get("source") or "ai_engine",
+                        "status": "selected" if valid else "failed",
+                        "model": res.get("modelName") or "",
+                        "error": res.get("error") or "",
+                    }
+                )
+                if valid:
+                    answers[idx] = valid
+                    self.last_batch_meta[idx] = {
+                        "source": res.get("source") or "ai",
+                        "modelName": res.get("modelName") or "AI",
+                    }
+                    if not skip_cache:
+                        cache_dao.add_cache(cache_keys[idx], valid)
+                else:
+                    still_unresolved.append(idx)
+        else:
+            still_unresolved = unresolved
+
+        # Step 3: If priority is local_ai_ocs, try OCS for any questions AI could not solve
+        if still_unresolved and self._priority == "local_ai_ocs" and self._ocs is not None and not skip_cache:
+            for idx in still_unresolved:
+                if _cancelled() or _sleep_delay():
+                    return answers
+                prepared = prepared_list[idx]
+                ocs_ans = self._try_ocs(prepared)
+                if ocs_ans:
+                    answers[idx] = ocs_ans
+                    self.last_batch_meta[idx] = {"source": "ocs", "modelName": "外部 OCS 题库"}
+                    cache_dao.add_cache(cache_keys[idx], ocs_ans)
+
+        return answers
 
     def close(self) -> bool:
         ocs_ok = True

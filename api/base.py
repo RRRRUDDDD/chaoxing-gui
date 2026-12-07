@@ -14,14 +14,15 @@ from loguru import logger
 from requests import RequestException
 from tqdm import tqdm
 
-from api.answer import Tiku
-from api.answer_check import cut, match_answer
+from api.answer import CacheDAO, Tiku
+from api.answer_check import cut, match_answer, parse_options
 from api.captcha import CAPTCHA_PROTOCOL_VERIFIED, CxCaptcha, is_captcha_response
 from api.cipher import AESCipher
 from api.config import GlobalConst as gc
 from api.cookies import save_cookies
 from api.logger import truncated
 from api.privacy import register_secret
+from api.quiz_retry import OBJECTIVE_TYPES, QuizRetryState, canonical_objective_answer
 from api.work_result import WorkResultReader
 from api.session import HTTP_TIMEOUT, SessionManager
 from api.decode import (
@@ -943,6 +944,37 @@ class Chaoxing:
                 return None, None
         raise MaxRetryExceeded(f"超过最大重试次数 ({max_retries})")
 
+    def _apply_work_answer(self, q, res, origin_html, *, source_label: str = "") -> bool:
+        """Match and write one question's answer into answerField; True if covered by bank."""
+        answer = ""
+        found = False
+        if not res:
+            answer = _random_answer(q, q["options"], origin_html)
+            q[f'answerSource{q["id"]}'] = "random"
+            q["_answer_origin"] = "random"
+            q["_raw_answer"] = answer
+        else:
+            matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
+            answer = matched.answer or ""
+            if matched.fields:
+                q["answerField"].update(matched.fields)
+
+            if not answer:
+                logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
+                answer = _random_answer(q, q["options"], origin_html)
+                q[f'answerSource{q["id"]}'] = "random"
+                q["_answer_origin"] = "random"
+                q["_raw_answer"] = answer
+            else:
+                logger.info(f"成功获取到答案：{answer}")
+                q[f'answerSource{q["id"]}'] = "cover"
+                q["_answer_origin"] = source_label or "tiku"
+                q["_raw_answer"] = str(res)
+                found = True
+        q["answerField"][f'answer{q["id"]}'] = answer
+        logger.info(f'{q["title"]} 填写答案为 {answer}')
+        return found
+
     def _handle_work_question(self, q, cancel_check, origin_html) -> bool:
         """Fill one answer; True only when it came from the question bank."""
         if _is_cancelled(cancel_check):
@@ -959,31 +991,475 @@ class Chaoxing:
         res = None if q.get("undecodable") else self.tiku.query(q)
         if _is_cancelled(cancel_check):
             return False
-        answer = ""
-        found = False
-        if not res:
-            # 随机答题
-            answer = _random_answer(q, q["options"], origin_html)
-            q[f'answerSource{q["id"]}'] = "random"
-        else:
-            matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
-            answer = matched.answer or ""
-            if matched.fields:
-                q["answerField"].update(matched.fields)
+        return self._apply_work_answer(q, res, origin_html)
 
-            if not answer:  # 检查 answer 是否为空
-                logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
-                answer = _random_answer(q, q["options"], origin_html)  # 如果为空，则随机选择答案
-                q[f'answerSource{q["id"]}'] = "random"
+    def _query_work_questions(self, q_list, cancel_check, origin_html) -> int:
+        """Query all questions via batch path when supported, otherwise single-question fallback."""
+        found_answers = 0
+        if getattr(self.tiku, "SUPPORTS_BATCH_QUERY", False) is True and callable(getattr(self.tiku, "query_batch", None)):
+            query_delay = self.kwargs.get("query_delay", 0)
+            with self.session_manager.context():
+                batch_answers = self.tiku.query_batch(
+                    q_list,
+                    cancel_check=cancel_check,
+                    query_delay=query_delay,
+                    wait_fn=lambda seconds: _wait_for_cancel(seconds, cancel_check),
+                )
+            if _is_cancelled(cancel_check):
+                return found_answers
+            meta_list = getattr(self.tiku, "last_batch_meta", None) or []
+            for idx, q in enumerate(q_list):
+                if _is_cancelled(cancel_check):
+                    return found_answers
+                res = batch_answers[idx] if idx < len(batch_answers) else None
+                source = ""
+                if idx < len(meta_list) and isinstance(meta_list[idx], dict):
+                    source = str(meta_list[idx].get("source") or "")
+                found_answers += int(self._apply_work_answer(q, res, origin_html, source_label=source))
+            return found_answers
+
+        for q in q_list:
+            if _is_cancelled(cancel_check):
+                return found_answers
+            with self.session_manager.context():
+                found_answers += int(self._handle_work_question(q, cancel_check, origin_html))
+        return found_answers
+
+    def _resolve_submit_mode(self) -> str:
+        raw_mode = getattr(self.tiku, "SUBMIT_MODE", None)
+        if raw_mode in ("save", "review", "auto"):
+            getter = getattr(self.tiku, "get_submit_mode", None)
+            if callable(getter):
+                mode = getter()
+                if mode in ("save", "review", "auto"):
+                    return mode
+            return raw_mode
+        return "save" if self.tiku.get_submit_params() == "1" else "auto"
+
+    @staticmethod
+    def _expected_blank_count(q: dict) -> int:
+        prefix = f'answer{q["id"]}_'
+        keys = [k for k in (q.get("answerField") or {}) if isinstance(k, str) and k.startswith(prefix) and k[len(prefix):].isdigit()]
+        return len(keys)
+
+    @staticmethod
+    def _review_options(options_raw) -> list[dict]:
+        parsed = parse_options(options_raw)
+        if parsed:
+            return [{"label": label, "text": text} for label, text in parsed]
+        if not options_raw:
+            return []
+        lines = options_raw if isinstance(options_raw, list) else str(options_raw).splitlines()
+        return [{"label": "", "text": str(line).strip()} for line in lines if str(line).strip()]
+
+    def _build_quiz_review_payload(self, _course, _job, _job_info, questions, cover_rate, found_answers) -> dict:
+        q_items = []
+        for q in questions["questions"]:
+            qid = str(q["id"])
+            answer_val = str((q.get("answerField") or {}).get(f"answer{qid}", "") or "")
+            q_items.append({
+                "id": qid,
+                "title": str(q.get("title") or ""),
+                "type": str(q.get("type") or ""),
+                "options": self._review_options(q.get("options")),
+                "options_raw": str(q.get("options") or ""),
+                "answer": answer_val,
+                "raw_answer": str(q.get("_raw_answer") or answer_val),
+                "source": str(q.get("_answer_origin") or q.get(f"answerSource{qid}", "") or "random"),
+                "is_random": q.get(f"answerSource{qid}") != "cover",
+                "blank_count": self._expected_blank_count(q),
+            })
+        return {
+            "course_id": str(_course.get("courseId", "")),
+            "course_name": str(_course.get("title", "")),
+            "chapter_name": str(_job_info.get("chapter_title") or _job.get("chapter_title") or ""),
+            "quiz_title": str(_job.get("title") or _job.get("name") or questions.get("title") or "章节测验"),
+            "work_id": str(questions.get("workId") or _job.get("jobid", "")),
+            "cover_rate": round(cover_rate, 1),
+            "total_questions": len(questions["questions"]),
+            "found_answers": found_answers,
+            "questions": q_items,
+        }
+
+    def _format_answer_for_bank(self, q: dict, answer_val: str) -> str:
+        """Convert edited form value (e.g. 'B' or 'AC' or 'true') to bank-friendly text."""
+        qtype = str(q.get("type") or "")
+        text = str(answer_val or "").strip()
+        if not text:
+            return ""
+        if qtype == "judgement":
+            low = text.lower()
+            if low in ("true", "正确", "对", "t", "√", "✓"):
+                return "正确"
+            if low in ("false", "错误", "错", "f", "×", "✗"):
+                return "错误"
+            return text
+        if qtype in ("single", "multiple"):
+            parsed = parse_options(q.get("options"))
+            if parsed:
+                label_map = {label: opt_text for label, opt_text in parsed}
+                matched = match_answer(text, q, self.tiku.true_list, self.tiku.false_list)
+                if matched.answer:
+                    parts = [label_map[ch] for ch in matched.answer if ch in label_map]
+                    if parts:
+                        return "###".join(parts)
+        return text
+
+    def _resolve_ai_db(self):
+        explicit_db = self.kwargs.get("ai_db")
+        if explicit_db is not None:
+            return explicit_db
+        get_engine = getattr(self.tiku, "_get_engine", None)
+        if isinstance(self.tiku, Tiku) and callable(get_engine):
+            try:
+                return get_engine().db
+            except Exception:
+                pass
+        try:
+            from api.ai import get_ai_db
+            return get_ai_db()
+        except Exception as exc:
+            logger.debug("获取 AI 本地题库失败: {}", exc)
+            return None
+
+    def _apply_review_edits(self, questions: dict, edited_answers: dict, *, save_corrections: bool = False) -> int:
+        """Apply editedAnswers from human review and optionally write corrections back to SQLite."""
+        if not isinstance(edited_answers, dict) or not edited_answers:
+            return 0
+        edited_count = 0
+        corrections_to_save = []
+        for q in questions["questions"]:
+            qid = str(q["id"])
+            if qid not in edited_answers:
+                continue
+            new_raw = str(edited_answers[qid] if edited_answers[qid] is not None else "").strip()
+            matched = match_answer(new_raw, q, self.tiku.true_list, self.tiku.false_list)
+            if matched.answer is not None:
+                q["answerField"][f"answer{qid}"] = matched.answer
+                if matched.fields:
+                    q["answerField"].update(matched.fields)
+                applied = matched.answer
             else:
-                logger.info(f"成功获取到答案：{answer}")
-                q[f'answerSource{q["id"]}'] = "cover"
-                found = True
-        # 填充答案
-        q["answerField"][f'answer{q["id"]}'] = answer
-        logger.info(f'{q["title"]} 填写答案为 {answer}')
-        return found
+                q["answerField"][f"answer{qid}"] = new_raw
+                applied = new_raw
+            if applied:
+                q[f"answerSource{qid}"] = "cover"
+                q["_answer_origin"] = "manual"
+                q["_raw_answer"] = new_raw
+                edited_count += 1
+                if save_corrections:
+                    corrections_to_save.append((q, self._format_answer_for_bank(q, new_raw)))
 
+        if save_corrections and corrections_to_save:
+            db = self._resolve_ai_db()
+            if db is not None:
+                from api.ai.engine import normalize_question_type
+                for q, bank_ans in corrections_to_save:
+                    if not bank_ans:
+                        continue
+                    try:
+                        db.upsert_cached_answer(
+                            question=str(q.get("title") or ""),
+                            options=q.get("options") or "",
+                            question_type=normalize_question_type(q.get("type") or ""),
+                            answer=bank_ans,
+                            model_name="人工核验纠错",
+                            is_ai=False,
+                        )
+                        cache_key = CacheDAO.question_key(q)
+                        CacheDAO.get_shared().add_cache(cache_key, bank_ans)
+                    except Exception as exc:
+                        logger.warning("人工核验答案回写本地题库失败: {}", exc)
+        return edited_count
+
+    @staticmethod
+    def _post_work_form(_session, form_data: dict) -> tuple[bool, Optional[StudyResult]]:
+        """Submit or save the quiz form. Returns (ok, terminal_result_if_failed)."""
+        res = _session.post(
+            "https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew",
+            data=form_data,
+            headers={
+                "Host": "mooc1.chaoxing.com",
+                "sec-ch-ua-platform": '"Windows"',
+                "X-Requested-With": "XMLHttpRequest",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36 Edg/129.0.0.0",
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "sec-ch-ua": '"Microsoft Edge";v="129", "Not=A?Brand";v="8", "Chromium";v="129"',
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "sec-ch-ua-mobile": "?0",
+                "Origin": "https://mooc1.chaoxing.com",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "cors",
+                "Sec-Fetch-Dest": "empty",
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6,ja;q=0.5",
+            },
+        )
+        action_label = "提交" if form_data.get("pyFlag") == "" else "保存"
+        if res.status_code == 200:
+            res_json = res.json()
+            if res_json["status"]:
+                logger.info(f'{action_label}答题成功 -> {res_json["msg"]}')
+                return True, None
+            msg = str(res_json.get("msg", ""))
+            if "已过期" in msg:
+                logger.warning(f"{action_label}答题失败(作业已过期，将跳过本作业) -> {msg}")
+                return False, StudyResult.SKIPPED
+            logger.error(f"{action_label}答题失败 -> {msg}")
+            return False, StudyResult.ERROR
+        logger.error(f"{action_label}答题失败 -> {res.text}")
+        return False, StudyResult.ERROR
+
+    def _fill_retry_questions(
+        self,
+        retry_questions: list[dict],
+        retry_state: QuizRetryState,
+        *,
+        has_feedback: bool,
+        no_feedback_combo: Optional[dict],
+        cancel_check,
+        origin_html: str,
+    ) -> bool:
+        """Populate answers for a quiz retry attempt. Returns False if cancelled or no new combination."""
+        if _is_cancelled(cancel_check):
+            return False
+
+        if not has_feedback:
+            if not no_feedback_combo:
+                return False
+            for q in retry_questions:
+                qid = str(q["id"])
+                ans = no_feedback_combo.get(qid, "")
+                q["answerField"][f"answer{qid}"] = ans
+                q[f"answerSource{qid}"] = "cover" if ans else "random"
+            return True
+
+        unlocked_indices: list[int] = []
+        constrained_copies: list[dict] = []
+
+        for idx, q in enumerate(retry_questions):
+            qid = str(q["id"])
+            if qid in retry_state.locked_right:
+                locked_ans = retry_state.locked_right[qid]
+                q["answerField"][f"answer{qid}"] = locked_ans
+                q[f"answerSource{qid}"] = "cover"
+                continue
+            q_copy = dict(q)
+            constraint = retry_state.build_constraint_for(q)
+            if constraint:
+                q_copy["_retry_constraint"] = constraint
+            unlocked_indices.append(idx)
+            constrained_copies.append(q_copy)
+
+        if unlocked_indices:
+            batch_supported = (
+                getattr(self.tiku, "SUPPORTS_BATCH_QUERY", False) is True
+                and callable(getattr(self.tiku, "query_batch", None))
+            )
+            if batch_supported:
+                with self.session_manager.context():
+                    queried = self.tiku.query_batch(
+                        constrained_copies,
+                        cancel_check=cancel_check,
+                        skip_cache=True,
+                        auto_save=False,
+                    )
+            else:
+                queried = []
+                for q_copy in constrained_copies:
+                    if _is_cancelled(cancel_check):
+                        return False
+                    with self.session_manager.context():
+                        raw_query = getattr(self.tiku, "_query", None)
+                        if isinstance(self.tiku, Tiku) and callable(raw_query):
+                            queried.append(raw_query(q_copy))
+                        else:
+                            queried.append(self.tiku.query(q_copy))
+
+            if _is_cancelled(cancel_check):
+                return False
+
+            for idx, res in zip(unlocked_indices, queried):
+                q = retry_questions[idx]
+                qid = str(q["id"])
+                qtype = str(q.get("type") or "")
+                chosen = ""
+                if res:
+                    matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
+                    if matched.answer:
+                        if matched.fields:
+                            q["answerField"].update(matched.fields)
+                        canon = canonical_objective_answer(matched.answer, qtype) if qtype in OBJECTIVE_TYPES else matched.answer
+                        valid_cands = retry_state.valid_candidates_for(q) if qtype in OBJECTIVE_TYPES else []
+                        if qtype not in OBJECTIVE_TYPES or not valid_cands or canon in valid_cands:
+                            chosen = matched.answer
+                if not chosen and qtype in OBJECTIVE_TYPES:
+                    fallback = retry_state.pick_fallback_candidate(q)
+                    chosen = fallback or retry_state.last_answers.get(qid) or _random_answer(q, q.get("options", ""), origin_html)
+                elif not chosen:
+                    chosen = retry_state.last_answers.get(qid) or _random_answer(q, q.get("options", ""), origin_html)
+                q["answerField"][f"answer{qid}"] = chosen
+                q[f"answerSource{qid}"] = "cover" if chosen else "random"
+
+        # Ensure we do not resubmit an already-tried combination
+        order = [str(q["id"]) for q in retry_questions]
+        proposed = {
+            str(q["id"]): (
+                canonical_objective_answer(str(q["answerField"].get(f'answer{q["id"]}', "")), str(q.get("type") or ""))
+                if str(q.get("type") or "") in OBJECTIVE_TYPES
+                else str(q["answerField"].get(f'answer{q["id"]}', "")).strip()
+            )
+            for q in retry_questions
+        }
+        if retry_state.has_tried_combination(proposed, order):
+            adjusted = False
+            for idx in unlocked_indices:
+                q = retry_questions[idx]
+                qid = str(q["id"])
+                if str(q.get("type") or "") not in OBJECTIVE_TYPES:
+                    continue
+                for cand in retry_state.valid_candidates_for(q):
+                    if cand == proposed[qid]:
+                        continue
+                    trial = {**proposed, qid: cand}
+                    if not retry_state.has_tried_combination(trial, order):
+                        q["answerField"][f"answer{qid}"] = cand
+                        proposed[qid] = cand
+                        adjusted = True
+                        break
+                if adjusted:
+                    break
+            if not adjusted:
+                logger.info("测验重做答案组合与历史尝试重复，停止自动重做")
+                return False
+        return True
+
+    def _run_failed_quiz_retries(
+        self,
+        _session,
+        _course,
+        _job,
+        work_url: str,
+        work_params: dict,
+        initial_questions: list[dict],
+        initial_result: dict,
+        cancel_check,
+    ) -> dict:
+        """Auto-retry a failed quiz using grading feedback when explicitly enabled."""
+        if getattr(self.tiku, "AUTO_RETRY_ON_FAIL", False) is not True:
+            return initial_result
+
+        raw_max = getattr(self.tiku, "MAX_RETRY_ATTEMPTS", 1)
+        max_retries = max(1, min(2, raw_max)) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 1
+
+        result = initial_result
+        current_questions = initial_questions
+        retry_state = QuizRetryState()
+        retry_state.record_submission(current_questions)
+
+        for retry_idx in range(1, max_retries + 1):
+            if _is_cancelled(cancel_check):
+                logger.info("收到停止信号，中止测验自动重做")
+                return result
+            if result.get("result_status") != "confirmed" or result.get("passed") is not False:
+                return result
+            if not result.get("can_redo") or result.get("remaining_redos") == 0:
+                logger.info("测验未及格（{} 分），但平台未提供重做入口或剩余次数为 0，不再重做", result.get("score"))
+                return result
+
+            has_feedback = bool(result.get("has_question_feedback"))
+            no_feedback_combo = None
+            if has_feedback:
+                counts = retry_state.apply_feedback(current_questions, result.get("questions") or [])
+                logger.info(
+                    "测验未及格（{} 分），开始第 {}/{} 次自动重做（锁定正确 {} 题，错题 {} 题，半对 {} 题）",
+                    result.get("score"),
+                    retry_idx,
+                    max_retries,
+                    counts["right"],
+                    counts["wrong"],
+                    counts["half"],
+                )
+            else:
+                no_feedback_combo, skip_reason = retry_state.next_no_feedback_combination(current_questions)
+                if no_feedback_combo is None:
+                    logger.info("测验未及格（{} 分），{}，停止自动重做", result.get("score"), skip_reason)
+                    return result
+                logger.info(
+                    "测验未及格（{} 分，无逐题批改反馈），开始第 {}/{} 次小规模客观题去重重做",
+                    result.get("score"),
+                    retry_idx,
+                    max_retries,
+                )
+
+            if _is_cancelled(cancel_check):
+                return result
+
+            redo_url = result.get("redo_url")
+            if isinstance(redo_url, str) and redo_url.strip():
+                fetch_url = redo_url if redo_url.startswith("http") else f"https://mooc1.chaoxing.com{redo_url}"
+                fetch_params = {}
+            else:
+                fetch_url = work_url
+                fetch_params = work_params
+
+            try:
+                redo_resp, retry_form = self._fetch_work_page(_session, fetch_url, fetch_params, cancel_check)
+            except Exception as exc:
+                logger.warning("第 {}/{} 次自动重做拉取测验页面失败: {}", retry_idx, max_retries, exc)
+                return result
+
+            if _is_cancelled(cancel_check) or redo_resp is None or not retry_form:
+                return result
+
+            retry_q_list = list(retry_form["questions"])
+            ready = self._fill_retry_questions(
+                retry_q_list,
+                retry_state,
+                has_feedback=has_feedback,
+                no_feedback_combo=no_feedback_combo,
+                cancel_check=cancel_check,
+                origin_html=redo_resp.text,
+            )
+            if not ready or _is_cancelled(cancel_check):
+                return result
+
+            retry_state.record_submission(retry_q_list)
+            retry_form["pyFlag"] = ""
+            _fill_answers_into_form(retry_form, is_save=False)
+            del retry_form["questions"]
+
+            retry_reader = WorkResultReader(
+                _session, _course, retry_form,
+                cancelled=lambda: _is_cancelled(cancel_check),
+                wait=lambda seconds: _wait_for_cancel(seconds, cancel_check),
+                rate_limit=self.rate_limiter.limit_rate,
+            )
+            retry_reader.capture_baseline()
+            if _is_cancelled(cancel_check):
+                return result
+
+            ok, _ = self._post_work_form(_session, retry_form)
+            if not ok:
+                logger.warning("第 {}/{} 次自动重做提交失败，停止后续重做", retry_idx, max_retries)
+                return result
+
+            result = retry_reader.check()
+            result["retry_attempt"] = retry_idx
+            _job["work_result"] = result
+            current_questions = retry_q_list
+            if result.get("result_status") == "confirmed":
+                logger.info(
+                    "第 {}/{} 次自动重做已提交，平台记录成绩：{} 分（及格={}）",
+                    retry_idx,
+                    max_retries,
+                    result.get("score"),
+                    result.get("passed"),
+                )
+            else:
+                logger.warning("第 {}/{} 次自动重做已提交，成绩未确认：{}", retry_idx, max_retries, result.get("reason"))
+                return result
+
+        return result
 
     def study_work(self, _course, _job, _job_info, cancel_check=None) -> StudyResult:
         if _is_cancelled(cancel_check) or not self.tiku or self.tiku.DISABLE:
@@ -1022,32 +1498,54 @@ class Chaoxing:
             logger.error(f"请求失败: {e}")
             return StudyResult.ERROR
 
-        if _is_cancelled(cancel_check):
+        if _is_cancelled(cancel_check) or final_resp is None or not questions:
             return StudyResult.SKIPPED
         origin_html = final_resp.text  # 用于配合输出网页源码, 帮助修复#391错误
 
-        # 搜题
+        # 搜题（优先使用支持分批查询的混合题库，兼容旧单题题库）
         total_questions = len(questions["questions"])
-        found_answers = 0
-
-        for q in questions["questions"]:
-            if _is_cancelled(cancel_check):
-                return StudyResult.SKIPPED
-            with self.session_manager.context():
-                found_answers += self._handle_work_question(q, cancel_check, origin_html)
+        found_answers = self._query_work_questions(questions["questions"], cancel_check, origin_html)
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
-        cover_rate = (found_answers / total_questions) * 100
+        cover_rate = (found_answers / total_questions) * 100 if total_questions else 0.0
         logger.info(f"章节检测题库覆盖率： {cover_rate:.0f}%")
 
-        # 提交模式  现在与题库绑定,留空直接提交, 1保存但不提交
-        if self.tiku.get_submit_params() == "1":
+        # 提交模式：save=仅保存 / review=人工核验后提交 / auto=达覆盖率自动提交
+        submit_mode = self._resolve_submit_mode()
+        if submit_mode == "review":
+            review_handler = self.kwargs.get("quiz_review_handler")
+            if callable(review_handler):
+                review_payload = self._build_quiz_review_payload(
+                    _course, _job, _job_info, questions, cover_rate, found_answers
+                )
+                logger.info(f"章节测验进入人工核验模式（题库覆盖率 {cover_rate:.0f}%），等待用户确认...")
+                decision = review_handler(review_payload)
+                if _is_cancelled(cancel_check) or not isinstance(decision, dict):
+                    logger.info("章节测验人工核验已取消")
+                    return StudyResult.SKIPPED
+                action = str(decision.get("action") or "skip").strip().lower()
+                if action == "skip":
+                    logger.info("人工核验选择跳过本章节测验")
+                    return StudyResult.SKIPPED
+                edited = decision.get("editedAnswers") or {}
+                save_corr = bool(decision.get("saveCorrections", False))
+                edited_count = self._apply_review_edits(questions, edited, save_corrections=save_corr)
+                if edited_count:
+                    logger.info(f"人工核验已应用 {edited_count} 道题目的答案修改")
+                questions["pyFlag"] = "" if action == "submit" else "1"
+            else:
+                logger.warning("当前运行环境不支持人工核验界面，自动降级为仅保存")
+                questions["pyFlag"] = "1"
+        elif submit_mode == "save":
             questions["pyFlag"] = "1"
         elif cover_rate >= self.tiku.COVER_RATE * 100:
             questions["pyFlag"] = ""
         else:
             questions["pyFlag"] = "1"
             logger.info(f"章节检测题库覆盖率低于{self.tiku.COVER_RATE * 100:.0f}% ，不予提交")
+
+        # 保留题目快照用于自动重做
+        submitted_questions = list(questions["questions"])
 
         # 组建提交表单
         if questions["pyFlag"] == "1":
@@ -1068,49 +1566,20 @@ class Chaoxing:
             reader.capture_baseline()
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
-        res = _session.post(
-            "https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew",
-            data=questions,
-            headers={
-                "Host": "mooc1.chaoxing.com",
-                "sec-ch-ua-platform": '"Windows"',
-                "X-Requested-With": "XMLHttpRequest",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36 Edg/129.0.0.0",
-                "Accept": "application/json, text/javascript, */*; q=0.01",
-                "sec-ch-ua": '"Microsoft Edge";v="129", "Not=A?Brand";v="8", "Chromium";v="129"',
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "sec-ch-ua-mobile": "?0",
-                "Origin": "https://mooc1.chaoxing.com",
-                "Sec-Fetch-Site": "same-origin",
-                "Sec-Fetch-Mode": "cors",
-                "Sec-Fetch-Dest": "empty",
-                # "Referer": "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?courseId=246831735&workAnswerId=52680423&workId=37778125&api=1&knowledgeid=913820156&classId=107515845&oldWorkId=07647c38d8de4c648a9277c5bed7075a&jobid=work-07647c38d8de4c648a9277c5bed7075a&type=&isphone=false&submit=false&enc=1d826aab06d44a1198fc983ed3d243b1&cpi=338350298&mooc2=1&skipHeader=true&originJobId=work-07647c38d8de4c648a9277c5bed7075a",
-                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6,ja;q=0.5",
-            },
-        )
-        if res.status_code == 200:
-            res_json = res.json()
-            if res_json["status"]:
-                logger.info(f'{"提交" if questions["pyFlag"] == "" else "保存"}答题成功 -> {res_json["msg"]}')
-            else:
-                msg = str(res_json.get("msg", ""))
-                # 作业已过期：直接视为跳过本作业，不再重试
-                if "已过期" in msg:
-                    logger.warning(
-                        f'{"提交" if questions["pyFlag"] == "" else "保存"}答题失败(作业已过期，将跳过本作业) -> {msg}'
-                    )
-                    return StudyResult.SKIPPED
-
-                logger.error(f'{"提交" if questions["pyFlag"] == "" else "保存"}答题失败 -> {msg}')
-                return StudyResult.ERROR
-        else:
-            logger.error(f'{"提交" if questions["pyFlag"] == "" else "保存"}答题失败 -> {res.text}')
-            return StudyResult.ERROR
+        ok, failed_result = self._post_work_form(_session, questions)
+        if not ok:
+            return failed_result
         if reader is not None:
             result = reader.check()
             _job["work_result"] = result
             if result["result_status"] == "confirmed":
                 logger.info("章节测验已提交，平台记录成绩：{} 分（不代表全部答对）", result["score"])
+                if result.get("passed") is False:
+                    result = self._run_failed_quiz_retries(
+                        _session, _course, _job, _url, params,
+                        submitted_questions, result, cancel_check,
+                    )
+                    _job["work_result"] = result
             else:
                 logger.warning("章节测验已提交，成绩未确认：{}", result["reason"])
         return StudyResult.SKIPPED if questions["pyFlag"] == "1" else StudyResult.SUCCESS
