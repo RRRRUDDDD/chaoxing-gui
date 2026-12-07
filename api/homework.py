@@ -22,16 +22,21 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
-import requests
 
-from api.answer import CacheDAO, normalize_submit_mode
+from api.answer import normalize_submit_mode
 from api.answer_check import match_answer, parse_options
-from api.captcha import is_captcha_response
-from api.course_tools import ToolCancelled, _check_html, _scalar
 from api.decode import decode_homework_page
+from api.http_helpers import (
+    cancellable_wait,
+    check_cancelled,
+    check_html,
+    request_text,
+    request_with_captcha,
+    scalar,
+)
 from api.logger import logger
 from api.privacy import redact
-from api.session import HTTP_TIMEOUT
+from api.review_sync import save_review_corrections
 from api.url_policy import UrlMessages, canonical_https_url
 
 
@@ -117,10 +122,10 @@ def _query_map(url: str) -> Dict[str, str]:
 
 def extract_work_list_target(course_html: str, course: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Extract Chaoxing mooc2 homework list URL and query params from course HTML."""
-    soup = _check_html(course_html, "课程主页")
-    course_id = _scalar(course.get("courseId"))
-    clazz_id = _scalar(course.get("clazzId"))
-    cpi = _scalar(course.get("cpi"))
+    soup = check_html(course_html, "课程主页")
+    course_id = scalar(course.get("courseId"))
+    clazz_id = scalar(course.get("clazzId"))
+    cpi = scalar(course.get("cpi"))
     if not (course_id and clazz_id and cpi):
         raise ValueError("缺少课程、班级或账号选课参数")
 
@@ -159,7 +164,7 @@ def extract_work_list_target(course_html: str, course: Dict[str, Any]) -> Tuple[
     ):
         node = soup.select_one(selector)
         if node is not None:
-            val = _scalar(node.get("value"))
+            val = scalar(node.get("value"))
             if _TOKEN_VALUE.fullmatch(val):
                 work_enc = val
                 break
@@ -232,10 +237,10 @@ def parse_homework_list(
     base_url: str = WORK_LIST_URL,
 ) -> List[Dict[str, Any]]:
     """Parse Chaoxing mooc2 homework list HTML into structured homework items."""
-    soup = _check_html(html_content, "课程作业列表")
-    course_id = _scalar(course.get("courseId"))
-    clazz_id = _scalar(course.get("clazzId"))
-    cpi = _scalar(course.get("cpi"))
+    soup = check_html(html_content, "课程作业列表")
+    course_id = scalar(course.get("courseId"))
+    clazz_id = scalar(course.get("clazzId"))
+    cpi = scalar(course.get("cpi"))
     course_title = str(course.get("title") or f"课程 {course_id}")[:120]
 
     # Match mooc2 homework list items
@@ -284,15 +289,15 @@ def parse_homework_list(
         work_id = (
             qparams.get("workid")
             or qparams.get("workrelationid")
-            or _scalar(node.get("workid"))
-            or _scalar(node.get("data-workid"))
+            or scalar(node.get("workid"))
+            or scalar(node.get("data-workid"))
             or ""
         )
         work_answer_id = (
             qparams.get("answerid")
             or qparams.get("workanswerid")
-            or _scalar(node.get("answerid"))
-            or _scalar(node.get("data-answerid"))
+            or scalar(node.get("answerid"))
+            or scalar(node.get("data-answerid"))
             or ""
         )
 
@@ -848,115 +853,41 @@ class HomeworkService:
     ) -> None:
         if not edited_indices:
             return
-        db = None
-        resolve_db = getattr(self.chaoxing, "_resolve_ai_db", None)
-        if callable(resolve_db):
-            try:
-                db = resolve_db()
-            except Exception:
-                db = None
-        if db is None:
-            try:
-                from api.ai import get_ai_db
-                db = get_ai_db()
-            except Exception as exc:
-                logger.debug("独立作业核验回写获取 AI 题库失败: {}", exc)
-                return
-        if db is None:
-            return
-        try:
-            from api.ai.engine import normalize_question_type
-        except Exception:
-            return
-        for idx, raw_val in edited_indices:
-            q = questions[idx]
-            text = str(raw_val or "").strip()
-            if not text:
-                continue
-            qtype = str(q.get("type") or "")
-            bank_ans = text
-            if qtype == "judgement":
-                low = text.lower()
-                if low in ("true", "正确", "对", "t", "√", "✓"):
-                    bank_ans = "正确"
-                elif low in ("false", "错误", "错", "f", "×", "✗"):
-                    bank_ans = "错误"
-            elif qtype in ("single", "multiple"):
-                parsed_opts = parse_options(q.get("options"))
-                if parsed_opts:
-                    label_map = {label: opt_text for label, opt_text in parsed_opts}
-                    matched = match_answer(text, q, true_list, false_list)
-                    if matched.answer:
-                        parts = [label_map[ch] for ch in matched.answer if ch in label_map]
-                        if parts:
-                            bank_ans = "###".join(parts)
-            try:
-                db.upsert_cached_answer(
-                    question=str(q.get("title") or ""),
-                    options=q.get("options") or "",
-                    question_type=normalize_question_type(qtype),
-                    answer=bank_ans,
-                    model_name="人工核验纠错",
-                    is_ai=False,
-                )
-                cache_key = CacheDAO.question_key(q)
-                CacheDAO.get_shared().add_cache(cache_key, bank_ans)
-            except Exception as exc:
-                logger.warning("独立作业人工核验答案回写本地题库失败: {}", exc)
+        items = [(questions[idx], raw_val) for idx, raw_val in edited_indices]
+        save_review_corrections(
+            items,
+            true_list=true_list,
+            false_list=false_list,
+            chaoxing=self.chaoxing,
+            tiku=active_tiku,
+            log_prefix="独立作业人工核验",
+        )
 
     def _check_cancelled(self) -> None:
-        if callable(self.cancel_check) and self.cancel_check():
-            raise ToolCancelled("任务已停止")
+        check_cancelled(self.cancel_check)
 
     def _wait(self, seconds: float) -> None:
-        deadline = time.monotonic() + seconds
-        while True:
-            self._check_cancelled()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            time.sleep(min(0.2, remaining))
+        cancellable_wait(seconds, self.cancel_check)
 
     def _request(self, method: str, url: str, label: str, **kwargs):
-        self._check_cancelled()
-        session = self.chaoxing.session_manager.get_session()
-        response = None
-        try:
-            response = getattr(session, method)(
-                url, timeout=HTTP_TIMEOUT, allow_redirects=False, **kwargs,
-            )
-            if is_captcha_response(response, inspect_body=True):
-                response.close()
-                response = None
-                if not self.chaoxing.solve_captcha(self.cancel_check):
-                    self._check_cancelled()
-                    raise RuntimeError(f"{label}需要验证码，自动识别未通过，请在浏览器中手动完成验证")
-                self._check_cancelled()
-                response = getattr(session, method)(
-                    url, timeout=HTTP_TIMEOUT, allow_redirects=False, **kwargs,
-                )
-                if is_captcha_response(response, inspect_body=True):
-                    raise RuntimeError(f"{label}需要验证码，自动识别未通过，请在浏览器中手动完成验证")
-            if response.status_code != 200:
-                if response.status_code in {401, 403}:
-                    raise RuntimeError(f"{label}访问受限或登录已失效（HTTP {response.status_code}）")
-                raise RuntimeError(f"{label}请求失败（HTTP {response.status_code}）")
-            return response
-        except requests.RequestException as exc:
-            if response is not None:
-                response.close()
-            raise RuntimeError(f"{label}网络请求失败（{type(exc).__name__}）") from None
-        except BaseException:
-            if response is not None:
-                response.close()
-            raise
+        return request_with_captcha(
+            self.chaoxing,
+            method,
+            url,
+            label,
+            cancel_check=self.cancel_check,
+            **kwargs,
+        )
 
     def _text(self, method: str, url: str, label: str, **kwargs) -> str:
-        response = self._request(method, url, label, **kwargs)
-        try:
-            return response.text
-        finally:
-            response.close()
+        return request_text(
+            self.chaoxing,
+            method,
+            url,
+            label,
+            cancel_check=self.cancel_check,
+            **kwargs,
+        )
 
     @staticmethod
     def public_homework(homework: Dict[str, Any]) -> Dict[str, Any]:
@@ -976,9 +907,9 @@ class HomeworkService:
         """Fetch and parse all homework items for a course."""
         self._check_cancelled()
         params = {
-            "courseid": _scalar(course.get("courseId")),
-            "clazzid": _scalar(course.get("clazzId")),
-            "cpi": _scalar(course.get("cpi")),
+            "courseid": scalar(course.get("courseId")),
+            "clazzid": scalar(course.get("clazzId")),
+            "cpi": scalar(course.get("cpi")),
             "ut": "s",
             "t": int(time.time() * 1000),
         }
@@ -1052,7 +983,7 @@ class HomeworkService:
                 "独立作业页面",
                 headers={"Referer": WORK_LIST_URL},
             )
-            _check_html(page_html, "独立作业页面")
+            check_html(page_html, "独立作业页面")
             parsed = decode_homework_page(page_html)
             questions = parsed.get("questions", [])
             if not questions:
@@ -1244,7 +1175,7 @@ class HomeworkService:
                 res_json = json.loads(resp_text)
             except (ValueError, TypeError):
                 if "<" in resp_text:
-                    _check_html(resp_text, action_label)
+                    check_html(resp_text, action_label)
                 raise RuntimeError(f"{action_label}返回了无效响应，请检查登录状态") from None
 
             if not isinstance(res_json, dict) or not res_json.get("status"):

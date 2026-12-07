@@ -11,7 +11,7 @@ from __future__ import annotations
 from re import sub
 from typing import Any, Callable, Dict, List, Optional
 
-from api.answer import CacheDAO, Tiku, _apply_ocr_to_title_if_needed, _has_ocs_tiku_config
+from api.tiku_base import CacheDAO, Tiku, apply_ocr_to_title_if_needed, has_ocs_tiku_config
 from api.answer_check import check_answer, match_answer
 from api.logger import logger
 from api.ocs_tiku import TikuOcs
@@ -72,7 +72,7 @@ class TikuHybrid(Tiku):
             except (TypeError, ValueError):
                 self._batch_size = 5
 
-        has_ocs = _has_ocs_tiku_config(conf)
+        has_ocs = has_ocs_tiku_config(conf)
         if has_ocs and self._priority != "local_ai_only":
             ocs = TikuOcs()
             ocs.config_set(conf)
@@ -186,7 +186,7 @@ class TikuHybrid(Tiku):
 
     def _prepare_question(self, q_info: Dict[str, Any]) -> tuple[Dict[str, Any], str]:
         prepared = dict(q_info)
-        _apply_ocr_to_title_if_needed(prepared)
+        apply_ocr_to_title_if_needed(prepared)
         cache_key = CacheDAO.question_key(prepared)
         prepared["title"] = sub(r"^\d+", "", str(prepared.get("title") or ""))
         prepared["title"] = sub(r"（\d+\.\d+分）$", "", prepared["title"])

@@ -7,7 +7,6 @@ GNU GPL version 3. See its LICENSE and this project's LICENSE. No upstream CLI,
 global account state, or runtime dependency on that checkout is used here.
 """
 
-from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
 import errno
@@ -26,13 +25,20 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 from loguru import logger
 import requests
-from urllib3.util.retry import Retry
 
-from api.captcha import is_captcha_response
 from api.decode import card_page_has_payload, is_live_card
 from api.fs_policy import reject_links
+from api.http_helpers import (
+    NetworkRequestError as _NetworkRequestError,
+    ToolCancelled as ToolCancelled,
+    cancellable_wait,
+    check_cancelled,
+    check_html as _check_html,
+    request_with_captcha,
+    scalar as _scalar,
+    without_retries,
+)
 from api.url_policy import UrlMessages, canonical_https_url
-from api.session import HTTP_TIMEOUT
 
 
 COURSE_URL = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse"
@@ -60,24 +66,6 @@ MAX_PROBED_CARD_PAGES = 30
 CARD_PAGE_THROTTLE_SECONDS = 0.25
 _REDIRECTS = {301, 302, 303, 307, 308}
 _SUCCESS = {"true", "1", "200", "success", "ok"}
-
-
-class ToolCancelled(Exception):
-    """The owning task requested cooperative cancellation."""
-
-
-class _NetworkRequestError(RuntimeError):
-    """传输层请求失败（连接中断/读写超时），请求可能未到达平台。
-
-    与"平台明确拒绝"（HTTP 状态码、业务校验失败）区分：前者对幂等调用
-    （如绑定绝对位置的心跳）可以安全重试，后者重试没有意义。
-    """
-
-
-def _scalar(value):
-    if isinstance(value, (str, int)) and not isinstance(value, bool):
-        return str(value).strip()
-    return ""
 
 
 def _number(value):
@@ -206,19 +194,6 @@ def _check_business(data, label):
         raise RuntimeError(f"{label}被平台拒绝")
 
 
-def _check_html(text, label):
-    if not text.strip():
-        raise RuntimeError(f"{label}返回了空页面")
-    soup = BeautifulSoup(text, "html.parser")
-    if (soup.select_one('input[type="password"]')
-            or soup.select_one('form[action*="login"], form[action*="fanyalogin"]')
-            or re.search(
-                r"(?:location(?:\.href)?\s*=|http-equiv\s*=\s*['\"]?refresh)"
-                r".{0,300}passport2\.chaoxing\.com", text, re.I | re.S)):
-        raise RuntimeError(f"{label}需要重新登录")
-    return soup
-
-
 class CourseTools:
     def __init__(self, chaoxing, cancel_check=None, *, read_only=False):
         self.chaoxing = chaoxing
@@ -226,32 +201,13 @@ class CourseTools:
         self.read_only = read_only
 
     def _check_cancelled(self):
-        if callable(self.cancel_check) and self.cancel_check():
-            raise ToolCancelled("任务已停止")
+        check_cancelled(self.cancel_check)
 
     def _wait(self, seconds):
-        deadline = time.monotonic() + seconds
-        while True:
-            self._check_cancelled()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            time.sleep(min(0.2, remaining))
+        cancellable_wait(seconds, self.cancel_check)
 
-    @contextmanager
     def _without_retries(self, session, url, enabled):
-        if not enabled:
-            yield
-            return
-        # This Session and its adapters belong to the current worker thread.
-        # Although the platform uses GET, reports must never be auto-replayed.
-        adapter = session.get_adapter(url)
-        previous = adapter.max_retries
-        adapter.max_retries = Retry(total=0, connect=0, read=0, status=0, redirect=0)
-        try:
-            yield
-        finally:
-            adapter.max_retries = previous
+        return without_retries(session, url, enabled)
 
     def _request(self, method, url, label, *, no_retry=False, statuses=(200,), **kwargs):
         self._check_cancelled()
@@ -260,43 +216,17 @@ class CourseTools:
         if self.read_only:
             self.chaoxing.rate_limiter.limit_rate()
             self._check_cancelled()
-        session = self.chaoxing.session_manager.get_session()
-        response = None
-        try:
-            with self._without_retries(session, url, no_retry):
-                response = getattr(session, method)(
-                    url, timeout=HTTP_TIMEOUT, allow_redirects=False, **kwargs,
-                )
-            if is_captcha_response(response, inspect_body=not kwargs.get("stream", False)):
-                if self.read_only:
-                    raise RuntimeError(f"{label}需要验证码，请手动验证后复核")
-                response.close()
-                response = None
-                # A verification page means the request was refused, so
-                # sending it once more after the pass cannot double-count.
-                if not self.chaoxing.solve_captcha(self.cancel_check):
-                    self._check_cancelled()
-                    raise RuntimeError(f"{label}需要验证码，自动识别未通过，请在浏览器中手动完成验证")
-                self._check_cancelled()
-                with self._without_retries(session, url, no_retry):
-                    response = getattr(session, method)(
-                        url, timeout=HTTP_TIMEOUT, allow_redirects=False, **kwargs,
-                    )
-                if is_captcha_response(response, inspect_body=not kwargs.get("stream", False)):
-                    raise RuntimeError(f"{label}需要验证码，自动识别未通过，请在浏览器中手动完成验证")
-            if response.status_code not in statuses:
-                if response.status_code in {401, 403}:
-                    raise RuntimeError(f"{label}访问受限或登录已失效（HTTP {response.status_code}）")
-                raise RuntimeError(f"{label}请求失败（HTTP {response.status_code}）")
-            return response
-        except requests.RequestException as exc:
-            if response is not None:
-                response.close()
-            raise _NetworkRequestError(f"{label}网络请求失败（{type(exc).__name__}）") from None
-        except BaseException:
-            if response is not None:
-                response.close()
-            raise
+        return request_with_captcha(
+            self.chaoxing,
+            method,
+            url,
+            label,
+            cancel_check=self.cancel_check,
+            read_only=self.read_only,
+            no_retry=no_retry,
+            statuses=statuses,
+            **kwargs,
+        )
 
     def _text(self, method, url, label, **kwargs):
         response = self._request(method, url, label, **kwargs)

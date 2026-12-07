@@ -14,6 +14,11 @@ import io
 import json
 from pathlib import Path
 import sys
+import threading
+import time
+from typing import Optional
+
+from loguru import logger
 
 
 DDDDOCR_VERSION = "1.6.1"
@@ -108,11 +113,32 @@ class CaptchaOcr:
         return _decode_text(outputs[0], self.charset)
 
 
+_OCR_RETRY_SECONDS = 60.0
+_ocr_lock = threading.Lock()
+_ocr_engine: Optional[CaptchaOcr] = None
+_ocr_retry_at = 0.0
+
+
+def captcha_ocr() -> Optional[CaptchaOcr]:
+    """Process-wide OCR engine; a failed start is retried after 60 seconds."""
+    global _ocr_engine, _ocr_retry_at
+    with _ocr_lock:
+        if _ocr_engine is not None:
+            return _ocr_engine
+        if time.monotonic() < _ocr_retry_at:
+            return None
+        try:
+            _ocr_engine = CaptchaOcr()
+        except Exception as exc:
+            _ocr_retry_at = time.monotonic() + _OCR_RETRY_SECONDS
+            logger.warning("验证码 OCR 初始化失败: {}", exc)
+        return _ocr_engine
+
+
 def check_captcha_ocr(report_path: str | None = None) -> int:
     """Offline diagnostic for both actual executables; no Web or account IO."""
     try:
         from PIL import Image, ImageDraw, ImageFont
-        from api.captcha import captcha_ocr
 
         engine = captcha_ocr()
         if engine is None:

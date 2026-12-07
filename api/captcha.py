@@ -11,15 +11,13 @@ plain 403. No real throttled sample has been captured yet, so the rule is not
 validated against the live platform; widen it only with captured evidence.
 """
 
-import threading
-import time
 from random import randint
 from typing import Optional
 from urllib.parse import urljoin, urlsplit
 
 from loguru import logger
 
-from api.captcha_ocr import CaptchaOcr
+from api.captcha_ocr import CaptchaOcr as CaptchaOcr, captcha_ocr as captcha_ocr
 from api.cookies import save_cookies
 
 HOST = "https://mooc1.chaoxing.com"
@@ -30,27 +28,6 @@ _PEEK_BYTES = 64 * 1024
 # Only synthetic fixtures exist. Enable after real rejection/pass samples prove
 # detection, success and cookie semantics; this is not a user-facing bypass flag.
 CAPTCHA_PROTOCOL_VERIFIED = False
-
-_OCR_RETRY_SECONDS = 60.0
-_ocr_lock = threading.Lock()
-_ocr_engine: Optional[CaptchaOcr] = None
-_ocr_retry_at = 0.0
-
-
-def captcha_ocr() -> Optional[CaptchaOcr]:
-    """Process-wide OCR engine; a failed start is retried after 60 seconds."""
-    global _ocr_engine, _ocr_retry_at
-    with _ocr_lock:
-        if _ocr_engine is not None:
-            return _ocr_engine
-        if time.monotonic() < _ocr_retry_at:
-            return None
-        try:
-            _ocr_engine = CaptchaOcr()
-        except Exception as exc:
-            _ocr_retry_at = time.monotonic() + _OCR_RETRY_SECONDS
-            logger.warning("验证码 OCR 初始化失败: {}", exc)
-        return _ocr_engine
 
 
 def is_captcha_response(response, *, inspect_body=True) -> bool:

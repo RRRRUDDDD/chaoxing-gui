@@ -124,7 +124,7 @@ class AnswerCacheTests(unittest.TestCase):
 
     def test_updates_flush_in_batches_and_explicit_flush_is_atomic(self):
         cache = CacheDAO(str(self.path), flush_every=4)
-        with patch("api.answer.json.dump", wraps=json.dump) as dump:
+        with patch("api.tiku_base.json.dump", wraps=json.dump) as dump:
             for index in range(3):
                 cache.add_cache(str(index), "answer")
             self.assertEqual(dump.call_count, 0)
@@ -142,7 +142,7 @@ class AnswerCacheTests(unittest.TestCase):
         self.cache.add_cache("old", "answer")
         self.assertTrue(self.cache.flush())
         self.cache.add_cache("new", "answer")
-        with patch("api.answer.os.replace", side_effect=OSError("disk temporarily unavailable")):
+        with patch("api.tiku_base.os.replace", side_effect=OSError("disk temporarily unavailable")):
             self.assertFalse(self.cache.flush())
         self.assertEqual(json.loads(self.path.read_text(encoding="utf8")), {"old": "answer"})
         self.assertEqual(self.cache.get_cache("new"), "answer")

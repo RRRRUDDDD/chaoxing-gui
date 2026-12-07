@@ -139,7 +139,8 @@ class ScanTests(OfflineToolsCase):
         from bs4 import BeautifulSoup
         card = card_page([VIDEO])
         self.session.get.side_effect = [Response(course_page()), Response('<input id="cardcount" value="1">'), Response(card)]
-        with patch("api.course_tools.BeautifulSoup", wraps=BeautifulSoup) as parse:
+        with patch("api.course_tools.BeautifulSoup", wraps=BeautifulSoup) as parse, \
+                patch("api.http_helpers.BeautifulSoup", parse):
             found = self.tools.scan_course(COURSE)
         self.assertEqual(len(found), 1)
         self.assertEqual(sum(call.args[0] == card for call in parse.call_args_list), 1)

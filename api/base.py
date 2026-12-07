@@ -14,7 +14,7 @@ from loguru import logger
 from requests import RequestException
 from tqdm import tqdm
 
-from api.answer import CacheDAO, Tiku
+from api.answer import Tiku
 from api.answer_check import cut, match_answer, parse_options
 from api.captcha import CAPTCHA_PROTOCOL_VERIFIED, CxCaptcha, is_captcha_response
 from api.cipher import AESCipher
@@ -23,6 +23,11 @@ from api.cookies import save_cookies
 from api.logger import truncated
 from api.privacy import register_secret
 from api.quiz_retry import OBJECTIVE_TYPES, QuizRetryState, canonical_objective_answer
+from api.review_sync import (
+    format_answer_for_bank,
+    resolve_ai_db,
+    save_review_corrections,
+)
 from api.work_result import WorkResultReader
 from api.session import HTTP_TIMEOUT, SessionManager
 from api.decode import (
@@ -1083,44 +1088,10 @@ class Chaoxing:
 
     def _format_answer_for_bank(self, q: dict, answer_val: str) -> str:
         """Convert edited form value (e.g. 'B' or 'AC' or 'true') to bank-friendly text."""
-        qtype = str(q.get("type") or "")
-        text = str(answer_val or "").strip()
-        if not text:
-            return ""
-        if qtype == "judgement":
-            low = text.lower()
-            if low in ("true", "正确", "对", "t", "√", "✓"):
-                return "正确"
-            if low in ("false", "错误", "错", "f", "×", "✗"):
-                return "错误"
-            return text
-        if qtype in ("single", "multiple"):
-            parsed = parse_options(q.get("options"))
-            if parsed:
-                label_map = {label: opt_text for label, opt_text in parsed}
-                matched = match_answer(text, q, self.tiku.true_list, self.tiku.false_list)
-                if matched.answer:
-                    parts = [label_map[ch] for ch in matched.answer if ch in label_map]
-                    if parts:
-                        return "###".join(parts)
-        return text
+        return format_answer_for_bank(q, answer_val, self.tiku.true_list, self.tiku.false_list)
 
     def _resolve_ai_db(self):
-        explicit_db = self.kwargs.get("ai_db")
-        if explicit_db is not None:
-            return explicit_db
-        get_engine = getattr(self.tiku, "_get_engine", None)
-        if isinstance(self.tiku, Tiku) and callable(get_engine):
-            try:
-                return get_engine().db
-            except Exception:
-                pass
-        try:
-            from api.ai import get_ai_db
-            return get_ai_db()
-        except Exception as exc:
-            logger.debug("获取 AI 本地题库失败: {}", exc)
-            return None
+        return resolve_ai_db(explicit_db=self.kwargs.get("ai_db"), tiku=self.tiku)
 
     def _apply_review_edits(self, questions: dict, edited_answers: dict, *, save_corrections: bool = False) -> int:
         """Apply editedAnswers from human review and optionally write corrections back to SQLite."""
@@ -1151,25 +1122,14 @@ class Chaoxing:
                     corrections_to_save.append((q, self._format_answer_for_bank(q, new_raw)))
 
         if save_corrections and corrections_to_save:
-            db = self._resolve_ai_db()
-            if db is not None:
-                from api.ai.engine import normalize_question_type
-                for q, bank_ans in corrections_to_save:
-                    if not bank_ans:
-                        continue
-                    try:
-                        db.upsert_cached_answer(
-                            question=str(q.get("title") or ""),
-                            options=q.get("options") or "",
-                            question_type=normalize_question_type(q.get("type") or ""),
-                            answer=bank_ans,
-                            model_name="人工核验纠错",
-                            is_ai=False,
-                        )
-                        cache_key = CacheDAO.question_key(q)
-                        CacheDAO.get_shared().add_cache(cache_key, bank_ans)
-                    except Exception as exc:
-                        logger.warning("人工核验答案回写本地题库失败: {}", exc)
+            save_review_corrections(
+                corrections_to_save,
+                true_list=self.tiku.true_list,
+                false_list=self.tiku.false_list,
+                db=self._resolve_ai_db(),
+                already_formatted=True,
+                log_prefix="人工核验",
+            )
         return edited_count
 
     @staticmethod

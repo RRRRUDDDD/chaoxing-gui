@@ -385,7 +385,7 @@ class OCRParsingCompatibilityTests(unittest.TestCase):
         with patch.object(decode, "_ocr_image_to_text", return_value=""):
             self.assertEqual(decode._extract_title(title), f'formula<img src="{IMAGE_URL}">')
         info = {"title": f'formula<img src="{IMAGE_URL}">'}
-        with patch("api.answer._ocr_image_to_text", return_value=""):
+        with patch("api.tiku_base.ocr_image_to_text", return_value=""):
             _apply_ocr_to_title_if_needed(info)
         self.assertIn(IMAGE_URL, info["title"])
         choice = BeautifulSoup('<li aria-label=" A. answer 选择">ignored text</li>', "html.parser").li

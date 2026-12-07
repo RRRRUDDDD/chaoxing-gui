@@ -76,7 +76,7 @@ class VerificationTests(OfflineToolsCase):
     def test_cancelled_and_captcha_do_not_invoke_side_effects(self):
         self.assertEqual(self.verify([], lambda: True)['status'], 'cancelled')
         self.client.solve_captcha = Mock()
-        with patch('api.course_tools.is_captcha_response', return_value=True):
+        with patch('api.http_helpers.is_captcha_response', return_value=True):
             self.assertEqual(self.verify([overview()])['status'], 'unknown')
         self.client.solve_captcha.assert_not_called()
 

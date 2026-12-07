@@ -142,10 +142,10 @@ class CaptchaLifecycleTests(unittest.TestCase):
 
     def test_ocr_start_failure_is_retried_only_after_the_backoff(self):
         for error in (ImportError("missing onnxruntime"), FileNotFoundError("model"), RuntimeError("wrong version")):
-            with self.subTest(error=error), patch.object(captcha, "_ocr_engine", None), \
-                    patch.object(captcha, "_ocr_retry_at", 0.0), \
-                    patch.object(captcha, "CaptchaOcr", side_effect=error) as start, \
-                    patch.object(captcha.time, "monotonic", side_effect=[100.0, 100.0, 130.0, 161.0, 161.0]):
+            with self.subTest(error=error), patch.object(ocr, "_ocr_engine", None), \
+                    patch.object(ocr, "_ocr_retry_at", 0.0), \
+                    patch.object(ocr, "CaptchaOcr", side_effect=error) as start, \
+                    patch.object(ocr.time, "monotonic", side_effect=[100.0, 100.0, 130.0, 161.0, 161.0]):
                 self.assertIsNone(captcha.captcha_ocr())
                 self.assertIsNone(captcha.captcha_ocr())
                 self.assertEqual(start.call_count, 1)
@@ -161,7 +161,9 @@ class CaptchaLifecycleTests(unittest.TestCase):
         engine.classification.return_value = "1234"
         engine.charset = ("", "1")
         engine._session.get_providers.return_value = ["CPUExecutionProvider"]
-        with patch.object(captcha, "_ocr_engine", None), patch.object(captcha, "_ocr_retry_at", 0.0),                 patch.object(captcha, "CaptchaOcr", return_value=engine),                 patch("sys.stdout", io.StringIO()):
+        with patch.object(ocr, "_ocr_engine", None), patch.object(ocr, "_ocr_retry_at", 0.0), \
+                patch.object(ocr, "CaptchaOcr", return_value=engine), \
+                patch("sys.stdout", io.StringIO()):
             self.assertEqual(ocr.check_captcha_ocr(), 0)
         engine.classification.assert_called_once()
 

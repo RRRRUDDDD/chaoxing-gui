@@ -23,7 +23,7 @@ from urllib3.exceptions import InsecureRequestWarning
 
 from api.logger import logger
 from api.privacy import register_config, register_secret
-from api.answer import Tiku
+from api.tiku_base import Tiku
 from api.answer_check import match_answer
 from api.question_images import build_image_env, restore_image_answer, validate_images, MAX_TOTAL_BYTES
 from api.session import get_current_session
