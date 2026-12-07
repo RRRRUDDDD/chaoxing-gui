@@ -27,6 +27,7 @@ class TestTikuHybridAdapter(unittest.TestCase):
         self.engine = AIEngine(self.db, self.cfg)
 
     def tearDown(self):
+        self.db.close()
         self.tmpdir.cleanup()
 
     def test_hybrid_retries_invalid_ai_output_and_succeeds(self):

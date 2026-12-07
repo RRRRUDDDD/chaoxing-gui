@@ -60,6 +60,8 @@ def shutdown_ai_runtime() -> None:
     with _lock:
         if _server is not None:
             _server.stop()
+        if _db is not None:
+            _db.close()
 
 
 def ai_blueprint(get_chaoxing_bridge=None):

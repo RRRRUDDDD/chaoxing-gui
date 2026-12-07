@@ -46,6 +46,7 @@ class TestAISubsystem(unittest.TestCase):
 
     def tearDown(self):
         self.server.stop()
+        self.db.close()
         self.tmpdir.cleanup()
 
     def test_forgetting_curve_parity(self):

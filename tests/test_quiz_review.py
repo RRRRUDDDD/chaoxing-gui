@@ -210,6 +210,7 @@ class TestStudyWorkReviewFlow(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.db = AIDB(os.path.join(self.tmpdir.name, "ai.db"))
+        self.addCleanup(self.db.close)
 
     def _make_client(self, review_handler=None):
         tiku = Tiku()

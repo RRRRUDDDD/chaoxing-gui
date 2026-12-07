@@ -25,6 +25,7 @@ class AgentToolRegistryTests(unittest.TestCase):
         self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
 
     def tearDown(self) -> None:
+        self.db.close()
         self.tmpdir.cleanup()
 
     def test_every_schema_has_handler_label_and_no_orphan_entries(self) -> None:

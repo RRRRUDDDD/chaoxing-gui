@@ -138,32 +138,32 @@ class TestQuizRetryStateUnit(unittest.TestCase):
 
     def test_ai_engine_correction_retry_respects_retry_constraint(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = AIDB(os.path.join(tmpdir, "ai.db"))
-            cfg_store = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
-            cfg = cfg_store.load()
-            cfg["platforms"][0]["apiKey"] = "sk-test"
-            cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
-            cfg["engine"]["enabled"] = True
-            cfg_store.save(cfg)
-            engine = AIEngine(db, cfg_store)
+            with AIDB(os.path.join(tmpdir, "ai.db")) as db:
+                cfg_store = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
+                cfg = cfg_store.load()
+                cfg["platforms"][0]["apiKey"] = "sk-test"
+                cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+                cfg["engine"]["enabled"] = True
+                cfg_store.save(cfg)
+                engine = AIEngine(db, cfg_store)
 
-            # First model reply picks excluded B ("乙"), second picks valid C ("丙")
-            replies = iter([
-                ModelCallResult(content='{"answer":"乙"}', model_name="DeepSeek"),
-                ModelCallResult(content='{"answer":"丙"}', model_name="DeepSeek"),
-            ])
-            q = {
-                "id": "q2",
-                "title": "单选2",
-                "type": "single",
-                "options": "A. 甲\nB. 乙\nC. 丙",
-                "_retry_constraint": {"exclude": ["B"], "hint": "以下答案已判错，严禁再次选择：B。"},
-            }
-            with patch("api.ai.engine.call_model", side_effect=lambda *a, **kw: next(replies)):
-                res = engine.answer_question(q, allow_local=False, auto_save=False)
-            self.assertTrue(res["ok"])
-            self.assertEqual(res["answer"], "丙")
-            self.assertEqual(res["modelResponses"][0]["correctionRetries"], 1)
+                # First model reply picks excluded B ("乙"), second picks valid C ("丙")
+                replies = iter([
+                    ModelCallResult(content='{"answer":"乙"}', model_name="DeepSeek"),
+                    ModelCallResult(content='{"answer":"丙"}', model_name="DeepSeek"),
+                ])
+                q = {
+                    "id": "q2",
+                    "title": "单选2",
+                    "type": "single",
+                    "options": "A. 甲\nB. 乙\nC. 丙",
+                    "_retry_constraint": {"exclude": ["B"], "hint": "以下答案已判错，严禁再次选择：B。"},
+                }
+                with patch("api.ai.engine.call_model", side_effect=lambda *a, **kw: next(replies)):
+                    res = engine.answer_question(q, allow_local=False, auto_save=False)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["answer"], "丙")
+                self.assertEqual(res["modelResponses"][0]["correctionRetries"], 1)
 
 
 class TestStudyWorkAutoRetryFlow(unittest.TestCase):

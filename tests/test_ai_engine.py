@@ -49,40 +49,40 @@ class TestQuestionTypeNormalization(unittest.TestCase):
                 self.assertEqual(match_answer("第一点；第二点", {"type": kind}).answer, "第一点；第二点")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = AIDB(os.path.join(tmpdir, "ai.db"))
-            cfg = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
-            engine = AIEngine(db, cfg)
-            hybrid = TikuHybrid(ai_engine=engine, config_store=cfg)
-            hybrid._auto_save = True
-            hybrid._save_to_local_bank(
-                {"title": "简述操作系统的四大特征", "type": "shortanswer", "options": ""},
-                "并发、共享、虚拟、异步",
-                is_ai=False,
-                model_name="OCS",
-            )
-            matched, status = engine.lookup_local(
-                {"title": "简述操作系统的四大特征", "type": "shortanswer", "options": ""},
-                allow_same_check=False,
-            )
-            self.assertEqual(status, "hit")
-            self.assertIsNotNone(matched)
-            self.assertEqual(matched["answer"], "并发、共享、虚拟、异步")
+            with AIDB(os.path.join(tmpdir, "ai.db")) as db:
+                cfg = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
+                engine = AIEngine(db, cfg)
+                hybrid = TikuHybrid(ai_engine=engine, config_store=cfg)
+                hybrid._auto_save = True
+                hybrid._save_to_local_bank(
+                    {"title": "简述操作系统的四大特征", "type": "shortanswer", "options": ""},
+                    "并发、共享、虚拟、异步",
+                    is_ai=False,
+                    model_name="OCS",
+                )
+                matched, status = engine.lookup_local(
+                    {"title": "简述操作系统的四大特征", "type": "shortanswer", "options": ""},
+                    allow_same_check=False,
+                )
+                self.assertEqual(status, "hit")
+                self.assertIsNotNone(matched)
+                self.assertEqual(matched["answer"], "并发、共享、虚拟、异步")
 
-            # Legacy DB row stored as "shortanswer" also matches normalized "short" query
-            db.save_question(
-                {
-                    "question": "什么是死锁",
-                    "questionType": "shortanswer",
-                    "answer": "多个进程循环等待资源",
-                }
-            )
-            matched2, status2 = engine.lookup_local(
-                {"title": "什么是死锁", "type": "4"},
-                allow_same_check=False,
-            )
-            self.assertEqual(status2, "hit")
-            self.assertIsNotNone(matched2)
-            self.assertEqual(matched2["answer"], "多个进程循环等待资源")
+                # Legacy DB row stored as "shortanswer" also matches normalized "short" query
+                db.save_question(
+                    {
+                        "question": "什么是死锁",
+                        "questionType": "shortanswer",
+                        "answer": "多个进程循环等待资源",
+                    }
+                )
+                matched2, status2 = engine.lookup_local(
+                    {"title": "什么是死锁", "type": "4"},
+                    allow_same_check=False,
+                )
+                self.assertEqual(status2, "hit")
+                self.assertIsNotNone(matched2)
+                self.assertEqual(matched2["answer"], "多个进程循环等待资源")
 
 
 class TestAnswerValidationAndCorrectionRetry(unittest.TestCase):
@@ -99,6 +99,7 @@ class TestAnswerValidationAndCorrectionRetry(unittest.TestCase):
         self.engine = AIEngine(self.db, self.cfg)
 
     def tearDown(self):
+        self.db.close()
         self.tmpdir.cleanup()
 
     def test_choice_validation_correction_retry_succeeds_within_two_retries(self):
@@ -261,6 +262,7 @@ class TestBatchAnsweringAndDynamicPrompt(unittest.TestCase):
         self.engine = AIEngine(self.db, self.cfg)
 
     def tearDown(self):
+        self.db.close()
         self.tmpdir.cleanup()
 
     def test_dynamic_system_prompt_only_includes_present_question_types(self):

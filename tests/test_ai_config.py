@@ -112,41 +112,41 @@ class TestAIConfigPresetRefresh(unittest.TestCase):
 class TestDiscoverModelsRoute(unittest.TestCase):
     def test_discover_models_endpoint_and_rpc_action(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            db = AIDB(os.path.join(tmpdir, "ai.db"))
-            cfg = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
-            engine = AIEngine(db, cfg)
-            server = LocalOcsServer(engine, cfg)
-            app = Flask(__name__)
-            app.register_blueprint(create_ai_blueprint(lambda: db, lambda: cfg, lambda: engine, lambda: server))
-            client = app.test_client()
+            with AIDB(os.path.join(tmpdir, "ai.db")) as db:
+                cfg = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
+                engine = AIEngine(db, cfg)
+                server = LocalOcsServer(engine, cfg)
+                app = Flask(__name__)
+                app.register_blueprint(create_ai_blueprint(lambda: db, lambda: cfg, lambda: engine, lambda: server))
+                client = app.test_client()
 
-            fake_models = [{"modelId": "qwen2.5:14b", "displayName": "qwen2.5:14b (14B)", "hasVision": False, "enableThinking": False}]
-            with patch("api.ai.routes.list_ollama_models", return_value=fake_models) as mock_list:
-                resp = client.post(
+                fake_models = [{"modelId": "qwen2.5:14b", "displayName": "qwen2.5:14b (14B)", "hasVision": False, "enableThinking": False}]
+                with patch("api.ai.routes.list_ollama_models", return_value=fake_models) as mock_list:
+                    resp = client.post(
+                        "/api/ai/platforms/discover-models",
+                        json={"platformId": "ollama", "baseUrl": "http://127.0.0.1:11434/v1"},
+                    )
+                    self.assertEqual(resp.status_code, 200)
+                    body = resp.get_json()
+                    self.assertTrue(body["status"])
+                    self.assertEqual(body["data"]["endpoint"], "http://127.0.0.1:11434/api/tags")
+                    self.assertEqual(body["data"]["models"], fake_models)
+
+                    rpc_resp = client.post(
+                        "/api/ai/rpc",
+                        json={"action": "platforms.discoverModels", "params": {"platformId": "ollama"}},
+                    )
+                    self.assertEqual(rpc_resp.status_code, 200)
+                    self.assertTrue(rpc_resp.get_json()["status"])
+                    self.assertEqual(mock_list.call_count, 2)
+
+                # Invalid URL rejected with 400
+                bad = client.post(
                     "/api/ai/platforms/discover-models",
-                    json={"platformId": "ollama", "baseUrl": "http://127.0.0.1:11434/v1"},
+                    json={"platformId": "ollama", "baseUrl": "file:///etc/passwd"},
                 )
-                self.assertEqual(resp.status_code, 200)
-                body = resp.get_json()
-                self.assertTrue(body["status"])
-                self.assertEqual(body["data"]["endpoint"], "http://127.0.0.1:11434/api/tags")
-                self.assertEqual(body["data"]["models"], fake_models)
-
-                rpc_resp = client.post(
-                    "/api/ai/rpc",
-                    json={"action": "platforms.discoverModels", "params": {"platformId": "ollama"}},
-                )
-                self.assertEqual(rpc_resp.status_code, 200)
-                self.assertTrue(rpc_resp.get_json()["status"])
-                self.assertEqual(mock_list.call_count, 2)
-
-            # Invalid URL rejected with 400
-            bad = client.post(
-                "/api/ai/platforms/discover-models",
-                json={"platformId": "ollama", "baseUrl": "file:///etc/passwd"},
-            )
-            self.assertEqual(bad.status_code, 400)
-            self.assertFalse(bad.get_json()["status"])
+                self.assertEqual(bad.status_code, 400)
+                self.assertFalse(bad.get_json()["status"])
 
 
 if __name__ == "__main__":
