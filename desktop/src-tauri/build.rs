@@ -17,6 +17,8 @@ fn main() {
             "preferences_write",
             "check_update",
             "install_update",
+            "cancel_update_download",
+            "open_release_page",
         ]),
     ))
     .unwrap();

@@ -19,6 +19,8 @@
     "allow-preferences-write",
     "allow-check-update",
     "allow-install-update",
+    "allow-cancel-update-download",
+    "allow-open-release-page",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

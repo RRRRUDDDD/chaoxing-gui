@@ -65,6 +65,7 @@ pub fn run() {
                 preferences_dir,
             )));
             app.manage(CloseGate::default());
+            app.manage(Arc::new(updater::UpdaterState::new()));
             let notice = Arc::new(Mutex::new(None));
             app.manage(StartupNotice(notice.clone()));
 
@@ -130,7 +131,7 @@ pub fn run() {
             backend_status, open_repository, open_ocs_docs, pick_download_dir, api_request,
             api_cancel, session_read, session_remember_login, session_remember_task, session_clear,
             close_prompt_shown, close_choice, preferences_read, preferences_write,
-            check_update, install_update
+            check_update, install_update, cancel_update_download, open_release_page
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -367,6 +368,8 @@ struct PreferencesArgs {
 #[serde(rename_all = "camelCase")]
 struct PreferencesView {
     close_action: &'static str,
+    app_version: &'static str,
+    install_mode: updater::InstallMode,
 }
 
 struct StartupNotice(Arc<Mutex<Option<String>>>);
@@ -406,6 +409,17 @@ fn open_repository(
 fn open_ocs_docs(window: tauri::WebviewWindow, ipc: tauri::ipc::Request<'_>) -> Result<(), String> {
     let _: EmptyArgs = command_args(&window, &ipc)?;
     open_browser(BrowserPage::OcsDocs)
+}
+
+#[tauri::command]
+fn open_release_page(
+    window: tauri::WebviewWindow,
+    updater_state: tauri::State<'_, Arc<updater::UpdaterState>>,
+    ipc: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let _: EmptyArgs = command_args(&window, &ipc)?;
+    let url = updater_state.last_release_page_url();
+    open_verified_release_url(&url)
 }
 
 enum BrowserPage {
@@ -467,6 +481,39 @@ fn open_browser(page: BrowserPage) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = page;
+        Err("当前平台暂不支持打开系统浏览器".into())
+    }
+}
+
+fn open_verified_release_url(url: &str) -> Result<(), String> {
+    if !updater::is_allowed_release_page_url(url) {
+        return Err("发布页地址不受信任".into());
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            return Err("无法打开系统默认浏览器".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
         Err("当前平台暂不支持打开系统浏览器".into())
     }
 }
@@ -643,6 +690,8 @@ async fn preferences_read(
     tauri::async_runtime::spawn_blocking(move || {
         Ok(PreferencesView {
             close_action: store.close_action().as_str(),
+            app_version: updater::CURRENT_VERSION,
+            install_mode: updater::detect_install_mode(),
         })
     })
     .await
@@ -664,6 +713,8 @@ async fn preferences_write(
             .map_err(|_| "无法保存关闭方式，请重试")?;
         Ok(PreferencesView {
             close_action: action.as_str(),
+            app_version: updater::CURRENT_VERSION,
+            install_mode: updater::detect_install_mode(),
         })
     })
     .await
@@ -675,6 +726,7 @@ async fn preferences_write(
 struct UpdateArgs {
     download_url: String,
     version: String,
+    sha256: String,
 }
 
 /// Check for a newer release on GitHub. Returns `Ok(None)` when the current
@@ -683,33 +735,59 @@ struct UpdateArgs {
 async fn check_update(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<BackendState>>,
+    updater_state: tauri::State<'_, Arc<updater::UpdaterState>>,
     ipc: tauri::ipc::Request<'_>,
 ) -> Result<Option<updater::UpdateInfo>, String> {
     let _: EmptyArgs = command_args(&window, &ipc)?;
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || updater::fetch_latest(&state))
+    let updater_state = updater_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || updater::fetch_latest(&state, &updater_state))
         .await
         .map_err(|_| "更新检查执行失败".to_string())?
 }
 
-/// Download the installer for the given version and relaunch it with
-/// `/UPDATE /P /R` for a silent in-place upgrade. The host exits after
-/// spawning the installer.
+/// Download the installer for the given version, verify its SHA256 digest,
+/// push throttled progress events, and relaunch with `/UPDATE /P /R`.
 #[tauri::command]
 async fn install_update(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<BackendState>>,
+    updater_state: tauri::State<'_, Arc<updater::UpdaterState>>,
     ipc: tauri::ipc::Request<'_>,
-) -> Result<(), String> {
+) -> Result<updater::InstallOutcome, String> {
     let args: UpdateArgs = command_args(&window, &ipc)?;
     let state = state.inner().clone();
+    let updater_state = updater_state.inner().clone();
+    let app = window.app_handle().clone();
     let download_url = args.download_url;
     let version = args.version;
+    let sha256 = args.sha256;
     tauri::async_runtime::spawn_blocking(move || {
-        updater::perform_install(&state, &download_url, &version)
+        updater::perform_install(
+            &state,
+            &updater_state,
+            &download_url,
+            &version,
+            &sha256,
+            |progress| {
+                let _ = app.emit_to("main", updater::PROGRESS_EVENT, progress);
+            },
+        )
     })
     .await
     .map_err(|_| "更新安装执行失败".to_string())?
+}
+
+/// Cancel an in-flight update download while it is still in the `downloading`
+/// phase. Returns `false` once verification or installer launch has begun.
+#[tauri::command]
+fn cancel_update_download(
+    window: tauri::WebviewWindow,
+    updater_state: tauri::State<'_, Arc<updater::UpdaterState>>,
+    ipc: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    let _: EmptyArgs = command_args(&window, &ipc)?;
+    Ok(updater_state.request_cancel())
 }
 
 #[cfg(test)]
@@ -863,6 +941,33 @@ mod command_tests {
             "http://localhost:3001/",
         ] {
             assert!(!allowed_navigation(&url.parse().unwrap()), "accepted {url}");
+        }
+    }
+
+    #[test]
+    fn update_envelopes_require_sha256_and_reject_extra_fields() {
+        let body = tauri::ipc::InvokeBody::Json;
+        let valid_hash = "a".repeat(64);
+        assert!(decode_args::<UpdateArgs>(&body(json!({
+            "downloadUrl": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.5.0/chaoxing-gui-setup-1.5.0-windows-x64.exe",
+            "version": "1.5.0",
+            "sha256": valid_hash
+        })))
+        .is_ok());
+        for rejected in [
+            json!({"downloadUrl": "https://example.test/setup.exe", "version": "1.5.0"}),
+            json!(["https://example.test/setup.exe", "1.5.0", valid_hash]),
+            json!({
+                "downloadUrl": "https://example.test/setup.exe",
+                "version": "1.5.0",
+                "sha256": valid_hash,
+                "args": ["/S"]
+            }),
+        ] {
+            assert!(
+                decode_args::<UpdateArgs>(&body(rejected.clone())).is_err(),
+                "accepted {rejected}"
+            );
         }
     }
 }
