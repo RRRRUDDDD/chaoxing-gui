@@ -26,7 +26,12 @@ from api.exceptions import FontDecodeError
 from api.font_decoder import FontDecoder
 from api.logger import logger
 from api.paths import data_dir
-from api.question_images import download_image, extract_image_text
+from api.question_images import (
+    download_image,
+    extract_image_text,
+    extract_image_text_with_meta,
+    extract_latex_formula,
+)
 from api.config import GlobalConst as gc
 from api.session import get_current_session
 from api.vision_ocr import (
@@ -1195,25 +1200,40 @@ def _get_question_type(type_code: str) -> str:
 
 
 def _extract_title(element, font_decoder=None) -> str:
-    """提取标题内容，支持解码加密字体"""
+    """提取标题内容，支持解码加密字体与内联 LaTeX 公式"""
     if not element:
         return ""
         
-    # 收集元素中的所有文本和图片
+    # 收集元素中的所有文本、内联 LaTeX 公式和图片
     content = []
-    for item in element.descendants:
-        if isinstance(item, (Comment, ProcessingInstruction, Declaration, Doctype)):
-            continue
-        if isinstance(item, NavigableString):
-            content.append(item.string or "")
-        elif item.name == "img":
-            img_url = item.get("src", "")
-            # 如果启用了本地 OCR，则尝试将图片转换为接近 LaTeX 的文本表达
-            ocr_text = _ocr_image_to_text(img_url)
-            if ocr_text:
-                content.append(f"[公式: {ocr_text}]")
+
+    def _walk(node):
+        for item in getattr(node, "children", ()):
+            if isinstance(item, (Comment, ProcessingInstruction, Declaration, Doctype)):
+                continue
+            if isinstance(item, NavigableString):
+                content.append(item.string or "")
+                continue
+            latex = extract_latex_formula(item)
+            if latex:
+                content.append(f"[公式: {latex}]")
+                continue
+            if item.name == "img":
+                img_url = item.get("src", "")
+                # 如果启用了本地 OCR，则尝试将图片转换为接近 LaTeX 的文本表达
+                ocr_text = _ocr_image_to_text(img_url)
+                if ocr_text:
+                    content.append(f"[公式: {ocr_text}]")
+                else:
+                    content.append(f'<img src="{img_url}">')
             else:
-                content.append(f'<img src="{img_url}">')
+                _walk(item)
+
+    top_latex = extract_latex_formula(element)
+    if top_latex:
+        content.append(f"[公式: {top_latex}]")
+    else:
+        _walk(element)
 
     raw_content = "".join(content)
     cleaned_content = raw_content.replace("\r", "").replace("\t", "").replace("\n", "")
@@ -1225,14 +1245,14 @@ def _extract_title(element, font_decoder=None) -> str:
     return cleaned_content
 
 def _extract_choices(element, font_decoder=None) -> str:
-    """提取选项内容，支持解码加密字体"""
+    """提取选项内容，支持解码加密字体与内联 LaTeX 公式"""
     if not element:
         return ""
         
     # 提取aria-label属性值作为选项，解决#474
     choice = element.get("aria-label") or element.get_text()
-    image_text, image_urls = extract_image_text(element)
-    if image_urls:
+    image_text, image_urls, has_latex = extract_image_text_with_meta(element)
+    if image_urls or has_latex:
         choice = image_text
     if not choice:
         return ""

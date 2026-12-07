@@ -64,6 +64,25 @@ def _tokenize_for_recall(text: str) -> List[str]:
     return tokens[:8]
 
 
+def _normalize_question_type_for_match(raw_type: Any) -> str:
+    val = str(raw_type or "").strip().lower()
+    if not val:
+        return ""
+    if val in ("single", "单选题", "单选", "0"):
+        return "single"
+    if val in ("multiple", "多选题", "多选", "1"):
+        return "multiple"
+    if val in ("judgement", "judgment", "判断题", "判断", "3"):
+        return "judgement"
+    if val in ("completion", "填空题", "填空", "2"):
+        return "completion"
+    if val in ("short", "shortanswer", "简答题", "简答", "论述题", "论述", "计算题", "计算", "4"):
+        return "short"
+    if val in ("translation", "翻译题", "翻译"):
+        return "translation"
+    return val
+
+
 def _normalize_options_str(options: Any) -> str:
     if options is None:
         return ""
@@ -604,7 +623,7 @@ class AIDB:
             return None
         opts_str = _normalize_options_str(options)
         norm_opts = normalize_for_match(opts_str)
-        norm_type = str(question_type or "").strip().lower()
+        norm_type = _normalize_question_type_for_match(question_type)
 
         with self._connect() as conn:
             # Fast exact text match first
@@ -632,7 +651,7 @@ class AIDB:
             if normalize_for_match(r["Question"]) != norm_q:
                 continue
             r_opts = normalize_for_match(r["Options"] or "")
-            r_type = str(r["QuestionType"] or "").strip().lower()
+            r_type = _normalize_question_type_for_match(r["QuestionType"])
             if norm_type and r_type and r_type != norm_type:
                 continue
             if norm_opts and r_opts and r_opts == norm_opts:
@@ -654,7 +673,7 @@ class AIDB:
         norm_q = normalize_for_match(cleaned_q)
         if len(norm_q) < 4:
             return []
-        norm_type = str(question_type or "").strip().lower()
+        norm_type = _normalize_question_type_for_match(question_type)
         tokens = _tokenize_for_recall(cleaned_q)
         with self._connect() as conn:
             if tokens:
@@ -671,7 +690,7 @@ class AIDB:
 
         scored: List[Tuple[float, Dict[str, Any]]] = []
         for r in rows:
-            r_type = str(r["QuestionType"] or "").strip().lower()
+            r_type = _normalize_question_type_for_match(r["QuestionType"])
             if norm_type and r_type and r_type != norm_type:
                 continue
             r_norm = normalize_for_match(r["Question"])

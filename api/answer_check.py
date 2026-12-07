@@ -56,6 +56,9 @@ def check_answer(answer, type, tiku):  # 只会写小杯代码，这里用个tik
     elif type == 'judgement':
         if check_judgement(answer, tiku.true_list, tiku.false_list) != -1:
             return True
+    elif type in ('short', 'shortanswer'):
+        if check_completion(str(answer or '').strip()):
+            return True
     else:  # 未知类型不匹配
         return True
     return False

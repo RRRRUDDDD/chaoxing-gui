@@ -1,8 +1,9 @@
 """Bounded image transport and OCS dev image-suggestion environment."""
 import base64
 import io
+import json
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import requests
 from bs4 import Comment, Declaration, Doctype, NavigableString, ProcessingInstruction
@@ -118,27 +119,82 @@ def validate_images(values):
     return result
 
 
-def extract_image_text(element):
-    """Keep image URLs in text before OCR; do not fetch during extraction."""
+def extract_latex_formula(tag):
+    """Decode Chaoxing inline `.ans-latex-moudle` formula `data` attribute."""
+    if tag is None or not hasattr(tag, 'get'):
+        return None
+    classes = tag.get('class')
+    if not classes:
+        return None
+    class_list = classes.split() if isinstance(classes, str) else [str(c) for c in classes]
+    if 'ans-latex-moudle' not in class_list:
+        return None
+    encoded = tag.get('data')
+    if not isinstance(encoded, str) or not encoded.strip():
+        return None
+    try:
+        decoded = unquote(encoded).strip()
+    except Exception:
+        return None
+    if not decoded:
+        return None
+    if decoded.startswith('"') and decoded.endswith('"'):
+        try:
+            parsed = json.loads(decoded)
+            if isinstance(parsed, str):
+                decoded = parsed.strip()
+        except (ValueError, TypeError):
+            pass
+    return decoded or None
+
+
+def extract_image_text_with_meta(element):
+    """Extract text, non-formula image URLs, and whether inline LaTeX was decoded."""
     if element is None:
-        return '', []
+        return '', [], False
     parts, urls = [], []
-    for node in element.descendants:
-        if isinstance(node, (Comment, ProcessingInstruction, Declaration, Doctype)):
-            continue
-        if isinstance(node, NavigableString):
-            parts.append(str(node))
-        elif node.name == 'img':
-            url = node.get('src', '')
-            if url:
-                parts.append(' ' + url + ' ')
-                urls.append(url)
-        elif node.name == 'br':
-            parts.append('\n')
+    has_latex = False
+
+    def _walk(node):
+        nonlocal has_latex
+        for child in getattr(node, 'children', ()):
+            if isinstance(child, (Comment, ProcessingInstruction, Declaration, Doctype)):
+                continue
+            if isinstance(child, NavigableString):
+                parts.append(str(child))
+                continue
+            latex = extract_latex_formula(child)
+            if latex:
+                parts.append(f'[公式: {latex}]')
+                has_latex = True
+                continue
+            if child.name == 'img':
+                url = child.get('src', '')
+                if url:
+                    parts.append(' ' + url + ' ')
+                    urls.append(url)
+            elif child.name == 'br':
+                parts.append('\n')
+            else:
+                _walk(child)
+
+    top_latex = extract_latex_formula(element)
+    if top_latex:
+        parts.append(f'[公式: {top_latex}]')
+        has_latex = True
+    else:
+        _walk(element)
+
     text = ''.join(parts).strip()
     label = re.match(r'([A-Z][.．、:：)）])', element.get('aria-label', '').strip())
-    if urls and label and not text.startswith(label[1]):
+    if (urls or has_latex) and label and not text.startswith(label[1]):
         text = label[1] + ' ' + text
+    return text, urls, has_latex
+
+
+def extract_image_text(element):
+    """Keep image URLs in text before OCR; do not fetch during extraction."""
+    text, urls, _ = extract_image_text_with_meta(element)
     return text, urls
 
 

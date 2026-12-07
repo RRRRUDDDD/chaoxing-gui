@@ -1,0 +1,93 @@
+"""Tests for question decoding, inline LaTeX formulas, and fallback behavior."""
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+from bs4 import BeautifulSoup
+
+from api import decode
+from api.question_images import extract_image_text, extract_latex_formula
+
+
+LATEX_IMG_URL = "https://p.ananas.chaoxing.com/latex-render.png"
+REGULAR_IMG_URL = "https://p.ananas.chaoxing.com/figure.png"
+
+
+class TestDecodeLatexFormulas(unittest.TestCase):
+    def test_extract_latex_formula_decodes_uri_and_json_quoted_data(self):
+        img = BeautifulSoup(
+            '<img class="ans-latex-moudle" data="%5Cfrac%7B1%7D%7B2%7D" src="https://p.ananas.chaoxing.com/a.png">',
+            "lxml",
+        ).img
+        self.assertEqual(extract_latex_formula(img), r"\frac{1}{2}")
+
+        quoted = BeautifulSoup(
+            '<span class="extra ans-latex-moudle" data="%22x%5E2%2By%5E2%3D1%22">ignored</span>',
+            "lxml",
+        ).span
+        self.assertEqual(extract_latex_formula(quoted), "x^2+y^2=1")
+
+        missing = BeautifulSoup(
+            '<img class="ans-latex-moudle" src="https://p.ananas.chaoxing.com/a.png">',
+            "lxml",
+        ).img
+        self.assertIsNone(extract_latex_formula(missing))
+
+    def test_title_and_choices_inline_latex_without_ocr_or_image_download(self):
+        html = f"""
+        <div class="singleQuesId" data="101">
+            <div class="TiMu" data="0"></div>
+            <div class="Zy_TItle">求极限 <img class="ans-latex-moudle" data="%5Clim_%7Bx%5Cto%200%7D%5Cfrac%7B%5Csin%20x%7D%7Bx%7D" src="{LATEX_IMG_URL}"> 的值</div>
+            <ul>
+                <li aria-label="A. 选择"><img class="ans-latex-moudle" data="1" src="{LATEX_IMG_URL}"></li>
+                <li aria-label="B. 选择"><span class="ans-latex-moudle" data="%5Cinfty">fallback</span></li>
+            </ul>
+        </div>
+        """
+        div = BeautifulSoup(html, "lxml").find("div", class_="singleQuesId")
+        with patch.object(decode, "_ocr_image_to_text") as mock_ocr:
+            q = decode._process_question(div)
+
+        mock_ocr.assert_not_called()
+        self.assertEqual(q["title"], r"求极限 [公式: \lim_{x\to 0}\frac{\sin x}{x}] 的值")
+        self.assertEqual(q["options"], "A. [公式: 1]\nB. [公式: \\infty]")
+        self.assertNotIn("_image_context", q)
+
+    def test_latex_missing_data_falls_back_to_ocr_and_image_context(self):
+        html = f"""
+        <div class="singleQuesId" data="102">
+            <div class="TiMu" data="0"></div>
+            <div class="Zy_TItle">公式 <img class="ans-latex-moudle" data="" src="{REGULAR_IMG_URL}"></div>
+            <ul>
+                <li aria-label="A. 选择"><img class="ans-latex-moudle" src="{LATEX_IMG_URL}"></li>
+            </ul>
+        </div>
+        """
+        div = BeautifulSoup(html, "lxml").find("div", class_="singleQuesId")
+        with patch.object(decode, "_ocr_image_to_text", return_value="E=mc^2") as mock_ocr:
+            q = decode._process_question(div)
+
+        mock_ocr.assert_called_once_with(REGULAR_IMG_URL)
+        self.assertEqual(q["title"], "公式 [公式: E=mc^2]")
+        self.assertEqual(q["options"], f"A. {LATEX_IMG_URL}")
+        self.assertEqual(q["_image_context"]["urls"], [REGULAR_IMG_URL, LATEX_IMG_URL])
+
+    def test_mixed_latex_and_regular_image_only_collects_regular_image(self):
+        html = f"""
+        <div class="Zy_TItle">
+            由 <img class="ans-latex-moudle" data="a%2Bb" src="{LATEX_IMG_URL}"> 及图 <img src="{REGULAR_IMG_URL}"> 可知
+        </div>
+        """
+        el = BeautifulSoup(html, "lxml").div
+        text, urls = extract_image_text(el)
+        self.assertIn("[公式: a+b]", text)
+        self.assertEqual(urls, [REGULAR_IMG_URL])
+        self.assertNotIn(LATEX_IMG_URL, text)
+
+    def test_shortanswer_question_type_code(self):
+        self.assertEqual(decode._get_question_type("4"), "shortanswer")
+
+
+if __name__ == "__main__":
+    unittest.main()
