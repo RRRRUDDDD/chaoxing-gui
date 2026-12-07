@@ -1,7 +1,7 @@
 import { memo, useMemo } from 'react';
 import {
-  AlertCircle, BookOpen, CheckCircle2, ChevronDown, ChevronRight,
-  Clock, FileText, Loader2, MonitorPlay, StopCircle, XCircle,
+  AlertCircle, AlertTriangle, BookOpen, CheckCircle2, ChevronDown, ChevronRight,
+  ClipboardEdit, Clock, FileText, Loader2, MonitorPlay, StopCircle, XCircle,
 } from 'lucide-react';
 import { chapterState, resultLabels } from '../lib/taskPolling';
 
@@ -132,9 +132,13 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
           const open = expandedCourses.has(course.id);
           const done = courseDoneCounts.get(course.id) ?? 0;
           const total = course.chapters?.length || 0;
+          const homeworks = Array.isArray(course.homeworks) ? course.homeworks : [];
+          const homeworkCount = homeworks.length;
+          const savedHomeworks = homeworks.filter((hw) => hw.saved).length;
+          const expandable = total > 0 || homeworkCount > 0;
           return (
             <div key={course.id}>
-              {total > 0 ? (
+              {expandable ? (
                 <button
                   type="button"
                   onClick={() => onToggleCourse(course.id)}
@@ -144,9 +148,16 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
                   {getCourseStatusIcon(course.status)}
                   <span title={course.title} className="min-w-0 flex-1 break-words text-sm font-medium">{course.title}</span>
                   <span className={`shrink-0 text-xs ${resultColor(course.status)}`}>{resultLabels[course.status] || '等待中'}</span>
-                  <span className="shrink-0 rounded-full bg-soft px-2 py-0.5 text-xs text-faint tnum">
-                    {done} / {total} 章节
-                  </span>
+                  {total > 0 && (
+                    <span className="shrink-0 rounded-full bg-soft px-2 py-0.5 text-xs text-faint tnum">
+                      {done} / {total} 章节
+                    </span>
+                  )}
+                  {homeworkCount > 0 && (
+                    <span className="shrink-0 rounded-full bg-warning/15 px-2 py-0.5 text-xs text-warning-ink tnum">
+                      独立作业 {savedHomeworks} / {homeworkCount}
+                    </span>
+                  )}
                   {open ? (
                     <ChevronDown className="h-4 w-4 shrink-0 text-faint" aria-hidden="true" />
                   ) : (
@@ -171,6 +182,18 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
                   </p>
                 );
               })()}
+              {course.homework_notice && (
+                <p className="flex items-start gap-1.5 px-2.5 pb-2 text-xs text-warning-ink" role="status">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{course.homework_notice}</span>
+                </p>
+              )}
+              {course.homework_error && (
+                <p className="flex items-start gap-1.5 px-2.5 pb-2 text-xs text-danger" role="alert">
+                  <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{course.homework_error}</span>
+                </p>
+              )}
               {open && total > 0 && (
                 <ol className="mb-2 space-y-0.5 rounded-lg bg-soft/50 px-2.5 py-2">
                   {course.chapters.map((chapter, idx) => {
@@ -187,6 +210,54 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
                     );
                   })}
                 </ol>
+              )}
+              {open && homeworkCount > 0 && (
+                <div className="mb-2 space-y-2 rounded-lg border border-warning/25 bg-warning/5 px-3 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-semibold text-ink">
+                      <ClipboardEdit className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                      独立作业（仅暂存）
+                    </span>
+                    <span className="flex items-center gap-1 text-warning-ink">
+                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      不会自动交卷，请前往学习通核对后提交
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-line/70">
+                    {homeworks.map((hw, idx) => (
+                      <li key={hw.id || idx} className="space-y-1 py-2 first:pt-0 last:pb-0 text-xs">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="break-words text-[13px] font-medium text-ink">{hw.name}</p>
+                            {hw.deadline && <p className="mt-0.5 text-[11px] text-faint">{hw.deadline}</p>}
+                          </div>
+                          <span className={`flex shrink-0 items-center gap-1 text-xs ${resultColor(hw.status)}`}>
+                            {getCourseStatusIcon(hw.status)}
+                            {resultLabels[hw.status] || '等待中'}
+                          </span>
+                        </div>
+                        {hw.total_questions > 0 && (
+                          <p className="text-body tnum">
+                            暂存统计：{hw.solved_count ?? 0} / {hw.total_questions} 题
+                            {hw.saved ? '（已暂存，未交卷）' : '（未暂存）'}
+                          </p>
+                        )}
+                        {Array.isArray(hw.unsupported_numbers) && hw.unsupported_numbers.length > 0 && (
+                          <p className="text-warning-ink">暂不支持题型（需人工补答）：第 {hw.unsupported_numbers.join('、')} 题</p>
+                        )}
+                        {Array.isArray(hw.undecodable_numbers) && hw.undecodable_numbers.length > 0 && (
+                          <p className="text-warning-ink">加密字体未解码（需人工补答）：第 {hw.undecodable_numbers.join('、')} 题</p>
+                        )}
+                        {Array.isArray(hw.unanswered_numbers) && hw.unanswered_numbers.length > 0 && (
+                          <p className="text-warning-ink">未解答题号（需人工补答）：第 {hw.unanswered_numbers.join('、')} 题</p>
+                        )}
+                        {hw.message && (hw.status === 'error' || hw.status === 'skipped' || !hw.total_questions) && (
+                          <p className={hw.status === 'error' ? 'text-danger' : 'text-body'}>{hw.message}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
             </div>
           );

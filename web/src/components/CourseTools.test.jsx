@@ -493,69 +493,74 @@ describe('shared App start lifecycle', () => {
   });
 });
 
-describe('standalone homework save-only workflow', () => {
-  const homeworks = [
-    {
-      id: 'hw-1', course_id: 'one', course_title: '模拟课程一',
-      work_id: '5001', work_answer_id: '6001',
-      name: '第一次独立作业', title: '第一次独立作业',
-      status: '未交', deadline: '剩余 2 天',
-      expired: false, submitted: false, not_started: false, doable: true, kind: 'homework',
-    },
-    {
-      id: 'hw-2', course_id: 'one', course_title: '模拟课程一',
-      work_id: '5002', work_answer_id: '6002',
-      name: '已过期作业', title: '已过期作业',
-      status: '已过期', deadline: '已截止',
-      expired: true, submitted: false, not_started: false, doable: false, kind: 'homework',
-    },
-  ];
-
-  it('shows the save-only warning and triggers homework_list scan from CourseSelection', async () => {
+describe('standalone homework integrated into auto study', () => {
+  it('removes the standalone homework tab and integrates include_homework inside Auto Study', async () => {
     selectionServices();
     const start = vi.fn();
     render(<CourseSelection userInfo={account} onStartStudy={start} />);
-    fireEvent.click(await screen.findByRole('radio', { name: '独立作业（仅暂存）' }));
-    expect(screen.getByText(/仅暂存答案，不会自动提交，请前往学习通核对后交卷/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: '读取作业列表' }).disabled).toBe(true);
+    await screen.findByRole('radio', { name: '自动学习' });
+    expect(screen.queryByRole('radio', { name: '独立作业（仅暂存）' })).toBeNull();
+
+    const toggle = screen.getByRole('checkbox', { name: /同步处理独立作业（仅暂存）/ });
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText(/当前未启用内置 AI 或外部 OCS 题库/)).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
-    fireEvent.click(screen.getByRole('button', { name: '读取作业列表' }));
-    expect(start).toHaveBeenCalledExactlyOnceWith({
-      task_type: 'homework_list',
+    fireEvent.click(screen.getByRole('button', { name: '开始学习' }));
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0][0]).toMatchObject({
       course_list: ['one'],
-      tool_options: {},
+      include_homework: true,
     });
   });
 
-  it('disables expired homeworks, routes /homework/list and /homework/run, and renders unsupported question numbers', async () => {
+  it('starts /start with include_homework and renders per-course save-only homework results in StudyProgress', async () => {
     api.get.mockImplementation(async (url) => {
-      if (url === '/config') return ok({ selectedCoursesByAccount: { alice: ['one'] } });
-      if (url === '/task/hw-list-task/details') {
+      if (url === '/config') {
         return ok({
-          courses: [], active_jobs: {},
-          tool: { purpose: 'homework', course_ids: ['one'], resources: homeworks, results: [], completed_units: 1, total_units: 1, unit: '门课程', current: null },
+          selectedCoursesByAccount: { alice: ['one'] },
+          settings: { include_homework: true, tiku_config: { ai_enabled: true } },
         });
       }
-      if (url === '/task/hw-list-task') {
-        return ok({ status: 'completed', task_type: 'homework_list', task_label: '读取独立作业列表', progress: 1, total: 1 });
-      }
-      if (url === '/task/hw-run-task/details') {
+      if (url === '/task/study-hw-task/details') {
         return ok({
-          courses: [], active_jobs: {},
-          tool: {
-            purpose: 'homework', course_ids: ['one'], resources: [homeworks[0]],
-            completed_units: 4, total_units: null, unit: '题', current: null,
-            results: [{
-              id: 'hw-1', name: '第一次独立作业', course_title: '模拟课程一', status: 'partial',
+          courses: [{
+            id: 'one',
+            title: '模拟课程一',
+            status: 'partial',
+            chapters: [{ id: 'ch-1', title: '第一章', status: 'completed', has_finished: true }],
+            homeworks: [{
+              id: 'hw-1',
+              name: '第一次独立作业',
+              status: 'partial',
+              deadline: '剩余 2 天',
+              saved: true,
+              total_questions: 5,
+              solved_count: 4,
+              unsupported_numbers: ['5'],
+              unanswered_numbers: [],
+              undecodable_numbers: [],
               message: '已暂存 4 / 5 题（未自动提交，请前往学习通核对后交卷）',
-              total_questions: 5, solved_count: 4, saved: true,
-              unsupported_numbers: ['5'], unanswered_numbers: [], undecodable_numbers: [],
             }],
+          }],
+          active_jobs: {},
+        });
+      }
+      if (url === '/task/study-hw-task') {
+        return ok({
+          status: 'partial',
+          include_homework: true,
+          progress: 1,
+          total: 1,
+          stats: {
+            total_courses: 1, completed_courses: 0, partial_courses: 1, failed_courses: 0, skipped_courses: 0,
+            total_chapters: 1, completed_chapters: 1, empty_chapters: 0, failed_chapters: 0, skipped_chapters: 0,
+            total_tasks: 1, completed_tasks: 1, failed_tasks: 0, skipped_tasks: 0,
+            total_homeworks: 1, saved_homeworks: 0, partial_homeworks: 1, failed_homeworks: 0, skipped_homeworks: 0,
           },
         });
-      }
-      if (url === '/task/hw-run-task') {
-        return ok({ status: 'partial', task_type: 'homework', task_label: '独立作业（仅暂存）', progress: 1, total: 1 });
       }
       if (url.startsWith('/logs/')) return logPage();
       throw new Error(`Unexpected GET ${url}`);
@@ -563,40 +568,29 @@ describe('standalone homework save-only workflow', () => {
     api.post.mockImplementation(async (url, body) => {
       if (url === '/login') return ok({ username: body.username });
       if (url === '/courses') return ok(courses);
-      if (url === '/homework/list') return ok({ task_id: 'hw-list-task' });
-      if (url === '/homework/run') return ok({ task_id: 'hw-run-task' });
+      if (url === '/start') return ok({ task_id: 'study-hw-task' });
       throw new Error(`Unexpected POST ${url}`);
     });
 
     await sessionStore.rememberLogin('alice');
     render(<App />);
-    fireEvent.click(await screen.findByRole('radio', { name: '独立作业（仅暂存）' }));
-    fireEvent.click(screen.getByRole('button', { name: '读取作业列表' }));
+    const toggle = await screen.findByRole('checkbox', { name: /同步处理独立作业（仅暂存）/ });
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '开始学习' }));
 
-    const doableBox = await screen.findByRole('checkbox', { name: '选择作业 第一次独立作业' });
-    const expiredBox = screen.getByRole('checkbox', { name: '选择作业 已过期作业' });
-    await waitFor(() => expect(doableBox.disabled).toBe(false));
-    expect(expiredBox.disabled).toBe(true);
-    expect(
-      within(screen.getByRole('region', { name: '工具执行进度' })).getByText(/仅暂存答案，不会自动提交，请前往学习通核对后交卷/),
-    ).toBeTruthy();
+    await screen.findByText('study-hw-task');
+    await screen.findByText(/本次已暂存 1 项独立作业，不会自动提交，请前往学习通核对后交卷/);
+    expect(screen.getAllByText(/独立作业 1 \/ 1/).length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.click(doableBox);
-    fireEvent.click(screen.getByRole('button', { name: '开始求解并暂存' }));
-
-    await screen.findByText('hw-run-task');
-    await screen.findByText(/暂不支持题型（需人工补答）：第 5 题/);
+    fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
+    expect(await screen.findByText(/暂不支持题型（需人工补答）：第 5 题/)).toBeTruthy();
     expect(screen.getByText(/暂存统计：4 \/ 5 题（已暂存，未交卷）/)).toBeTruthy();
 
-    const listCall = api.post.mock.calls.find(([url]) => url === '/homework/list');
-    const runCall = api.post.mock.calls.find(([url]) => url === '/homework/run');
-    expect(listCall).toBeTruthy();
-    expect(runCall).toBeTruthy();
-    expect(runCall[1]).toEqual({
-      ...account,
-      task_type: 'homework',
+    const startCall = api.post.mock.calls.find(([url]) => url === '/start');
+    expect(startCall).toBeTruthy();
+    expect(startCall[1]).toMatchObject({
       course_list: ['one'],
-      tool_options: { source_task_id: 'hw-list-task', homework_ids: ['hw-1'] },
+      include_homework: true,
     });
   });
 });

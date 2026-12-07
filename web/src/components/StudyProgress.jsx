@@ -10,7 +10,7 @@ import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
 import { ActiveVideoJobs, CourseDetailsList } from './ProgressSections';
 import QuizReviewDrawer from './QuizReviewDrawer';
 import {
-  Loader2, ArrowLeft, CheckCircle2, AlertCircle,
+  Loader2, ArrowLeft, CheckCircle2, AlertCircle, AlertTriangle,
   Play, Clock, ChevronDown, MonitorPlay,
   StopCircle, Power, Bot, ClipboardCheck,
 } from 'lucide-react';
@@ -298,6 +298,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   const isHomeworkList = taskStatus?.task_type === 'homework_list';
   const catalogReadyForSelection = isCatalogLike && finalDetailsReady && ['completed', 'partial'].includes(taskStatus.status);
   const unverifiedCourses = !!taskDetails?.courses?.some((course) => course.verification && course.verification.status !== 'confirmed');
+  const totalHomeworks = taskStatus?.stats?.total_homeworks || 0;
+  const savedHomeworksCount = (taskStatus?.stats?.saved_homeworks || 0) + (taskStatus?.stats?.partial_homeworks || 0);
+  const hasStudyHomeworkNotice = !isToolTask && (taskStatus?.include_homework === true || totalHomeworks > 0);
 
   const goToResources = () => {
     const target = document.getElementById('resource-selection');
@@ -466,8 +469,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
               {!isToolTask && taskStatus?.stats && (
                 <p className="mb-3 text-xs text-body">
                   章节 {taskStatus.stats.completed_chapters || 0} / {taskStatus.stats.total_chapters || 0}
-                  {!!(taskStatus.stats.failed_chapters || taskStatus.stats.failed_tasks || taskStatus.stats.failed_courses || taskStatus.stats.skipped_chapters || taskStatus.stats.skipped_tasks) && (
-                    <span className="ml-3 text-warning-ink">存在失败或跳过项，请核对下方详细统计</span>
+                  {totalHomeworks > 0 && ` · 独立作业 ${savedHomeworksCount} / ${totalHomeworks}`}
+                  {!!(taskStatus.stats.failed_chapters || taskStatus.stats.failed_tasks || taskStatus.stats.failed_courses || taskStatus.stats.skipped_chapters || taskStatus.stats.skipped_tasks || taskStatus.stats.failed_homeworks || taskStatus.stats.skipped_homeworks || taskStatus.stats.partial_homeworks) && (
+                    <span className="ml-3 text-warning-ink">存在失败、跳过或需补答项，请核对下方详细统计</span>
                   )}
                 </p>
               )}
@@ -577,6 +581,11 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
                     ['已完成任务', taskStatus.stats.completed_tasks, 'text-success-ink', true],
                     ['失败任务', taskStatus.stats.failed_tasks, 'text-danger'],
                     ['跳过任务', taskStatus.stats.skipped_tasks, 'text-warning-ink'],
+                    ['待做独立作业', taskStatus.stats.total_homeworks || 0, '', totalHomeworks > 0],
+                    ['已暂存作业', taskStatus.stats.saved_homeworks || 0, 'text-success-ink', totalHomeworks > 0],
+                    ['部分暂存作业', taskStatus.stats.partial_homeworks || 0, 'text-warning-ink'],
+                    ['失败作业', taskStatus.stats.failed_homeworks || 0, 'text-danger'],
+                    ['跳过作业', taskStatus.stats.skipped_homeworks || 0, 'text-warning-ink'],
                   ].filter(([, value, , always]) => always || value > 0).map(([label, value, color]) => (
                     <div key={label} className="flex items-center justify-between py-3">
                       <dt className="text-[13px] text-faint">{label}</dt>
@@ -635,6 +644,17 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
                   <p className="text-sm font-semibold text-body">任务已手动停止</p>
                   <p className="mt-0.5 text-[13px] text-body">已完成的进度已保留，可返回课程选择开始新任务</p>
                 </div>
+              </div>
+            )}
+
+            {hasStudyHomeworkNotice && !missing && (
+              <div role="note" className="flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning/10 p-4 text-xs leading-relaxed text-ink">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
+                <p className="font-medium">
+                  {savedHomeworksCount > 0
+                    ? `本次已暂存 ${savedHomeworksCount} 项独立作业，不会自动提交，请前往学习通核对后交卷。`
+                    : '已开启独立作业同步处理：仅暂存答案，不会自动提交，请前往学习通核对后交卷。'}
+                </p>
               </div>
             )}
 

@@ -551,6 +551,166 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         self.assertEqual(resume_resp.get_json()["data"]["status"], "partial")
         self.launch.assert_not_called()
 
+    def test_start_study_accepts_and_validates_include_homework(self):
+        with patch.object(web, "_launch_study_task") as launch_study:
+            bad = self.client.post(
+                "/api/start",
+                json={
+                    "username": "alice",
+                    "password": "pw",
+                    "course_list": ["200001"],
+                    "include_homework": "yes",
+                },
+            )
+            self.assertEqual(bad.status_code, 400)
+
+            good = self.client.post(
+                "/api/start",
+                json={
+                    "username": "alice",
+                    "password": "pw",
+                    "course_list": ["200001"],
+                    "include_homework": True,
+                },
+            )
+            self.assertEqual(good.status_code, 200, good.get_json())
+            task_id = good.get_json()["data"]["task_id"]
+            self.assertTrue(self.store.get_status(task_id)["include_homework"])
+            launch_study.assert_called_once()
+            self.assertTrue(launch_study.call_args.args[2]["include_homework"])
+
+    def test_run_study_task_processes_doable_homeworks_save_only_even_with_auto_submit(self):
+        import main as main_module
+
+        fake_tiku = _StubTiku({})
+        fake_chaoxing = MagicMock()
+        fake_chaoxing.tiku = fake_tiku
+        fake_chaoxing.login.return_value = {"status": True}
+        fake_chaoxing.get_course_list.return_value = [COURSE]
+        fake_chaoxing.get_course_point.return_value = {
+            "points": [{"id": "ch-1", "title": "第一章", "has_finished": True, "jobCount": 1}]
+        }
+
+        hw_doable = {
+            "id": "hw-1",
+            "course_id": "200001",
+            "course_title": COURSE["title"],
+            "name": "第一次独立作业",
+            "title": "第一次独立作业",
+            "deadline": "剩余 2 天",
+            "doable": True,
+            "expired": False,
+            "submitted": False,
+            "not_started": False,
+            "do_url": "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork?workId=1",
+        }
+        hw_expired = {
+            "id": "hw-2",
+            "course_id": "200001",
+            "course_title": COURSE["title"],
+            "name": "已过期作业",
+            "title": "已过期作业",
+            "doable": False,
+            "expired": True,
+            "submitted": False,
+            "not_started": False,
+        }
+
+        hw_service_mock = MagicMock()
+        hw_service_mock.list_course_homeworks.return_value = [hw_doable, hw_expired]
+        hw_service_mock.solve_and_save_homework.return_value = {
+            "saved": True,
+            "total_questions": 5,
+            "solved_count": 4,
+            "unanswered_numbers": [],
+            "unsupported_numbers": ["5"],
+            "undecodable_numbers": [],
+            "sources": {"ai_batch": 4},
+            "message": "已暂存 4 / 5 题（未自动提交，请前往学习通核对后交卷）；暂不支持题型（需人工补答）：第 5 题",
+        }
+
+        course_result = main_module.CourseResult(
+            tasks=(),
+            verification={"status": "confirmed", "reason": "平台确认已完成"},
+        )
+        common_config = {
+            "username": "alice", "password": "pw", "use_cookies": False,
+            "course_list": ["200001"], "jobs": 1, "speed": 1.0,
+            "retry_interval": 0.0, "notopen_action": "continue", "interactive": False,
+            "shutdown_on_complete": False, "include_homework": True,
+        }
+        # Even when chapter quiz auto-submit is enabled, HomeworkService MUST receive forced save-only config.
+        tiku_config = {"submit": "auto", "ai_enabled": True}
+        task_id = self.store.create(
+            "alice",
+            web._initial_status(include_homework=True),
+            {"courses": [], "active_jobs": {}},
+        )
+
+        with patch.object(main_module, "init_chaoxing", return_value=fake_chaoxing), \
+             patch.object(main_module, "process_course", return_value=course_result), \
+             patch("api.homework.HomeworkService", return_value=hw_service_mock) as hw_cls:
+            web._run_study_task(task_id, self.store, common_config, tiku_config, {"provider": ""})
+
+        # Verify forced save-only config passed to HomeworkService
+        passed_tiku_cfg = hw_cls.call_args.kwargs["tiku_config"]
+        self.assertEqual(passed_tiku_cfg["submit"], "false")
+        self.assertEqual(passed_tiku_cfg["submit_mode"], "save")
+        self.assertEqual(passed_tiku_cfg["retry_on_fail"], "false")
+
+        # Expired homework was NOT solved
+        hw_service_mock.solve_and_save_homework.assert_called_once_with(COURSE, hw_doable, tiku=fake_tiku)
+
+        status = self.store.get_status(task_id)
+        self.assertEqual(status["status"], "partial")
+        self.assertEqual(status["stats"]["total_homeworks"], 1)
+        self.assertEqual(status["stats"]["partial_homeworks"], 1)
+        details = self.store.get_details(task_id)
+        hw_entries = details["courses"][0]["homeworks"]
+        self.assertEqual(len(hw_entries), 1)
+        self.assertEqual(hw_entries[0]["name"], "第一次独立作业")
+        self.assertTrue(hw_entries[0]["saved"])
+        self.assertEqual(hw_entries[0]["unsupported_numbers"], ["5"])
+
+    def test_run_study_task_skips_homework_gracefully_when_tiku_disabled(self):
+        import main as main_module
+
+        disabled_tiku = MagicMock()
+        disabled_tiku.DISABLE = True
+        fake_chaoxing = MagicMock()
+        fake_chaoxing.tiku = disabled_tiku
+        fake_chaoxing.login.return_value = {"status": True}
+        fake_chaoxing.get_course_list.return_value = [COURSE]
+        fake_chaoxing.get_course_point.return_value = {
+            "points": [{"id": "ch-1", "title": "第一章", "has_finished": True, "jobCount": 1}]
+        }
+        course_result = main_module.CourseResult(
+            tasks=(),
+            verification={"status": "confirmed", "reason": "平台确认已完成"},
+        )
+        common_config = {
+            "username": "alice", "password": "pw", "use_cookies": False,
+            "course_list": ["200001"], "jobs": 1, "speed": 1.0,
+            "retry_interval": 0.0, "notopen_action": "continue", "interactive": False,
+            "shutdown_on_complete": False, "include_homework": True,
+        }
+        task_id = self.store.create(
+            "alice",
+            web._initial_status(include_homework=True),
+            {"courses": [], "active_jobs": {}},
+        )
+
+        with patch.object(main_module, "init_chaoxing", return_value=fake_chaoxing), \
+             patch.object(main_module, "process_course", return_value=course_result), \
+             patch("api.homework.HomeworkService") as hw_cls:
+            web._run_study_task(task_id, self.store, common_config, {}, {"provider": ""})
+
+        hw_cls.assert_not_called()
+        status = self.store.get_status(task_id)
+        self.assertEqual(status["status"], "partial")
+        details = self.store.get_details(task_id)
+        self.assertIn("未启用 AI 答题或外部 OCS 题库", details["courses"][0]["homework_notice"])
+
 
 if __name__ == "__main__":
     unittest.main()

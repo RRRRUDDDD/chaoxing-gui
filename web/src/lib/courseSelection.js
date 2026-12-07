@@ -3,6 +3,7 @@ export function defaultSettings() {
     speed: 1.0, jobs: 1, notopen_action: 'retry', tiku_config: {},
     notification_config: { provider: 'Windows' }, ocr_config: {},
     shutdown_on_complete: false,
+    include_homework: false,
   };
 }
 
@@ -19,6 +20,7 @@ export function restoreSettings(saved, aiEngine) {
   }
   if (!['retry', 'continue'].includes(settings.notopen_action)) settings.notopen_action = 'retry';
   settings.shutdown_on_complete = settings.shutdown_on_complete === true;
+  settings.include_homework = settings.include_homework === true;
   return settings;
 }
 

@@ -305,17 +305,20 @@ def web_config():
     return jsonify({"status": True, "msg": "保存成功"})
 
 
-def _initial_status(shutdown_on_complete=False):
+def _initial_status(shutdown_on_complete=False, include_homework=False):
     return {
         "progress": 0, "total": 0,
         "current_course": "", "current_chapter": "", "current_task": "",
         "shutdown_on_complete": bool(shutdown_on_complete),
+        "include_homework": bool(include_homework),
         "stats": {
             "total_courses": 0, "completed_courses": 0, "failed_courses": 0,
             "skipped_courses": 0, "partial_courses": 0,
             "total_chapters": 0, "completed_chapters": 0, "empty_chapters": 0,
             "failed_chapters": 0, "skipped_chapters": 0,
             "total_tasks": 0, "completed_tasks": 0, "failed_tasks": 0, "skipped_tasks": 0,
+            "total_homeworks": 0, "saved_homeworks": 0, "partial_homeworks": 0,
+            "failed_homeworks": 0, "skipped_homeworks": 0,
         },
     }
 
@@ -377,7 +380,7 @@ class _StudyProgress:
             task.status["stats"]["total_courses"] = len(courses)
             task.details["courses"] = [
                 {"id": course["courseId"], "title": course["title"], "status": "pending",
-                 "chapters": [], "start_time": None, "end_time": None}
+                 "chapters": [], "homeworks": [], "start_time": None, "end_time": None}
                 for course in courses
             ]
 
@@ -439,12 +442,116 @@ class _StudyProgress:
             raise ValueError("章节结果不属于当前课程快照")
 
     @staticmethod
-    def _end_course(task, detail, *, failed, skipped, unconfirmed=False):
-        has_success = any(chapter["has_finished"] or chapter["task_stats"]["completed"] for chapter in detail["chapters"])
+    def _replace_homework(task, entry, state, fields=None):
+        stats = task.status["stats"]
+        previous = entry["status"]
+        for status, field in (
+            ("completed", "saved_homeworks"),
+            ("partial", "partial_homeworks"),
+            ("error", "failed_homeworks"),
+            ("skipped", "skipped_homeworks"),
+        ):
+            stats[field] += int(state == status) - int(previous == status)
+        entry["status"] = state
+        if fields:
+            entry.update(fields)
+
+    def begin_homework_scan(self, course):
+        with self.store.edit(self.task_id) as task:
+            task.status.update(
+                current_course=course.get("title", ""),
+                current_chapter="扫描独立作业（仅暂存）",
+            )
+
+    def add_homeworks(self, course, homeworks):
+        with self.store.edit(self.task_id) as task:
+            detail = self._course(task, course)
+            hw_list = detail.setdefault("homeworks", [])
+            existing_ids = {item["id"] for item in hw_list}
+            added = 0
+            for hw in homeworks:
+                hw_id = str(hw.get("id") or "")
+                if hw_id in existing_ids:
+                    continue
+                existing_ids.add(hw_id)
+                hw_list.append({
+                    "id": hw_id,
+                    "name": str(hw.get("name") or hw.get("title") or "未命名作业")[:120],
+                    "status": "pending",
+                    "deadline": str(hw.get("deadline") or "")[:80],
+                    "saved": False,
+                    "total_questions": 0,
+                    "solved_count": 0,
+                    "unanswered_numbers": [],
+                    "unsupported_numbers": [],
+                    "undecodable_numbers": [],
+                    "message": "",
+                })
+                added += 1
+            task.status["stats"]["total_homeworks"] += added
+
+    def homework_start(self, course, hw):
+        hw_id = str(hw.get("id") or "")
+        hw_name = str(hw.get("name") or hw.get("title") or "未命名作业")[:120]
+        with self.store.edit(self.task_id) as task:
+            task.status.update(
+                current_course=course.get("title", ""),
+                current_chapter=f"独立作业（仅暂存）：{hw_name}",
+            )
+            for entry in self._course(task, course).get("homeworks", ()):
+                if entry["id"] == hw_id and entry["status"] == "pending":
+                    entry["status"] = "running"
+                    break
+
+    def homework_result(
+        self,
+        course,
+        hw,
+        state,
+        *,
+        saved=False,
+        total_questions=0,
+        solved_count=0,
+        unanswered_numbers=None,
+        unsupported_numbers=None,
+        undecodable_numbers=None,
+        message="",
+    ):
+        hw_id = str(hw.get("id") or "")
+        with self.store.edit(self.task_id) as task:
+            detail = self._course(task, course)
+            for entry in detail.get("homeworks", ()):
+                if entry["id"] != hw_id:
+                    continue
+                self._replace_homework(task, entry, state, {
+                    "saved": bool(saved),
+                    "total_questions": int(total_questions or 0),
+                    "solved_count": int(solved_count or 0),
+                    "unanswered_numbers": list(unanswered_numbers or [])[:80],
+                    "unsupported_numbers": list(unsupported_numbers or [])[:80],
+                    "undecodable_numbers": list(undecodable_numbers or [])[:80],
+                    "message": redact(message) if message else "",
+                })
+                return
+
+    def fail_homework_scan(self, course, error):
+        with self.store.edit(self.task_id) as task:
+            self._course(task, course)["homework_error"] = redact(error)
+
+    def skip_homework_scan(self, course, notice):
+        with self.store.edit(self.task_id) as task:
+            self._course(task, course)["homework_notice"] = redact(notice)
+
+    @staticmethod
+    def _end_course(task, detail, *, failed, skipped, unconfirmed=False, has_partial=False):
+        has_success = (
+            any(chapter["has_finished"] or chapter["task_stats"]["completed"] for chapter in detail["chapters"])
+            or any(hw.get("saved") for hw in detail.get("homeworks", ()))
+        )
         state = "completed"
         if failed or skipped:
             state = "partial" if has_success or skipped else "error"
-        if unconfirmed and state == "completed":
+        if (unconfirmed or has_partial) and state == "completed":
             state = "partial"
         detail.update(status=state, end_time=time.time())
         stats = task.status["stats"]
@@ -462,19 +569,30 @@ class _StudyProgress:
             detail = self._course(task, course)
             if any(chapter["status"] in {"pending", "running"} for chapter in detail["chapters"]):
                 raise RuntimeError("课程存在未返回结果的章节")
+            hw_items = detail.get("homeworks") or []
+            hw_failed = bool(detail.get("homework_error")) or any(
+                hw.get("status") == "error" for hw in hw_items
+            )
+            hw_partial = any(hw.get("status") == "partial" for hw in hw_items)
+            hw_skipped = bool(detail.get("homework_notice")) or any(
+                hw.get("status") == "skipped" for hw in hw_items
+            )
             failed = bool(result.failed) or any(
                 chapter["status"] == "error" or chapter["task_stats"]["failed"]
                 for chapter in detail["chapters"]
-            )
+            ) or hw_failed
             skipped = bool(result.skipped) or any(
                 chapter["status"] == "skipped" or chapter["task_stats"]["skipped"]
                 for chapter in detail["chapters"]
-            )
+            ) or hw_skipped
             failed = failed or (not result.success and not skipped)
             verification = result.verification or {"status": "unknown", "reason": "未执行平台完成复核"}
             detail["verification"] = verification
-            self._end_course(task, detail, failed=failed, skipped=skipped,
-                             unconfirmed=verification.get("status") != "confirmed")
+            self._end_course(
+                task, detail, failed=failed, skipped=skipped,
+                unconfirmed=verification.get("status") != "confirmed",
+                has_partial=hw_partial,
+            )
 
     def fail_course(self, course, error):
         with self.store.edit(self.task_id) as task:
@@ -520,34 +638,139 @@ class _StudyProgress:
                         counts[key] for key in ("completed", "failed", "skipped")
                     ))
                     self._replace_chapter(task, chapter, "skipped", counts)
-                failed = any(chapter["task_stats"]["failed"] for chapter in detail["chapters"])
+                for hw in detail.get("homeworks", ()):
+                    if hw.get("status") in {"pending", "running"}:
+                        self._replace_homework(task, hw, "skipped", {"message": "已停止"})
+                failed = (
+                    any(chapter["task_stats"]["failed"] for chapter in detail["chapters"])
+                    or bool(detail.get("homework_error"))
+                    or any(hw.get("status") == "error" for hw in detail.get("homeworks", ()))
+                )
                 self._end_course(task, detail, failed=failed, skipped=True)
 
     def outcome(self, *, fatal=False):
         stats = self.store.get_status(self.task_id)["stats"]
-        failed = fatal or stats["failed_courses"] or stats["failed_chapters"] or stats["failed_tasks"]
-        skipped = stats["skipped_courses"] or stats["skipped_chapters"] or stats["skipped_tasks"]
-        successful = stats["completed_courses"] or stats["completed_chapters"] or stats["completed_tasks"]
+        failed = (
+            fatal or stats["failed_courses"] or stats["failed_chapters"]
+            or stats["failed_tasks"] or stats["failed_homeworks"]
+        )
+        skipped = (
+            stats["skipped_courses"] or stats["skipped_chapters"]
+            or stats["skipped_tasks"] or stats["skipped_homeworks"]
+        )
+        successful = (
+            stats["completed_courses"] or stats["completed_chapters"] or stats["completed_tasks"]
+            or stats["saved_homeworks"] or stats["partial_homeworks"]
+        )
         if failed and not successful and not skipped:
             return "error"
-        return "partial" if failed or skipped or stats["partial_courses"] else "completed"
+        return (
+            "partial"
+            if failed or skipped or stats["partial_courses"] or stats["partial_homeworks"]
+            else "completed"
+        )
 
 
 def _notification_message(store, task_id, outcome, error):
-    if outcome == "completed":
-        return "超星学习通: 所有课程学习任务已完成"
     stats = store.get_status(task_id)["stats"]
+    saved_hw = stats.get("saved_homeworks", 0) + stats.get("partial_homeworks", 0)
+    hw_suffix = f"（已暂存 {saved_hw} 项独立作业，请前往学习通核对后交卷）" if saved_hw > 0 else ""
+    if outcome == "completed":
+        return f"超星学习通: 所有课程学习任务已完成{hw_suffix}"
     if outcome == "cancelled":
         return (
             f"超星学习通: 学习任务已手动停止，已完成课程 {stats['completed_courses']}，"
-            f"已完成任务 {stats['completed_tasks']}"
+            f"已完成任务 {stats['completed_tasks']}{hw_suffix}"
         )
     message = (
         f"超星学习通: 学习任务结束，完成课程 {stats['completed_courses']}，"
         f"失败课程 {stats['failed_courses']}，跳过课程 {stats['skipped_courses']}，"
-        f"失败任务 {stats['failed_tasks']}，跳过任务 {stats['skipped_tasks']}"
+        f"失败任务 {stats['failed_tasks']}，跳过任务 {stats['skipped_tasks']}{hw_suffix}"
     )
     return f"{message}\n{error}" if error else message
+
+
+def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
+    """Scan and solve doable standalone homeworks for one course (strictly save-only)."""
+    from api.homework import HomeworkService
+
+    if cancelled():
+        return
+    tiku = getattr(chaoxing, "tiku", None)
+    if tiku is None or getattr(tiku, "DISABLE", False):
+        logger.warning("课程「{}」跳过独立作业：未启用 AI 答题或外部 OCS 题库", course["title"])
+        progress.skip_homework_scan(course, "未启用 AI 答题或外部 OCS 题库，已跳过独立作业暂存")
+        return
+
+    # 独立作业强制仅暂存：即使章节测验开启了自动提交，此处也绝不允许提交。
+    hw_tiku_config = {
+        **(tiku_config if isinstance(tiku_config, dict) else {}),
+        "submit": "false",
+        "submit_mode": "save",
+        "retry_on_fail": "false",
+    }
+    hw_service = HomeworkService(chaoxing, cancel_check=cancelled, tiku_config=hw_tiku_config)
+    progress.begin_homework_scan(course)
+    try:
+        scanned = hw_service.list_course_homeworks(course)
+    except Exception as exc:
+        if cancelled():
+            return
+        logger.error("课程「{}」读取独立作业列表失败：{}", course["title"], exc)
+        progress.fail_homework_scan(course, f"读取独立作业列表失败：{exc}")
+        return
+
+    doable = [hw for hw in scanned if hw.get("doable") is True]
+    if not doable:
+        logger.info("课程「{}」共检测到 {} 项独立作业，暂无待做项", course["title"], len(scanned))
+        return
+
+    logger.info("课程「{}」检测到 {} 项待做独立作业，开始求解并暂存（不自动提交）", course["title"], len(doable))
+    progress.add_homeworks(course, doable)
+    for hw in doable:
+        if cancelled():
+            break
+        progress.homework_start(course, hw)
+        hw_name = str(hw.get("name") or hw.get("title") or "未命名作业")
+        try:
+            result = hw_service.solve_and_save_homework(course, hw, tiku=tiku)
+            solved_count = int(result.get("solved_count") or 0)
+            has_gaps = bool(
+                result.get("unanswered_numbers")
+                or result.get("unsupported_numbers")
+                or result.get("undecodable_numbers")
+            )
+            if not result.get("saved"):
+                row_state = "skipped"
+            elif has_gaps:
+                row_state = "partial"
+            else:
+                row_state = "completed"
+            message = str(result.get("message") or "")
+            progress.homework_result(
+                course,
+                hw,
+                row_state,
+                saved=bool(result.get("saved")),
+                total_questions=int(result.get("total_questions") or 0),
+                solved_count=solved_count,
+                unanswered_numbers=list(result.get("unanswered_numbers") or [])[:80],
+                unsupported_numbers=list(result.get("unsupported_numbers") or [])[:80],
+                undecodable_numbers=list(result.get("undecodable_numbers") or [])[:80],
+                message=message,
+            )
+            logger.info("独立作业「{}」：{}", hw_name, message)
+        except Exception as exc:
+            if cancelled():
+                break
+            logger.error("独立作业「{}」处理失败：{}", hw_name, exc)
+            progress.homework_result(
+                course,
+                hw,
+                "error",
+                saved=False,
+                message=str(exc),
+            )
 
 
 def _run_study_task(task_id, store, common_config, tiku_config, notification_config):
@@ -619,6 +842,14 @@ def _run_study_task(task_id, store, common_config, tiku_config, notification_con
                                 course_result = main_module.process_course(
                                     chaoxing, course, common_config, point_list=point_list
                                 )
+                                if cancelled():
+                                    break
+                                if common_config.get("include_homework"):
+                                    _run_course_homeworks(
+                                        chaoxing, course, tiku_config, progress, cancelled
+                                    )
+                                    if cancelled():
+                                        break
                                 progress.finish_course(course, course_result)
                             except Exception as exc:
                                 if cancelled():
@@ -712,11 +943,15 @@ def _study_config(data):
     shutdown_on_complete = data.get("shutdown_on_complete", False)
     if not isinstance(shutdown_on_complete, bool):
         raise ValueError("shutdown_on_complete 必须为布尔值")
+    include_homework = data.get("include_homework", False)
+    if not isinstance(include_homework, bool):
+        raise ValueError("include_homework 必须为布尔值")
     common_config = {
         "username": username, "password": password, "use_cookies": use_cookies,
         "course_list": course_list, "jobs": jobs, "speed": min(2.0, max(1.0, speed)),
         "retry_interval": retry_interval, "notopen_action": notopen_action, "interactive": False,
         "shutdown_on_complete": shutdown_on_complete,
+        "include_homework": include_homework,
     }
     return common_config, configs
 
@@ -830,12 +1065,15 @@ def start_study():
     try:
         resume_config = {
             key: common_config[key]
-            for key in ("course_list", "jobs", "speed", "retry_interval", "notopen_action")
+            for key in ("course_list", "jobs", "speed", "retry_interval", "notopen_action", "include_homework")
         }
         resume_config.update(zip(("tiku_config", "notification_config"), configs))
         task_id = store.create(
             common_config["username"],
-            _initial_status(shutdown_on_complete=common_config["shutdown_on_complete"]),
+            _initial_status(
+                shutdown_on_complete=common_config["shutdown_on_complete"],
+                include_homework=common_config["include_homework"],
+            ),
             {"courses": [], "active_jobs": {}},
             resume_config=resume_config,
         )
@@ -919,7 +1157,12 @@ def resume_study(task_id):
             common_config, configs = _study_config({
                 **saved, "username": username, "password": "", "use_cookies": True,
             })
-            claimed = store.resume(task_id, username, _initial_status(), {"courses": [], "active_jobs": {}})
+            claimed = store.resume(
+                task_id,
+                username,
+                _initial_status(include_homework=common_config["include_homework"]),
+                {"courses": [], "active_jobs": {}},
+            )
             if claimed is not None:
                 try:
                     _launch_study_task(task_id, store, common_config, *configs)
@@ -1133,7 +1376,7 @@ class _ChaoxingAgentBridge:
                 "pendingSample": pending_list[:25],
             }
 
-    def start_study(self, creds, *, course_ids, speed=None, jobs=None, notopen_action=None, shutdown_on_complete=False):
+    def start_study(self, creds, *, course_ids, speed=None, jobs=None, notopen_action=None, shutdown_on_complete=False, include_homework=None):
         saved = load_web_config().get("settings")
         defaults = saved if isinstance(saved, dict) else {}
         payload = {
@@ -1147,16 +1390,20 @@ class _ChaoxingAgentBridge:
             "tiku_config": defaults.get("tiku_config") if isinstance(defaults.get("tiku_config"), dict) else {},
             "notification_config": defaults.get("notification_config") if isinstance(defaults.get("notification_config"), dict) else {},
             "shutdown_on_complete": bool(shutdown_on_complete),
+            "include_homework": bool(defaults.get("include_homework", False)) if include_homework is None else bool(include_homework),
         }
         common_config, configs = _study_config(payload)
         resume_config = {
             key: common_config[key]
-            for key in ("course_list", "jobs", "speed", "retry_interval", "notopen_action")
+            for key in ("course_list", "jobs", "speed", "retry_interval", "notopen_action", "include_homework")
         }
         resume_config.update(zip(("tiku_config", "notification_config"), configs))
         task_id = task_store.create(
             common_config["username"],
-            _initial_status(shutdown_on_complete=common_config["shutdown_on_complete"]),
+            _initial_status(
+                shutdown_on_complete=common_config["shutdown_on_complete"],
+                include_homework=common_config["include_homework"],
+            ),
             {"courses": [], "active_jobs": {}},
             resume_config=resume_config,
         )
@@ -1280,7 +1527,12 @@ class _ChaoxingAgentBridge:
                         raise
             return {"task_id": resolved, "status": task_store.get_status(resolved)["status"]}
         common_config, configs = _study_config({**saved, "username": username, "password": "", "use_cookies": True})
-        claimed = task_store.resume(resolved, username, _initial_status(), {"courses": [], "active_jobs": {}})
+        claimed = task_store.resume(
+            resolved,
+            username,
+            _initial_status(include_homework=common_config["include_homework"]),
+            {"courses": [], "active_jobs": {}},
+        )
         if claimed is not None:
             try:
                 _launch_study_task(resolved, task_store, common_config, *configs)

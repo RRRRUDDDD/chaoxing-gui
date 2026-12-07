@@ -1,5 +1,5 @@
 import { useState, useId, useMemo } from 'react';
-import { AlertTriangle, FolderOpen, Loader2 } from 'lucide-react';
+import { FolderOpen, Loader2 } from 'lucide-react';
 import Button from './ui/Button';
 import Input from './ui/Input';
 import Label from './ui/Label';
@@ -16,7 +16,7 @@ export const courseToolLabels = {
   homework_list: '作业读取', homework: '独立作业（仅暂存）',
 };
 
-const taskTypeOrder = ['study', 'visits', 'video_time', 'read_time', 'download', 'homework'];
+const taskTypeOrder = ['study', 'visits', 'video_time', 'read_time', 'download'];
 const readHostPattern = /^mooc\d+(?:-\d+|-ans)?\.chaoxing\.com$/i;
 const readPathPattern = /^\/(?:mooc-ans\/)?mycourse\/studentstudy$/;
 const numericIdPattern = /^\d{1,20}$/;
@@ -292,17 +292,6 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
           </div>
           <p className="text-[13px] leading-relaxed text-body">先读取所选课程的资源列表，再勾选需要下载的视频、音频或文件。完成后可打开下载目录。</p>
         </>
-      )}
-      {taskType === 'homework' && (
-        <div className="space-y-3">
-          <div role="note" className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-3 text-xs leading-relaxed text-ink">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
-            <p className="font-medium">仅暂存答案，不会自动提交，请前往学习通核对后交卷。</p>
-          </div>
-          <p className="text-[13px] leading-relaxed text-body">
-            先读取所选课程的独立作业列表，再勾选待做作业执行求解并暂存。复用本地题库、外部 OCS 与内置 AI 分批求解；暂不支持的题型与未解答题号会在执行结果中列出，供人工补答。
-          </p>
-        </div>
       )}
     </div>
   );

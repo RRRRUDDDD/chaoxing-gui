@@ -11,7 +11,7 @@ import RepositoryLink from './RepositoryLink';
 import ThemeToggle from './ThemeToggle';
 import {
   BookOpen, SlidersHorizontal, LogOut, Play, Loader2,
-  Check, Search, GraduationCap, AlertCircle, BookX, Bot,
+  Check, Search, GraduationCap, AlertCircle, BookX, Bot, ClipboardEdit,
 } from 'lucide-react';
 import api from '../api/axios';
 import { configSnapshot, defaultSettings, normalizeCourses, restoreCourseSelection, restoreSettings } from '../lib/courseSelection';
@@ -25,7 +25,6 @@ const taskHeadings = {
   video_time: '选择课程并读取视频列表',
   read_time: '选择课程或粘贴章节链接以累计阅读时长',
   download: '选择课程并读取资源列表',
-  homework: '选择课程并读取独立作业（仅暂存）',
 };
 
 const previewCourses = [
@@ -148,6 +147,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
           speed: restored.speed,
           jobs: restored.jobs,
           notopen_action: restored.notopen_action,
+          include_homework: restored.include_homework,
           tiku_config: {
             ...(prev.tiku_config || {}),
             ...(restored.tiku_config?.ai_enabled !== undefined ? { ai_enabled: restored.tiku_config.ai_enabled } : {}),
@@ -205,7 +205,6 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
     video_time: '读取视频列表',
     read_time: readUrlMode ? '开始累计阅读时长' : '读取阅读列表',
     download: '读取资源列表',
-    homework: '读取作业列表',
   }[taskType];
 
   const selectAllVisible = useCallback(() => {
@@ -305,8 +304,6 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
         tool_options: { urls: parsedReadUrls, minutes: Number(toolOptions.readMinutes) },
         ...shutdownOption,
       });
-    } else if (taskType === 'homework') {
-      onStartStudy({ task_type: 'homework_list', course_list: selectedCourses, tool_options: {} });
     } else {
       onStartStudy({ task_type: 'catalog', course_list: selectedCourses, tool_options: { purpose: taskType } });
     }
@@ -547,6 +544,33 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                       <option value="retry">重试</option>
                       <option value="continue">跳过</option>
                     </Select>
+                  </div>
+
+                  <div className="rounded-xl border border-line bg-soft/40 p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="include-homework" className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
+                        <input
+                          id="include-homework"
+                          type="checkbox"
+                          className="h-4 w-4 accent-brand"
+                          checked={settings.include_homework === true}
+                          onChange={(e) => setSettings({ ...settings, include_homework: e.target.checked })}
+                        />
+                        <ClipboardEdit className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                        同步处理独立作业（仅暂存）
+                      </label>
+                      <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning-ink">
+                        仅暂存 · 绝不自动交卷
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-faint">
+                      每门课章节完成后，自动扫描待做独立作业并调用已启用的题库或 AI 求解暂存，不会自动提交；请前往学习通核对后交卷。
+                    </p>
+                    {settings.include_homework === true && !(settings.tiku_config?.ai_enabled === true || String(settings.tiku_config?.ai_enabled) === 'true' || (typeof settings.tiku_config?.config === 'string' && settings.tiku_config.config.trim() !== '')) && (
+                      <p role="note" className="rounded-lg bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning-ink">
+                        当前未启用内置 AI 或外部 OCS 题库：运行时将跳过独立作业暂存，请先在下方「答题设置」中启用。
+                      </p>
+                    )}
                   </div>
 
                   <TikuSettings settings={settings} onChange={setSettings} onFieldValidity={setFieldValid} onOpenAI={onOpenAI ? handleOpenAI : undefined} />
