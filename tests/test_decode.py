@@ -113,6 +113,54 @@ class TestDecodeLatexFormulas(unittest.TestCase):
         self.assertEqual(parsed["questions"][0]["material"], "阅读材料：人工智能的发展经历了三次浪潮。")
         self.assertEqual(parsed["questions"][1]["material"], "阅读材料：人工智能的发展经历了三次浪潮。")
 
+    def test_decode_homework_page_supports_dowork_matching_reading_and_unsupported(self):
+        html = """
+        <form id="submitForm" action="/mooc-ans/work/addStudentWorkNewWeb?courseid=1" method="post">
+          <input type="hidden" name="courseId" value="1">
+          <div class="questionLi singleQuesId" data="301" typename="阅读理解">
+            <h3 class="mark_name">1. <span class="colorShallow">(阅读理解)</span></h3>
+            <p>共享材料正文</p>
+            <div class="clear"></div>
+            <input type="hidden" name="answertype301" value="15">
+            <input type="hidden" name="answer301" value="">
+            <div class="readComprehensionQues" data="301">
+              <div class="reading_answer" data="301sub1" itemid="item-1" qtype="0">
+                <div class="reader_answer_tit">(1) <span class="read_type">(单选题)</span>子题一？</div>
+                <div class="stem_answer">
+                  <div class="hoverDiv"><span class="num_option" data="A">A</span><div class="answer_p">甲</div></div>
+                  <div class="hoverDiv"><span class="num_option" data="B">B</span><div class="answer_p">乙</div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="questionLi singleQuesId" data="302" typename="连线题">
+            <h3 class="mark_name">2. <span class="colorShallow">(连线题)</span>配对</h3>
+            <input type="hidden" name="answertype302" value="11">
+            <div class="stem_answer">
+              <div class="line_wid_half fl">
+                <div class="lineCt"><span class="fl" data="1">1.</span><div class="fl wid350">左一</div></div>
+              </div>
+              <div class="line_wid_half fr">
+                <div class="lineCt"><span class="fl" data="A">A.</span><div class="fl wid350">右一</div></div>
+              </div>
+              <input type="hidden" name="answer302" value="[{&quot;name&quot;:1,&quot;content&quot;:&quot;&quot;}]">
+            </div>
+          </div>
+          <div class="questionLi singleQuesId" data="303" typename="口语录音题">
+            <h3 class="mark_name">3. <span class="colorShallow">(口语录音题)</span>请朗读</h3>
+            <input type="hidden" name="answertype303" value="18">
+          </div>
+        </form>
+        """
+        parsed = decode.decode_homework_page(html)
+        self.assertEqual(parsed["top_question_ids"], ["301", "302", "303"])
+        self.assertEqual(len(parsed["questions"]), 3)
+        self.assertEqual(parsed["questions"][0]["display_num"], "1.1")
+        self.assertEqual(parsed["questions"][0]["material"], "共享材料正文")
+        self.assertEqual(parsed["questions"][1]["type"], "matching")
+        self.assertEqual(parsed["questions"][1]["options"], "第1组 1 左一\n第2组 A 右一")
+        self.assertTrue(parsed["questions"][2]["unsupported"])
+
 
 if __name__ == "__main__":
     unittest.main()

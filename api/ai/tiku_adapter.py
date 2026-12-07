@@ -88,7 +88,7 @@ class TikuHybrid(Tiku):
         cleaned = str(answer or "").strip()
         if not cleaned:
             return None
-        if q_info.get("options") or q_info.get("type") == "completion":
+        if q_info.get("options") or q_info.get("type") in ("completion", "matching"):
             matched = match_answer(cleaned, q_info, self.true_list, self.false_list)
             if matched.answer is not None:
                 return cleaned
@@ -231,6 +231,9 @@ class TikuHybrid(Tiku):
                 return answers
             if raw_q.get("undecodable"):
                 self.last_batch_meta[idx] = {"source": "undecodable", "modelName": ""}
+                continue
+            if raw_q.get("unsupported"):
+                self.last_batch_meta[idx] = {"source": "unsupported", "modelName": ""}
                 continue
 
             prepared, cache_key = self._prepare_question(raw_q)

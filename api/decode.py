@@ -1061,6 +1061,31 @@ def _process_work_task(card: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _find_cxsecret_style(soup: BeautifulSoup):
+    """查找页面中的 font-cxsecret 样式节点（兼容章节测验与 mooc2/work/dowork）。"""
+    style_tag = soup.find("style", id="cxSecretStyle")
+    if style_tag and style_tag.text:
+        return style_tag
+    for candidate in soup.find_all("style"):
+        text = candidate.text or ""
+        if "font-cxsecret" in text and "data:application/font-ttf" in text:
+            return candidate
+    return None
+
+
+def _is_dowork_question(div_tag) -> bool:
+    """判断单个题目容器是否为 /mooc-ans/mooc2/work/dowork 结构。"""
+    if div_tag is None:
+        return False
+    if div_tag.find("div", class_="TiMu") is not None:
+        return False
+    classes = set(div_tag.get("class") or ())
+    return (
+        "questionLi" in classes
+        or div_tag.select_one(".mark_name, .stem_answer, .readComprehensionQues, .B-info") is not None
+    )
+
+
 def decode_questions_info(html_content: str) -> Dict[str, Any]:
     """
     解析题目信息，提取表单数据和问题列表
@@ -1072,10 +1097,11 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
         包含表单数据和问题列表的字典
     """
     soup = BeautifulSoup(html_content, "lxml")
-    form_data = _extract_form_data(soup)
+    form_tag = soup.find("form", id="submitForm") or soup.find("form")
+    form_data = _extract_form_data(soup, form_tag=form_tag)
     
     # Reuse the soup already built for this page instead of parsing it again.
-    style_tag = soup.find("style", id="cxSecretStyle")
+    style_tag = _find_cxsecret_style(soup)
     font_decoder = None
     if style_tag and style_tag.text:
         font_decoder = FontDecoder()
@@ -1084,33 +1110,82 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
         logger.warning("未找到字体文件，可能是未加密的题目不进行解密")
     
     # 处理所有问题
-    questions = []
+    questions: List[Dict[str, Any]] = []
+    top_question_ids: List[str] = []
     undecodable = None
-    for div_tag in soup.find("form").find_all("div", class_="singleQuesId"):
+
+    search_root = form_tag if form_tag is not None else soup
+    question_divs = search_root.find_all("div", class_="singleQuesId")
+    if not question_divs:
+        question_divs = search_root.find_all("div", class_="questionLi")
+    if not question_divs and search_root is not soup:
+        question_divs = soup.find_all("div", class_="singleQuesId") or soup.find_all("div", class_="questionLi")
+
+    for seq_idx, div_tag in enumerate(question_divs, 1):
+        is_dowork = _is_dowork_question(div_tag)
+        qid = str(div_tag.attrs.get("data") or "").strip()
+        if qid and qid not in top_question_ids:
+            top_question_ids.append(qid)
         try:
-            question = _process_question(div_tag, font_decoder)
+            if is_dowork:
+                parsed_items = _process_dowork_question(div_tag, font_decoder, seq_index=seq_idx)
+            else:
+                q_item = _process_question(div_tag, font_decoder)
+                parsed_items = [q_item] if q_item else []
         except FontDecodeError as exc:
             # Undecoded glyphs would only mislead the question bank; keep the
             # raw text for logging and let the question take the no-answer path.
             undecodable = exc
-            question = _process_question(div_tag)
-            question["undecodable"] = True
-        if question:
-            questions.append(question)
+            if is_dowork:
+                parsed_items = _process_dowork_question(div_tag, None, seq_index=seq_idx)
+            else:
+                q_item = _process_question(div_tag)
+                parsed_items = [q_item] if q_item else []
+            for item in parsed_items:
+                item["undecodable"] = True
+        questions.extend(parsed_items)
     if undecodable is not None:
         logger.warning("加密字体无法解码，相关题目按无答案处理: {}", undecodable)
     
     # 更新表单数据
     form_data["questions"] = questions
-    form_data["answerwqbid"] = ",".join([q["id"] for q in questions]) + ","
+    if top_question_ids:
+        form_data["answerwqbid"] = ",".join(top_question_ids) + ","
+    else:
+        form_data["answerwqbid"] = ",".join([q["id"] for q in questions]) + ","
     
     return form_data
 
 
-def _extract_form_data(soup: BeautifulSoup) -> Dict[str, Any]:
+def decode_homework_page(html_content: str) -> Dict[str, Any]:
+    """解析独立作业页面（/mooc-ans/mooc2/work/dowork），返回表单元信息与全部题目列表。"""
+    soup = BeautifulSoup(html_content, "lxml")
+    form_tag = soup.find("form", id="submitForm") or soup.find("form")
+    data = decode_questions_info(html_content)
+
+    top_ids: List[str] = []
+    for q in data.get("questions", []):
+        top_id = str(q.get("parent_id") or q.get("id") or "").strip()
+        if top_id and top_id not in top_ids:
+            top_ids.append(top_id)
+
+    title_node = soup.select_one(".mark_title, .h2_subject, title")
+    hw_title = title_node.get_text(" ", strip=True) if title_node else ""
+
+    data["form_action"] = str(form_tag.get("action") or "").strip() if form_tag else ""
+    data["form_method"] = str(form_tag.get("method") or "post").strip().lower() if form_tag else "post"
+    data["top_question_ids"] = top_ids
+    data["homework_title"] = hw_title
+    if top_ids:
+        data["answerwqbid"] = ",".join(top_ids) + ","
+    return data
+
+
+def _extract_form_data(soup: BeautifulSoup, *, form_tag=None) -> Dict[str, Any]:
     """从BeautifulSoup对象中提取表单数据"""
     form_data = {}
-    form_tag = soup.find("form")
+    if form_tag is None:
+        form_tag = soup.find("form", id="submitForm") or soup.find("form")
     
     if not form_tag:
         return form_data
@@ -1226,21 +1301,542 @@ def _extract_shared_material(div_tag, font_decoder=None) -> str:
     return ""
 
 
-def _get_question_type(type_code: str) -> str:
-    """根据题型代码返回题型名称"""
+def _get_question_type(type_code: str, type_name: str = "") -> str:
+    """根据题型代码（及可选题型名称）返回规范化题型名称"""
+    code = str(type_code or "").strip()
+    name = str(type_name or "").strip()
+
     type_map = {
         "0": "single",      # 单选题
         "1": "multiple",    # 多选题
         "2": "completion",  # 填空题
         "3": "judgement",   # 判断题
         "4": "shortanswer", # 简答题
+        "11": "matching",   # 连线题
     }
-    
-    if type_code in type_map:
-        return type_map[type_code]
-    
-    logger.info(f"未知题型代码 -> {type_code}")
+    if code == "4" and "翻译" in name:
+        return "translation"
+
+    if code in type_map:
+        return type_map[code]
+
+    # 独立作业扩展题型（如 5/6/10 论述/计算/翻译 或仅通过 typename 标识的题型）
+    if name:
+        if "连线" in name:
+            return "matching"
+        if "多选" in name:
+            return "multiple"
+        if "单选" in name:
+            return "single"
+        if "判断" in name:
+            return "judgement"
+        if "填空" in name or "分录" in name:
+            return "completion"
+        if "翻译" in name:
+            return "translation"
+        if any(token in name for token in ("简答", "论述", "计算", "问答")):
+            return "shortanswer"
+
+    if code in ("5", "6"):
+        return "shortanswer"
+    if code == "10":
+        return "translation"
+
+    logger.info(f"未知题型代码 -> {code} ({name})")
     return "unknown"
+
+
+_TITLE_END_CLASSES = frozenset({"clear", "stem_answer", "readComprehensionQues", "B-info", "B-answerCon"})
+_DISPLAY_NUM_RE = re.compile(r"^\s*[（(]?\s*(\d+)\s*[)）.．、]?\s*")
+_LEADING_NUM_RE = re.compile(r"^\s*(?:\d+\s*[.．、]|[（(]\s*\d+\s*[)）])\s*")
+
+
+def _extract_display_number(node, fallback: int) -> str:
+    if node is not None:
+        text = node.get_text(" ", strip=True)
+        match = _DISPLAY_NUM_RE.match(text)
+        if match:
+            return match.group(1)
+    return str(fallback)
+
+
+def _strip_meta_and_extract_stem(root_node, title_node, meta_selector: str, font_decoder=None) -> Tuple[str, str, List[str]]:
+    """提取 dowork 题干（包含标题后至答题区前的富文本兄弟节点），返回 (title, raw_title, image_urls)。"""
+    if title_node is None:
+        return "", "", []
+
+    wrapper = BeautifulSoup("<div></div>", "lxml").div
+    sibling = title_node
+    while sibling is not None:
+        if getattr(sibling, "name", None):
+            sib_classes = set(sibling.get("class") or ())
+            if sibling is not title_node and (
+                sibling.name in ("input", "form")
+                or bool(sib_classes & _TITLE_END_CLASSES)
+            ):
+                break
+            cloned = BeautifulSoup(str(sibling), "lxml").find(sibling.name)
+            if cloned is not None:
+                for junk in cloned.select("script, style, input"):
+                    junk.decompose()
+                if sibling is title_node and meta_selector:
+                    for meta in cloned.select(meta_selector):
+                        meta.decompose()
+                wrapper.append(cloned)
+        sibling = sibling.next_sibling
+
+    raw_title, image_urls = extract_image_text(wrapper)
+    if font_decoder:
+        raw_title = font_decoder.decode(raw_title)
+    clean_title = _extract_title(wrapper, font_decoder)
+    clean_title = _LEADING_NUM_RE.sub("", clean_title).strip()
+    raw_title = _LEADING_NUM_RE.sub("", raw_title).strip()
+    return clean_title, raw_title, image_urls
+
+
+def _extract_dowork_choices(
+    container,
+    option_selector: str,
+    q_type: str,
+    font_decoder=None,
+) -> Tuple[List[str], List[str], List[str]]:
+    """提取 dowork 单选/多选/判断题选项，返回 (q_options, raw_options, image_urls)。"""
+    q_options: List[str] = []
+    raw_options: List[str] = []
+    image_urls: List[str] = []
+
+    nodes = container.select(option_selector)
+    for idx, opt_node in enumerate(nodes):
+        label_el = opt_node.select_one("span[data]")
+        raw_label = str(label_el.get("data") or "").strip() if label_el else ""
+        if q_type == "judgement":
+            label = chr(ord("A") + idx)
+        else:
+            label = raw_label.upper() if raw_label else chr(ord("A") + idx)
+
+        text_el = opt_node.select_one(".answer_p") or opt_node
+        choice_text = _extract_title(text_el, font_decoder).strip()
+        img_text, urls, has_latex = extract_image_text_with_meta(text_el)
+        if urls and font_decoder:
+            img_text = font_decoder.decode(img_text)
+        if urls:
+            image_urls.extend(urls)
+        display = f"{label}. {choice_text}" if choice_text else label
+        raw_display = f"{label}. {img_text.strip()}" if (urls and img_text.strip()) else display
+        q_options.append(display)
+        raw_options.append(raw_display)
+
+    return q_options, raw_options, image_urls
+
+
+def _extract_dowork_matching(div_tag, font_decoder=None) -> Tuple[List[str], List[str], List[str], Dict[str, Any]]:
+    """提取连线题第1组/第2组条目及内部 data 映射（参考 uxuescript/matching.js）。"""
+    group_selectors = (
+        ".stem_answer .line_wid_half.fl .lineCt",
+        ".stem_answer .line_wid_half.fr .lineCt",
+    )
+    groups: List[List[Dict[str, str]]] = [[], []]
+    options: List[str] = []
+    raw_options: List[str] = []
+    image_urls: List[str] = []
+
+    for g_idx, selector in enumerate(group_selectors):
+        for item_idx, item in enumerate(div_tag.select(selector), 1):
+            label_el = item.select_one("span[data]")
+            if label_el is None:
+                continue
+            label = label_el.get_text(" ", strip=True).rstrip(".．、:：") or str(item_idx)
+            internal_val = str(label_el.get("data") or label).strip()
+            text_el = item.select_one(".wid350") or item
+            item_text = _extract_title(text_el, font_decoder).strip()
+            img_text, urls, _ = extract_image_text_with_meta(text_el)
+            if urls and font_decoder:
+                img_text = font_decoder.decode(img_text)
+            if urls:
+                image_urls.extend(urls)
+            groups[g_idx].append({"label": label, "value": internal_val, "text": item_text})
+            line = f"第{g_idx + 1}组 {label} {item_text}".strip()
+            raw_line = f"第{g_idx + 1}组 {label} {img_text.strip()}".strip() if urls else line
+            options.append(line)
+            raw_options.append(raw_line)
+
+    template = None
+    qid = str(div_tag.attrs.get("data") or "").strip()
+    ans_input = div_tag.find("input", attrs={"name": f"answer{qid}"}) if qid else None
+    if ans_input is not None and ans_input.get("value"):
+        try:
+            parsed = json.loads(ans_input.get("value", ""))
+            if isinstance(parsed, list):
+                template = parsed
+        except (ValueError, TypeError):
+            template = None
+
+    meta = {"group1": groups[0], "group2": groups[1], "template": template}
+    return options, raw_options, image_urls, meta
+
+
+def _collect_dowork_answer_fields(div_tag, question_id: str, q_type_code: str) -> Tuple[Dict[str, Any], List[str]]:
+    """收集 dowork 题目下所有提交相关字段（含 answer{id}、answerEditor{id}N、answer{id}_N、tiankongsize{id}）。"""
+    answer_field: Dict[str, Any] = {
+        f"answer{question_id}": "",
+        f"answertype{question_id}": q_type_code,
+    }
+    blank_fields: List[str] = []
+    editor_prefix = f"answerEditor{question_id}"
+    underscore_prefix = f"answer{question_id}_"
+
+    for tag in div_tag.find_all(["input", "textarea"]):
+        name = str(tag.attrs.get("name") or "").strip()
+        if not name:
+            continue
+        if question_id and question_id not in name:
+            continue
+        if name.startswith(f"tiankongsize{question_id}"):
+            answer_field[name] = str(tag.attrs.get("value") or "")
+            continue
+        if "answer" not in name:
+            continue
+        initial_val = tag.get_text() if tag.name == "textarea" else str(tag.attrs.get("value") or "")
+        answer_field[name] = initial_val
+        if name.startswith(editor_prefix) and name[len(editor_prefix):].isdigit():
+            if name not in blank_fields:
+                blank_fields.append(name)
+        elif name.startswith(underscore_prefix) and name[len(underscore_prefix):].isdigit():
+            if name not in blank_fields:
+                blank_fields.append(name)
+
+    if blank_fields:
+        def _blank_sort_key(field_name: str) -> int:
+            if field_name.startswith(editor_prefix):
+                return int(field_name[len(editor_prefix):])
+            return int(field_name[len(underscore_prefix):])
+        blank_fields.sort(key=_blank_sort_key)
+
+    return answer_field, blank_fields
+
+
+def _process_dowork_reading(
+    div_tag,
+    parent_qid: str,
+    parent_num: str,
+    parent_type_code: str,
+    passage_text: str,
+    passage_raw: str,
+    passage_images: List[str],
+    font_decoder=None,
+) -> List[Dict[str, Any]]:
+    """解析阅读理解/材料共享子题（.readComprehensionQues > .reading_answer）。"""
+    reading_box = div_tag.select_one(".readComprehensionQues")
+    sub_nodes = reading_box.select(":scope > .reading_answer") if reading_box else []
+    if not sub_nodes and reading_box:
+        sub_nodes = reading_box.select(".reading_answer")
+
+    if not sub_nodes:
+        return [{
+            "id": parent_qid,
+            "display_num": parent_num,
+            "title": passage_text or f"第 {parent_num} 题（阅读理解）",
+            "options": "",
+            "type": "unknown",
+            "answerField": {f"answer{parent_qid}": "", f"answertype{parent_qid}": parent_type_code},
+            "unsupported": True,
+            "unsupported_reason": "未解析到阅读理解子题结构",
+        }]
+
+    # 保留原始 answer{parent_qid} 值以支持部分求解回填
+    parent_input = div_tag.find("input", attrs={"name": f"answer{parent_qid}"})
+    parent_existing_raw = str(parent_input.get("value") or "") if parent_input is not None else ""
+
+    results: List[Dict[str, Any]] = []
+    for sub_idx, sub in enumerate(sub_nodes, 1):
+        sub_qtid = str(sub.get("data") or f"{parent_qid}_{sub_idx}").strip()
+        item_id = str(sub.get("itemid") or sub.get("itemId") or "").strip()
+        sub_qtype_code = str(sub.get("qtype") or "").strip()
+        type_el = sub.select_one(".read_type")
+        sub_type_name = type_el.get_text(" ", strip=True) if type_el else ""
+        sub_qtype = _get_question_type(sub_qtype_code, sub_type_name)
+
+        tit_el = sub.select_one(".reader_answer_tit")
+        sub_num = _extract_display_number(tit_el, sub_idx)
+        display_num = f"{parent_num}.{sub_num}"
+        sub_title, sub_raw_title, sub_images = _strip_meta_and_extract_stem(
+            sub, tit_el, ".read_type", font_decoder,
+        )
+
+        option_selector = ".stem_answer > .hoverDiv" if sub.select(".stem_answer > .hoverDiv") else ".stem_answer .answerBg"
+        q_options, raw_options, opt_images = _extract_dowork_choices(sub, option_selector, sub_qtype, font_decoder)
+        all_images = [*passage_images, *sub_images, *opt_images]
+
+        blank_fields: List[str] = []
+        if sub_qtype == "completion":
+            blank_num_el = sub.select_one(f"#blankNum{sub_qtid}") or sub.select_one("input[id^='blankNum']")
+            blank_count = 0
+            if blank_num_el and str(blank_num_el.get("value") or "").isdigit():
+                blank_count = int(blank_num_el.get("value"))
+            else:
+                blank_count = len(sub.select("textarea[id^='answerEditor'], input[type='text']"))
+            blank_fields = [f"answerEditor{sub_qtid}{i}" for i in range(1, blank_count + 1)]
+
+        unsupported = False
+        unsupported_reason = ""
+        if not item_id:
+            unsupported = True
+            unsupported_reason = "阅读理解子题缺少 itemId"
+        elif sub_qtype not in ("single", "multiple", "judgement", "completion", "shortanswer", "translation"):
+            unsupported = True
+            unsupported_reason = f"暂不支持的阅读理解子题类型（{sub_type_name or sub_qtype_code or '未知'}）"
+        elif sub_qtype in ("single", "multiple") and not q_options:
+            unsupported = True
+            unsupported_reason = "阅读理解选择题缺少选项"
+        elif sub_qtype == "completion" and not blank_fields:
+            unsupported = True
+            unsupported_reason = "阅读理解填空题缺少空位"
+
+        sub_answer_field: Dict[str, Any] = {
+            f"answer{sub_qtid}": "",
+            f"answertype{sub_qtid}": sub_qtype_code,
+        }
+        for bf in blank_fields:
+            sub_answer_field[bf] = ""
+
+        entry: Dict[str, Any] = {
+            "id": sub_qtid,
+            "parent_id": parent_qid,
+            "parent_type_code": parent_type_code,
+            "parent_existing_answer": parent_existing_raw,
+            "item_id": item_id,
+            "sub_qtype_code": sub_qtype_code,
+            "is_reading_sub": True,
+            "display_num": display_num,
+            "title": sub_title,
+            "options": "\n".join(q_options),
+            "type": sub_qtype,
+            "material": passage_text,
+            "answerField": sub_answer_field,
+        }
+        if blank_fields:
+            entry["blankFields"] = blank_fields
+            entry["blankCount"] = len(blank_fields)
+        if unsupported:
+            entry["unsupported"] = True
+            entry["unsupported_reason"] = unsupported_reason
+        if all_images:
+            combined_raw_title = f"{passage_raw}\n{sub_raw_title}".strip() if passage_raw else sub_raw_title
+            entry["_image_context"] = {
+                "title": combined_raw_title,
+                "options": "\n".join(raw_options),
+                "urls": all_images,
+            }
+        results.append(entry)
+    return results
+
+
+def _process_dowork_shared_options(
+    div_tag,
+    parent_qid: str,
+    parent_num: str,
+    parent_type_code: str,
+    stem_text: str,
+    stem_images: List[str],
+    font_decoder=None,
+) -> List[Dict[str, Any]]:
+    """解析共用备选答案题组（.B-info，参考 uxuescript/folio.js parseShared）。"""
+    shared_opts: List[str] = []
+    for opt in div_tag.select(".stem_answer.padleft20 > .padbtom10"):
+        label_el = opt.select_one(":scope > span")
+        text_el = opt.select_one(".p_wid805")
+        if label_el is None or text_el is None:
+            continue
+        label = label_el.get_text(" ", strip=True).rstrip(".")
+        text = _extract_title(text_el, font_decoder).strip()
+        shared_opts.append(f"{label}. {text}")
+
+    material_lines = [stem_text] if stem_text else []
+    if shared_opts:
+        material_lines.append("共用备选答案：")
+        material_lines.extend(shared_opts)
+    material_text = "\n".join(material_lines)
+
+    sub_items = div_tag.select(".B-answer-ct")
+    if not sub_items:
+        return [{
+            "id": parent_qid,
+            "display_num": parent_num,
+            "title": stem_text or f"第 {parent_num} 题（共用选项题）",
+            "options": "\n".join(shared_opts),
+            "type": "unknown",
+            "answerField": {f"answer{parent_qid}": "", f"answertype{parent_qid}": parent_type_code},
+            "unsupported": True,
+            "unsupported_reason": "未解析到共用选项子题",
+        }]
+
+    results: List[Dict[str, Any]] = []
+    for idx, item in enumerate(sub_items, 1):
+        tit = item.select_one(".B-tit")
+        sub_num = _extract_display_number(tit, idx)
+        display_num = f"{parent_num}.{sub_num}"
+        sub_title = _LEADING_NUM_RE.sub("", _extract_title(tit, font_decoder)).strip() if tit else ""
+        choice_labels = [
+            str(span.get("choice_name") or "").strip().upper()
+            for span in item.select(".B-answerCon > span[choice_name]")
+            if str(span.get("choice_name") or "").strip()
+        ]
+        # 仅当子题存在可直接回填的命名表单字段时才允许自动回填，否则显式标记 unsupported
+        named_input = item.find("input", attrs={"name": True})
+        if named_input is not None:
+            field_name = str(named_input.get("name"))
+            entry: Dict[str, Any] = {
+                "id": f"{parent_qid}.{sub_num}",
+                "parent_id": parent_qid,
+                "display_num": display_num,
+                "title": sub_title,
+                "options": "\n".join(shared_opts) if shared_opts else "\n".join(f"{c}. {c}" for c in choice_labels),
+                "type": "single",
+                "material": material_text,
+                "answerField": {field_name: str(named_input.get("value") or "")},
+                "primaryAnswerKey": field_name,
+            }
+            if stem_images:
+                entry["_image_context"] = {"title": f"{material_text}\n{sub_title}", "options": entry["options"], "urls": list(stem_images)}
+            results.append(entry)
+        else:
+            results.append({
+                "id": f"{parent_qid}.{sub_num}",
+                "parent_id": parent_qid,
+                "display_num": display_num,
+                "title": sub_title,
+                "options": "\n".join(shared_opts),
+                "type": "single",
+                "material": material_text,
+                "answerField": {},
+                "unsupported": True,
+                "unsupported_reason": "共用选项题缺少可安全回填的表单字段，需人工补答",
+            })
+    return results
+
+
+def _process_dowork_question(div_tag, font_decoder=None, *, seq_index: int = 1) -> List[Dict[str, Any]]:
+    """解析 /mooc-ans/mooc2/work/dowork 中的单个题目容器，返回题目列表（复合题会展开为子题）。"""
+    question_id = str(div_tag.attrs.get("data") or "").strip()
+    if not question_id:
+        id_attr = str(div_tag.attrs.get("id") or "")
+        match = re.search(r"(\d+)$", id_attr)
+        question_id = match.group(1) if match else str(seq_index)
+
+    type_input = (
+        div_tag.find("input", attrs={"name": f"answertype{question_id}"})
+        or div_tag.find("input", attrs={"name": f"type{question_id}"})
+    )
+    q_type_code = str(type_input.get("value") or "").strip() if type_input is not None else ""
+    type_name = str(div_tag.attrs.get("typename") or "").strip()
+    if not type_name:
+        meta_el = div_tag.select_one(".mark_name .colorShallow, h3 .colorShallow")
+        if meta_el is not None:
+            type_name = meta_el.get_text(" ", strip=True)
+
+    title_el = div_tag.select_one(".mark_name") or div_tag.find("h3")
+    display_num = _extract_display_number(title_el, seq_index)
+    q_title, raw_title, stem_images = _strip_meta_and_extract_stem(
+        div_tag, title_el, ".colorShallow", font_decoder,
+    )
+
+    # 1. 阅读理解 / 共享材料子题
+    if div_tag.select_one(".readComprehensionQues") is not None:
+        return _process_dowork_reading(
+            div_tag,
+            question_id,
+            display_num,
+            q_type_code or "15",
+            q_title,
+            raw_title,
+            stem_images,
+            font_decoder=font_decoder,
+        )
+
+    # 2. 共用备选答案（.B-info）
+    if div_tag.select_one(".B-info") is not None:
+        return _process_dowork_shared_options(
+            div_tag,
+            question_id,
+            display_num,
+            q_type_code,
+            q_title,
+            stem_images,
+            font_decoder=font_decoder,
+        )
+
+    q_type = _get_question_type(q_type_code, type_name)
+    answer_field, blank_fields = _collect_dowork_answer_fields(div_tag, question_id, q_type_code)
+
+    q_options: List[str] = []
+    raw_options: List[str] = []
+    opt_images: List[str] = []
+    matching_meta: Optional[Dict[str, Any]] = None
+
+    if q_type == "matching":
+        q_options, raw_options, opt_images, matching_meta = _extract_dowork_matching(div_tag, font_decoder)
+    elif q_type in ("single", "multiple", "judgement"):
+        option_selector = ".stem_answer .answerBg"
+        if not div_tag.select(option_selector):
+            option_selector = ".stem_answer > .hoverDiv"
+        q_options, raw_options, opt_images = _extract_dowork_choices(div_tag, option_selector, q_type, font_decoder)
+
+    all_images = [*stem_images, *opt_images]
+
+    # 检测未支持或结构不完整的题型
+    unsupported = False
+    unsupported_reason = ""
+    if q_type == "unknown":
+        unsupported = True
+        unsupported_reason = f"暂不支持的题型（{type_name or q_type_code or '未知'}）"
+    elif q_type in ("single", "multiple") and not q_options:
+        unsupported = True
+        unsupported_reason = "选择题未解析到有效选项"
+    elif q_type == "matching" and (not matching_meta or not matching_meta.get("group1") or not matching_meta.get("group2")):
+        unsupported = True
+        unsupported_reason = "连线题未解析到完整的两组选项"
+    elif q_type == "completion":
+        has_single_answer_input = any(
+            k == f"answer{question_id}" for k in answer_field
+        ) and (div_tag.find(["input", "textarea"], attrs={"name": f"answer{question_id}"}) is not None)
+        if not blank_fields and not has_single_answer_input:
+            unsupported = True
+            unsupported_reason = "填空题未解析到可填写空位"
+
+    # 针对简答/翻译等开放题，确定主回答表单字段名
+    primary_key = f"answer{question_id}"
+    if q_type in ("shortanswer", "translation"):
+        named_textarea = div_tag.find("textarea", attrs={"name": True})
+        if named_textarea is not None:
+            ta_name = str(named_textarea.get("name") or "").strip()
+            if ta_name:
+                primary_key = ta_name
+                answer_field.setdefault(ta_name, named_textarea.get_text() or "")
+
+    result: Dict[str, Any] = {
+        "id": question_id,
+        "display_num": display_num,
+        "title": q_title,
+        "options": "\n".join(q_options),
+        "type": q_type,
+        "answerField": answer_field,
+        "primaryAnswerKey": primary_key,
+    }
+    if blank_fields:
+        result["blankFields"] = blank_fields
+        result["blankCount"] = len(blank_fields)
+    if matching_meta is not None:
+        result["matchingMeta"] = matching_meta
+    if unsupported:
+        result["unsupported"] = True
+        result["unsupported_reason"] = unsupported_reason
+    if all_images:
+        result["_image_context"] = {
+            "title": raw_title,
+            "options": "\n".join(raw_options),
+            "urls": all_images,
+        }
+    return [result]
 
 
 def _extract_title(element, font_decoder=None) -> str:

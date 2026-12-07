@@ -80,6 +80,8 @@ def _normalize_question_type_for_match(raw_type: Any) -> str:
         return "short"
     if val in ("translation", "翻译题", "翻译"):
         return "translation"
+    if val in ("matching", "连线题", "连线", "11"):
+        return "matching"
     return val
 
 

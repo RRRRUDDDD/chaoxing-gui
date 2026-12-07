@@ -72,6 +72,13 @@ _FEW_SHOTS: Dict[str, List[Tuple[str, str]]] = {
             '{"answer":"北京###上海"}',
         ),
     ],
+    "matching": [
+        (
+            "【题目类型：连线题】\n【题目】\n匹配中英文。\n"
+            "【选项】\n第1组 1 苹果\n第1组 2 书\n第2组 A book\n第2组 B apple\n\n请作答，并在最后输出答案 JSON：",
+            '{"answer":"1:B;2:A"}',
+        ),
+    ],
 }
 
 _TYPE_LABELS = {
@@ -81,6 +88,7 @@ _TYPE_LABELS = {
     "completion": "填空题",
     "short": "简答题",
     "translation": "翻译题",
+    "matching": "连线题",
 }
 
 _BATCH_COMMON_PROMPT = (
@@ -101,6 +109,7 @@ _BATCH_TYPE_RULES: Tuple[Tuple[str, str], ...] = (
     ("completion", "【填空题规则】按空顺序作答，多空用 ### 连接；如给出 blank_count，答案空数必须与 blank_count 严格一致。"),
     ("short", "【简答题规则】直接给出准确、凝练的核心要点答案。"),
     ("translation", "【翻译题规则】直接给出忠实通顺的目标语言译文。"),
+    ("matching", "【连线题规则】options 包含第1组与第2组条目，按第1组出现顺序输出「第1组标识:第2组标识」，各配对用英文分号 ; 分隔（如 1:B;2:A），每项第1组条目恰好匹配一个第2组标识，不要输出选项文字。"),
 )
 
 
@@ -374,6 +383,8 @@ def normalize_question_type(raw_type: Any) -> str:
         return "short"
     if val in ("translation", "翻译题", "翻译"):
         return "translation"
+    if val in ("matching", "连线题", "连线", "11"):
+        return "matching"
     return val or "single"
 
 
@@ -452,6 +463,9 @@ def _extract_expected_blanks(q_info: Dict[str, Any]) -> Optional[int]:
     raw_count = q_info.get("blankCount")
     if isinstance(raw_count, int) and raw_count > 0:
         return raw_count
+    blank_fields = q_info.get("blankFields")
+    if isinstance(blank_fields, list) and blank_fields:
+        return len(blank_fields)
     answer_field = q_info.get("answerField")
     if isinstance(answer_field, dict) and answer_field:
         prefix = "answer" + str(q_info.get("id", "")) + "_"
@@ -501,6 +515,22 @@ def validate_question_answer(
             return _check_retry_constraint(matched.answer, q_info, norm_type)
         return False, "判断题答案只能是「正确」或「错误」，请重新输出。"
 
+    if norm_type == "matching":
+        matched = match_answer(
+            cleaned,
+            {
+                "id": q_info.get("id", ""),
+                "type": "matching",
+                "options": options_text,
+                **({"matchingMeta": q_info["matchingMeta"]} if isinstance(q_info.get("matchingMeta"), dict) else {}),
+            },
+            true_list,
+            false_list,
+        )
+        if matched.answer is not None:
+            return True, ""
+        return False, "连线题答案格式无效或未完整匹配第1组全部条目，请按「1:B;2:A」格式输出所有配对。"
+
     if norm_type == "completion":
         expected = _extract_expected_blanks(q_info)
         if expected is not None:
@@ -511,6 +541,7 @@ def validate_question_answer(
                         "id": q_info.get("id", ""),
                         "type": "completion",
                         "answerField": q_info["answerField"],
+                        **({"blankFields": q_info["blankFields"]} if isinstance(q_info.get("blankFields"), list) else {}),
                     },
                     true_list,
                     false_list,

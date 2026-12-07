@@ -56,9 +56,11 @@ def check_answer(answer, type, tiku):  # 只会写小杯代码，这里用个tik
     elif type == 'judgement':
         if check_judgement(answer, tiku.true_list, tiku.false_list) != -1:
             return True
-    elif type in ('short', 'shortanswer'):
+    elif type in ('short', 'shortanswer', 'translation'):
         if check_completion(str(answer or '').strip()):
             return True
+    elif type == 'matching':
+        return bool(_parse_matching_pairs(answer))
     else:  # 未知类型不匹配
         return True
     return False
@@ -178,6 +180,114 @@ def _match_choices(text, question):
     return AnswerMatch(''.join(label for label, _ in options if label in selected), 'text')
 
 
+def parse_matching_options(options):
+    """Parse '第1组 <label> <text>' / '第2组 <label> <text>' matching option lines."""
+    lines = options if isinstance(options, list) else str(options or '').splitlines()
+    group1 = []
+    group2 = []
+    for raw in lines:
+        m = re.fullmatch(r'\s*第([12])组\s+(\S+)\s+([\s\S]+?)\s*', str(raw))
+        if not m:
+            continue
+        grp, label, text = m.groups()
+        entry = {'label': label.rstrip('.．、:：'), 'value': label.rstrip('.．、:：'), 'text': text.strip()}
+        if grp == '1':
+            group1.append(entry)
+        else:
+            group2.append(entry)
+    return group1, group2
+
+
+def _parse_matching_pairs(answer):
+    """Parse matching pairs such as '1:G;2:A' into ordered (left, right) tuples."""
+    text = str(answer or '').strip()
+    if not text:
+        return []
+    text = re.sub(r'^(?:答案|正确答案)\s*[:：]\s*', '', text).strip()
+    chunks = [chunk.strip() for chunk in re.split(r'[;；\r\n,，]+', text) if chunk.strip()]
+    pairs = []
+    for chunk in chunks:
+        m = re.fullmatch(r'([^\s:：=\-—→>]+)\s*(?:[:：=]|->|-->|—>|→|-)\s*([^\s:：=\-—→>]+)', chunk)
+        if not m:
+            return []
+        left = m.group(1).strip().rstrip('.．、')
+        right = m.group(2).strip().rstrip('.．、')
+        if not left or not right:
+            return []
+        pairs.append((left, right))
+    return pairs
+
+
+def _match_matching(text, question):
+    pairs = _parse_matching_pairs(text)
+    if not pairs:
+        return AnswerMatch(reason='invalid_matching_format')
+
+    meta = question.get('matchingMeta') if isinstance(question.get('matchingMeta'), dict) else None
+    if meta and meta.get('group1') and meta.get('group2'):
+        group1 = list(meta['group1'])
+        group2 = list(meta['group2'])
+        template = meta.get('template')
+    else:
+        group1, group2 = parse_matching_options(question.get('options'))
+        template = None
+
+    if not group1 or not group2:
+        return AnswerMatch(reason='invalid_options')
+
+    # Map display label (case-insensitive) and normalized text -> entry
+    g1_by_label = {str(item['label']).strip().upper(): item for item in group1}
+    g2_by_label = {str(item['label']).strip().upper(): item for item in group2}
+    g1_by_text = {_normalized(str(item.get('text', ''))): item for item in group1 if str(item.get('text', '')).strip()}
+    g2_by_text = {_normalized(str(item.get('text', ''))): item for item in group2 if str(item.get('text', '')).strip()}
+
+    resolved = {}  # left display label -> (left_item, right_item)
+    for raw_left, raw_right in pairs:
+        left_item = g1_by_label.get(raw_left.upper()) or g1_by_text.get(_normalized(raw_left))
+        right_item = g2_by_label.get(raw_right.upper()) or g2_by_text.get(_normalized(raw_right))
+        if left_item is None or right_item is None:
+            return AnswerMatch(reason='matching_item_not_found')
+        left_label = str(left_item['label'])
+        if left_label in resolved:
+            return AnswerMatch(reason='duplicate_matching_left')
+        resolved[left_label] = (left_item, right_item)
+
+    if len(resolved) != len(group1):
+        return AnswerMatch(reason='incomplete_matching')
+
+    # Canonical display string ordered by group1 appearance
+    canonical_pairs = []
+    value_map = {}  # str(left internal value) -> str(right internal value)
+    for left_item in group1:
+        left_label = str(left_item['label'])
+        _, right_item = resolved[left_label]
+        canonical_pairs.append(f"{left_label}:{right_item['label']}")
+        value_map[str(left_item.get('value', left_label))] = str(right_item.get('value', right_item['label']))
+
+    # Serialize Chaoxing matching JSON array for answer{qid}
+    serialized_items = []
+    if isinstance(template, list) and template:
+        for row in template:
+            if not isinstance(row, dict) or 'name' not in row:
+                continue
+            name_val = row['name']
+            key = str(name_val)
+            serialized_items.append({'name': name_val, 'content': value_map.get(key, '')})
+    if not serialized_items:
+        for left_item in group1:
+            raw_val = str(left_item.get('value', left_item['label']))
+            name_val = int(raw_val) if raw_val.isdigit() else raw_val
+            serialized_items.append({'name': name_val, 'content': value_map.get(raw_val, '')})
+        serialized_items.sort(key=lambda item: (0, item['name']) if isinstance(item['name'], int) else (1, str(item['name'])))
+
+    fields = {}
+    qid = str(question.get('id', ''))
+    if qid:
+        fields[f'answer{qid}'] = json.dumps(serialized_items, ensure_ascii=False, separators=(',', ':'))
+
+    return AnswerMatch(';'.join(canonical_pairs), 'matching', fields)
+
+
 def match_answer(answer, question, true_list=(), false_list=()):
     text = str(answer or '').strip()
     if not text:
@@ -188,10 +298,16 @@ def match_answer(answer, question, true_list=(), false_list=()):
     if kind == 'judgement':
         value = check_judgement(text, true_list, false_list)
         return AnswerMatch('true' if value == 1 else 'false', 'judgement') if value != -1 else AnswerMatch(reason='unknown_judgement')
+    if kind == 'matching':
+        return _match_matching(text, question)
     if kind == 'completion':
-        prefix = 'answer' + str(question.get('id', '')) + '_'
-        keys = [key for key in question.get('answerField', {}) if key.startswith(prefix) and key[len(prefix):].isdigit()]
-        keys.sort(key=lambda key: int(key[len(prefix):]))
+        blank_fields = question.get('blankFields')
+        if isinstance(blank_fields, list) and blank_fields:
+            keys = [str(k) for k in blank_fields if str(k)]
+        else:
+            prefix = 'answer' + str(question.get('id', '')) + '_'
+            keys = [key for key in question.get('answerField', {}) if key.startswith(prefix) and key[len(prefix):].isdigit()]
+            keys.sort(key=lambda key: int(key[len(prefix):]))
         if keys:
             parts = split_answers(answer, kind, len(keys))
             if len(parts) != len(keys):
