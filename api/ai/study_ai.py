@@ -14,6 +14,8 @@ from api.ai.db import AIDB, normalize_for_match
 from api.ai.engine import strip_markdown_code_block
 from api.ai.forgetting import utc_now_iso
 from api.ai.llm import call_model
+from api.logger import logger
+from api.privacy import redact
 
 _HISTORY_MAX_MESSAGES = 20
 _HISTORY_MAX_CHARS = 16000
@@ -357,8 +359,8 @@ def chat_with_tutor(
             ]
             if node_lines:
                 context_blocks.append(f"【当前学科知识图谱：{g['subject']['name']}】\n" + "\n".join(node_lines))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("加载学科 {} 知识图谱上下文失败: {}", subject_id, redact(exc))
 
     agent_instructions = (
         "你还具备强大的 Agent 工具调用能力，可直接协同操控超星学习通、本地题库与艾宾浩斯知识图谱：\n"
@@ -406,8 +408,8 @@ def chat_with_tutor(
         if on_event is not None:
             try:
                 on_event({"type": "step_start", "step": 1, "maxSteps": 1, "phase": "thinking"})
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("发送单步对话状态事件回调失败: {}", redact(exc))
         res = call_model(
             platform,
             model,

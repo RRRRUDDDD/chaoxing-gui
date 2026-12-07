@@ -64,8 +64,8 @@ def _parse_tool_arguments(raw: Any) -> Dict[str, Any]:
             parsed = json.loads(raw)
             if isinstance(parsed, dict):
                 return parsed
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("解析模型工具调用参数 JSON 失败: {}", redact(exc))
     return {}
 
 

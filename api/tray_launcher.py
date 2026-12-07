@@ -15,6 +15,7 @@ import webbrowser
 
 from api.ai import init_ai_runtime
 from api.logger import logger
+from api.privacy import redact
 
 
 def _load_tray_modules():
@@ -125,8 +126,8 @@ def watch_parent_stdin():
         # 阻塞读取，父进程关闭管道时触发 EOF
         while sys.stdin.buffer.read(1):
             pass
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("监测父进程 stdin 管道读取结束: {}", redact(exc))
     logger.info("父进程已退出，正在终止后端...")
     os._exit(0)
 

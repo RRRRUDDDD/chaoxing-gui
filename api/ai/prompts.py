@@ -6,6 +6,8 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from api.answer_check import match_answer, parse_options, split_answers
+from api.logger import logger
+from api.privacy import redact
 
 SYSTEM_RULES = (
     '你是专业答题助手。最终只输出一行 JSON：{"answer":"答案正文"}。\n'
@@ -293,8 +295,8 @@ def parse_same_question_result(raw: str) -> Tuple[bool, Optional[int]]:
         parsed = json.loads(text[start : end + 1])
         if parsed.get("same") is True and parsed.get("matched_id") is not None:
             return True, int(parsed["matched_id"])
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("解析题目判重结果 JSON 失败: {}", redact(exc))
     return False, None
 
 
@@ -347,8 +349,8 @@ def extract_answer_from_output(raw: str) -> str:
                     return joined
             elif ans is not None and str(ans).strip():
                 return str(ans).strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("解析模型整段 JSON 答案失败，回退纯文本提取: {}", redact(exc))
     # Fallback: clean plain text
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return lines[-1] if lines else text

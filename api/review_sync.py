@@ -10,6 +10,7 @@ from typing import Any, Iterable, Sequence, Tuple
 
 from api.answer_check import match_answer, parse_options
 from api.logger import logger
+from api.privacy import redact
 from api.tiku_base import CacheDAO, Tiku
 
 
@@ -54,20 +55,22 @@ def resolve_ai_db(*, explicit_db=None, chaoxing=None, tiku=None, log_prefix: str
                 db = resolve_db()
                 if db is not None:
                     return db
-            except Exception:
-                pass
+            except Exception as exc:
+                prefix = f"{log_prefix}通过 chaoxing 解析 AI 题库失败" if log_prefix else "通过 chaoxing 解析 AI 题库失败"
+                logger.debug("{}: {}", prefix, redact(exc))
     get_engine = getattr(tiku, "_get_engine", None)
     if isinstance(tiku, Tiku) and callable(get_engine):
         try:
             return get_engine().db
-        except Exception:
-            pass
+        except Exception as exc:
+            prefix = f"{log_prefix}通过题库引擎解析 AI 题库失败" if log_prefix else "通过题库引擎解析 AI 题库失败"
+            logger.debug("{}: {}", prefix, redact(exc))
     try:
         from api.ai import get_ai_db
         return get_ai_db()
     except Exception as exc:
         prefix = f"{log_prefix}获取 AI 本地题库失败" if log_prefix else "获取 AI 本地题库失败"
-        logger.debug("{}: {}", prefix, exc)
+        logger.debug("{}: {}", prefix, redact(exc))
         return None
 
 

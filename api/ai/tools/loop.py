@@ -21,6 +21,7 @@ from api.ai.tools.registry import (
     sanitize_args_for_trace,
 )
 from api.logger import logger
+from api.privacy import redact
 
 MAX_AGENT_STEPS = 8
 MAX_TOOLS_PER_STEP = 6
@@ -191,8 +192,8 @@ def run_agent_loop(
         if on_event is not None:
             try:
                 on_event(evt)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("发送 Agent 事件回调失败: {}", redact(exc))
 
     def _check_cancelled() -> None:
         if cancel_event is not None and cancel_event.is_set():

@@ -24,7 +24,7 @@ from typing import Callable, Optional
 from api.answer_check import check_answer, match_answer
 from api.logger import logger
 from api.ocr import ocr_image_to_text
-from api.privacy import register_config
+from api.privacy import redact, register_config
 
 
 VALID_SUBMIT_MODES = ("save", "review", "auto")
@@ -225,10 +225,11 @@ class CacheDAO:
                         if start != -1 and end != -1 and start < end:
                             try:
                                 data = json.loads(text[start:end + 1])
-                            except Exception:
+                            except Exception as exc:
+                                logger.debug("缓存文件 JSON 片段恢复解析失败: {}", redact(exc))
                                 data = None
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("读取损坏缓存文件尝试恢复失败: {}", redact(exc))
                     # 若无法恢复，备份损坏文件并返回空缓存
                     if not isinstance(data, dict):
                         try:

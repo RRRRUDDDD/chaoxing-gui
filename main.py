@@ -8,6 +8,7 @@ from typing import Any
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger, set_console_level
 from api.notification import Notification
+from api.privacy import redact
 from api.study_runner import (
     ChapterResult as ChapterResult,
     ChapterTask as ChapterTask,
@@ -226,8 +227,8 @@ def main():
         logger.error(traceback.format_exc())
         try:
             notification.send(f"chaoxing : 出现错误 {type(e).__name__}: {e}\n{traceback.format_exc()}")
-        except Exception:
-            pass  # 如果通知发送失败，忽略异常
+        except Exception as notify_exc:
+            logger.debug("异常告警通知发送失败（已忽略）: {}", redact(notify_exc))
         raise e
     finally:
         if chaoxing is not None:

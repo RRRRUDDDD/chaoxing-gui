@@ -5,9 +5,13 @@ import atexit
 from contextlib import contextmanager
 import os
 import sqlite3
+import sys
 import threading
 import weakref
 from typing import Iterator, Optional
+
+from api.logger import logger
+from api.privacy import redact
 
 
 _BUSY_TIMEOUT_MS = 15000
@@ -17,14 +21,25 @@ _LIVE_MANAGERS_LOCK = threading.Lock()
 _LIVE_MANAGERS: "weakref.WeakSet[DatabaseManager]" = weakref.WeakSet()
 
 
+def _log_cleanup_error(action: str, exc: Exception) -> None:
+    if sys is None or sys.is_finalizing():
+        return
+    if logger is None or redact is None:
+        return
+    try:
+        logger.debug("{}: {}", action, redact(exc))
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
 def _close_all_managers() -> None:
     with _LIVE_MANAGERS_LOCK:
         managers = list(_LIVE_MANAGERS)
     for mgr in managers:
         try:
             mgr.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_cleanup_error("退出阶段关闭 SQLite 连接管理器失败", exc)
 
 
 atexit.register(_close_all_managers)
@@ -54,8 +69,8 @@ class _ThreadConnHolder:
             owner._unregister_holder(self._key, self)
         try:
             self.conn.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_cleanup_error("关闭线程 SQLite 连接失败", exc)
 
     def __del__(self) -> None:
         self.close()
@@ -286,8 +301,8 @@ class DatabaseManager:
     def __del__(self) -> None:
         try:
             self.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_cleanup_error("析构关闭 SQLite 连接管理器失败", exc)
 
 
 class BaseRepo:

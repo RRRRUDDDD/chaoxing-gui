@@ -196,8 +196,8 @@ class ShutdownManager:
                 if info["state"] == "scheduled":
                     try:
                         self._cancel_os(task_id)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("任务 {} 已移除，回滚取消已计划关机失败: {}", task_id, redact(exc))
                 raise
 
             store.finish(task_id, outcome, error=error)
