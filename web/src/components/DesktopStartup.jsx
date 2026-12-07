@@ -4,6 +4,7 @@ import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { recheckLabel, updateLabels } from '../lib/uiText';
 import { DesktopUpdateContext, formatBytes } from '../lib/updateContext';
 import Button from './ui/Button';
+import MarkdownContent from './ui/MarkdownContent';
 
 const phases = new Set(['starting', 'ready', 'stopping', 'stopped', 'failed']);
 const messages = {
@@ -342,9 +343,9 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
                     {notesExpanded ? updateLabels.hideNotes : updateLabels.showNotes}
                   </button>
                   {notesExpanded && (
-                    <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-white/80 p-3 font-sans text-xs leading-relaxed text-body">
-                      {updateInfo.notes}
-                    </pre>
+                    <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-line bg-white/80 p-3">
+                      <MarkdownContent content={updateInfo.notes} compact />
+                    </div>
                   )}
                 </div>
               )}

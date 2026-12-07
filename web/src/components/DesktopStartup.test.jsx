@@ -278,12 +278,48 @@ describe('desktop startup', () => {
 
     expect(screen.queryByText(/强制 SHA256 校验/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: updateLabels.showNotes }));
+    expect(screen.getByRole('heading', { level: 2, name: '1.5.0' })).toBeTruthy();
     expect(screen.getByText(/强制 SHA256 校验/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: updateLabels.hideNotes }));
     expect(screen.queryByText(/强制 SHA256 校验/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: updateLabels.dismiss }));
     expect(screen.queryByText(/发现新版本/)).toBeNull();
+  });
+
+  it('renders GitHub release notes with Markdown formatting and blocks unsafe links', async () => {
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.6.0',
+      notes: [
+        '## 新特性',
+        '- 支持 **Markdown** 语法与 `ETag` 缓存',
+        '- [x] 修复 `403` 限流问题',
+        '- 详见 [发布说明](https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.6.0)',
+        '- 忽略 [危险链接](javascript:alert(1)) 和 <script>alert(1)</script>',
+        '',
+        '> **Full Changelog**: https://github.com/RRRRUDDDD/chaoxing-gui/compare/v1.5.0...v1.6.0',
+      ].join('\n'),
+      downloadUrl: 'https://example.com/setup.exe',
+      size: 1024 * 1024,
+      sha256: 'a'.repeat(64),
+      installMode: 'nsis',
+      releasePageUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.6.0',
+    });
+    show();
+    await tick();
+    await tick(10);
+
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.showNotes }));
+    expect(screen.getByRole('heading', { level: 2, name: '新特性' })).toBeTruthy();
+    expect(screen.getByText('Markdown').tagName).toBe('STRONG');
+    expect(screen.getByText('ETag').tagName).toBe('CODE');
+    expect(screen.getByRole('link', { name: '发布说明' }).getAttribute('href'))
+      .toBe('https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.6.0');
+    expect(screen.getByRole('link', { name: 'https://github.com/RRRRUDDDD/chaoxing-gui/compare/v1.5.0...v1.6.0' }))
+      .toBeTruthy();
+    expect(screen.queryByRole('link', { name: '危险链接' })).toBeNull();
+    expect(document.querySelector('script')).toBeNull();
   });
 
   it('renders download progress, cancels during download, and locks cancel while verifying', async () => {

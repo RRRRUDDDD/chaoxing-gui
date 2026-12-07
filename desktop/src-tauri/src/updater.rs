@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The current application version, compiled from Cargo.toml.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -18,9 +18,18 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_API_LATEST: &str =
     "https://api.github.com/repos/RRRRUDDDD/chaoxing-gui/releases/latest";
 
+/// Default GitHub Releases web base URL used as a rate-limit-free fallback when
+/// `api.github.com` returns HTTP 403/429 or is temporarily unavailable.
+const GITHUB_WEB_RELEASES_BASE: &str = "https://github.com/RRRRUDDDD/chaoxing-gui/releases";
+
 /// Default GitHub Releases web page opened for portable builds.
 pub const DEFAULT_RELEASE_PAGE_URL: &str =
     "https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest";
+
+/// Minimum and maximum backoff window when GitHub API reports rate limiting.
+const MIN_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(60);
+const DEFAULT_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(600);
+const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(3600);
 
 /// Allowed prefix for release page URLs opened in the system browser.
 const ALLOWED_RELEASE_PAGE_PREFIX: &str = "https://github.com/RRRRUDDDD/chaoxing-gui/releases/";
@@ -80,13 +89,23 @@ pub enum InstallOutcome {
     Cancelled,
 }
 
+/// In-memory cache for GitHub API conditional requests (`ETag`) and rate-limit
+/// backoff so repeated checks avoid exhausting the 60 req/hr unauthenticated quota.
+#[derive(Default)]
+struct ApiCache {
+    etag: Option<String>,
+    release: Option<GitHubRelease>,
+    rate_limited_until: Option<Instant>,
+}
+
 /// Shared Tauri-managed state tracking active update downloads, phase locking,
-/// cancellation, and the most recently checked release metadata.
+/// cancellation, API cache/rate-limit state, and the most recently checked release.
 pub struct UpdaterState {
     pub cancel_flag: Arc<AtomicBool>,
     pub in_progress: AtomicBool,
     phase: Mutex<UpdatePhase>,
     last_checked: Mutex<Option<UpdateInfo>>,
+    api_cache: Mutex<ApiCache>,
 }
 
 impl Default for UpdaterState {
@@ -102,7 +121,32 @@ impl UpdaterState {
             in_progress: AtomicBool::new(false),
             phase: Mutex::new(UpdatePhase::Idle),
             last_checked: Mutex::new(None),
+            api_cache: Mutex::new(ApiCache::default()),
         }
+    }
+
+    fn cached_api_entry(&self) -> (Option<String>, Option<GitHubRelease>) {
+        let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.etag.clone(), guard.release.clone())
+    }
+
+    fn store_api_release(&self, etag: Option<String>, release: GitHubRelease) {
+        let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.etag = etag;
+        guard.release = Some(release);
+        guard.rate_limited_until = None;
+    }
+
+    fn mark_api_rate_limited(&self, backoff: Duration) {
+        let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.rate_limited_until = Some(Instant::now() + backoff);
+    }
+
+    fn is_api_rate_limited(&self) -> bool {
+        let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .rate_limited_until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     pub fn current_phase(&self) -> UpdatePhase {
@@ -343,7 +387,7 @@ fn parse_sha256_for_asset(
 }
 
 /// Shape of the GitHub releases API response, only the fields we use.
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct GitHubRelease {
     #[serde(rename = "tag_name")]
     tag: String,
@@ -359,12 +403,29 @@ struct GitHubRelease {
     assets: Vec<GitHubAsset>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct GitHubAsset {
     name: String,
     #[serde(rename = "browser_download_url")]
     browser_download_url: String,
     size: u64,
+}
+
+/// Shape of `chaoxing-gui-artifacts-<version>-windows-x64.json` attached to each
+/// GitHub Release, used by the web fallback when `api.github.com` is rate-limited.
+#[derive(serde::Deserialize)]
+struct ReleaseArtifactManifest {
+    #[serde(default)]
+    artifacts: Vec<ReleaseArtifactEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReleaseArtifactEntry {
+    name: String,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    sha256: String,
 }
 
 /// What the frontend receives from `check_update`.
@@ -476,38 +537,159 @@ pub fn fetch_latest(
     updater_state: &UpdaterState,
 ) -> Result<Option<UpdateInfo>, String> {
     let endpoint = resolve_update_endpoint();
+    let fallback_base = (endpoint == GITHUB_API_LATEST).then_some(GITHUB_WEB_RELEASES_BASE);
     let install_mode = detect_install_mode();
-    let result = fetch_latest_from_endpoint(&endpoint, CURRENT_VERSION, install_mode, |line| {
-        state.host_log(line);
-    })?;
+    let result = fetch_latest_with_fallback(
+        &endpoint,
+        fallback_base,
+        CURRENT_VERSION,
+        install_mode,
+        Some(updater_state),
+        |line| {
+            state.host_log(line);
+        },
+    )?;
     updater_state.record_checked(result.clone());
     Ok(result)
 }
 
+#[cfg(test)]
 fn fetch_latest_from_endpoint<F>(
     endpoint: &str,
     current_version: &str,
     install_mode: InstallMode,
-    mut log: F,
+    log: F,
 ) -> Result<Option<UpdateInfo>, String>
 where
     F: FnMut(&str),
 {
-    let agent = updater_agent()?;
-    let response = agent
+    fetch_latest_with_fallback(endpoint, None, current_version, install_mode, None, log)
+}
+
+enum ApiFetchError {
+    FallbackEligible(String),
+    Fatal(String),
+}
+
+fn parse_rate_limit_backoff(response: &ureq::Response) -> Duration {
+    if let Some(retry_after) = response
+        .header("retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return Duration::from_secs(retry_after)
+            .clamp(MIN_RATE_LIMIT_BACKOFF, MAX_RATE_LIMIT_BACKOFF);
+    }
+    if let Some(reset_epoch) = response
+        .header("x-ratelimit-reset")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        if let Ok(now_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            if reset_epoch > now_epoch.as_secs() {
+                let delta = reset_epoch - now_epoch.as_secs();
+                return Duration::from_secs(delta)
+                    .clamp(MIN_RATE_LIMIT_BACKOFF, MAX_RATE_LIMIT_BACKOFF);
+            }
+        }
+    }
+    DEFAULT_RATE_LIMIT_BACKOFF
+}
+
+fn fetch_release_from_api<F>(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    updater_state: Option<&UpdaterState>,
+    log: &mut F,
+) -> Result<GitHubRelease, ApiFetchError>
+where
+    F: FnMut(&str),
+{
+    let cached = updater_state.map(UpdaterState::cached_api_entry);
+    let mut request = agent
         .get(endpoint)
         .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("无法连接到更新服务器: {e}"))?;
+        .set("X-GitHub-Api-Version", "2022-11-28");
 
-    if response.status() != 200 {
-        return Err(format!("更新服务器返回错误: HTTP {}", response.status()));
+    if let Some((Some(ref etag), Some(_))) = cached {
+        request = request.set("If-None-Match", etag);
     }
 
-    let body = read_bounded_string(response.into_reader(), MAX_METADATA_BYTES)?;
-    let release: GitHubRelease =
-        serde_json::from_str(&body).map_err(|e| format!("更新响应格式错误: {e}"))?;
+    match request.call() {
+        Ok(response) => {
+            if response.status() == 304 {
+                if let Some((_, Some(release))) = cached {
+                    log("[updater] GitHub API returned 304 Not Modified; reusing cached metadata");
+                    return Ok(release);
+                }
+                return Err(ApiFetchError::FallbackEligible(
+                    "更新服务器返回 304 但缺少本地缓存".to_string(),
+                ));
+            }
+            if response.status() != 200 {
+                return Err(ApiFetchError::Fatal(format!(
+                    "更新服务器返回错误: HTTP {}",
+                    response.status()
+                )));
+            }
+            let etag = response
+                .header("etag")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            let body = read_bounded_string(response.into_reader(), MAX_METADATA_BYTES)
+                .map_err(ApiFetchError::Fatal)?;
+            let release: GitHubRelease = serde_json::from_str(&body)
+                .map_err(|e| ApiFetchError::Fatal(format!("更新响应格式错误: {e}")))?;
+            if let Some(state) = updater_state {
+                state.store_api_release(etag, release.clone());
+            }
+            Ok(release)
+        }
+        Err(ureq::Error::Status(status, response)) => {
+            if status == 403 || status == 429 {
+                let remaining_zero = response
+                    .header("x-ratelimit-remaining")
+                    .map(str::trim)
+                    .is_some_and(|v| v == "0");
+                let backoff = parse_rate_limit_backoff(&response);
+                if let Some(state) = updater_state {
+                    state.mark_api_rate_limited(backoff);
+                }
+                let message = if remaining_zero || status == 429 {
+                    format!("GitHub API 触发频率限制 (HTTP {status})")
+                } else {
+                    format!("更新服务器拒绝访问 (HTTP {status}，可能触发了频率限制)")
+                };
+                Err(ApiFetchError::FallbackEligible(message))
+            } else if status >= 500 {
+                Err(ApiFetchError::FallbackEligible(format!(
+                    "更新服务器返回错误: HTTP {status}"
+                )))
+            } else {
+                Err(ApiFetchError::Fatal(format!(
+                    "更新服务器返回错误: HTTP {status}"
+                )))
+            }
+        }
+        Err(ureq::Error::Transport(e)) => Err(ApiFetchError::FallbackEligible(format!(
+            "无法连接到更新服务器: {e}"
+        ))),
+    }
+}
 
+fn is_setup_installer_name(name: &str) -> bool {
+    name.starts_with("chaoxing-gui-setup-") && name.ends_with(".exe")
+}
+
+fn build_update_info_from_release<F>(
+    agent: &ureq::Agent,
+    release: GitHubRelease,
+    current_version: &str,
+    install_mode: InstallMode,
+    log: &mut F,
+) -> Result<Option<UpdateInfo>, String>
+where
+    F: FnMut(&str),
+{
     let latest_version = normalize_tag(&release.tag).to_string();
     log(&format!(
         "[updater] latest release: {latest_version} (mode: {install_mode:?})"
@@ -526,14 +708,15 @@ where
         .unwrap_or_else(|| DEFAULT_RELEASE_PAGE_URL.to_string());
     let notes = release.body.unwrap_or_default();
 
-    let installer = release.assets.iter().find(|asset| {
-        asset.name.starts_with("chaoxing-gui-setup-") && asset.name.ends_with(".exe")
-    });
+    let installer = release
+        .assets
+        .iter()
+        .find(|asset| is_setup_installer_name(&asset.name));
 
     match (install_mode, installer) {
         (InstallMode::Portable, Some(asset)) => {
             let sha256 =
-                fetch_expected_sha256(&agent, &release.assets, &asset.name).unwrap_or_default();
+                fetch_expected_sha256(agent, &release.assets, &asset.name).unwrap_or_default();
             Ok(Some(UpdateInfo {
                 version: latest_version,
                 current_version: current_version.to_string(),
@@ -564,7 +747,7 @@ where
             ))
         }
         (InstallMode::Nsis, Some(asset)) => {
-            let sha256 = fetch_expected_sha256(&agent, &release.assets, &asset.name)?;
+            let sha256 = fetch_expected_sha256(agent, &release.assets, &asset.name)?;
             Ok(Some(UpdateInfo {
                 version: latest_version,
                 current_version: current_version.to_string(),
@@ -575,6 +758,714 @@ where
                 install_mode,
                 release_page_url,
             }))
+        }
+    }
+}
+
+fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let (_, after) = url.split_once("/releases/tag/")?;
+    let tag = after.split(['?', '#', '/']).next().unwrap_or("").trim();
+    if tag.is_empty() || tag.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+fn extract_tag_from_release_html(html: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let mut rest = html;
+    while let Some(pos) = rest.find(marker) {
+        let after = &rest[pos + marker.len()..];
+        let tag_end = after
+            .find(|c: char| {
+                matches!(
+                    c,
+                    '"' | '\'' | '?' | '#' | '/' | '<' | '>' | ' ' | '\n' | '\r'
+                )
+            })
+            .unwrap_or(after.len());
+        let candidate = after[..tag_end].trim();
+        if parse_semver(candidate).is_some() {
+            return Some(candidate.to_string());
+        }
+        rest = after;
+    }
+    None
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn extract_html_attr(tag_attrs: &str, attr_name: &str) -> Option<String> {
+    let bytes = tag_attrs.as_bytes();
+    let needle = attr_name.as_bytes();
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        let boundary_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if boundary_ok && bytes[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            let mut j = i + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                if bytes[j] == b'"' || bytes[j] == b'\'' {
+                    let quote = bytes[j];
+                    let start = j + 1;
+                    let mut end = start;
+                    while end < bytes.len() && bytes[end] != quote {
+                        end += 1;
+                    }
+                    return Some(tag_attrs[start..end].to_string());
+                } else {
+                    let start = j;
+                    let mut end = start;
+                    while end < bytes.len()
+                        && !bytes[end].is_ascii_whitespace()
+                        && bytes[end] != b'>'
+                    {
+                        end += 1;
+                    }
+                    return Some(tag_attrs[start..end].to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_css_class(tag_attrs: &str, target_class: &str) -> bool {
+    extract_html_attr(tag_attrs, "class")
+        .is_some_and(|classes| classes.split_whitespace().any(|c| c == target_class))
+}
+
+fn extract_markdown_body_inner_html(html: &str) -> Option<&str> {
+    let mut search_from = 0;
+    while let Some(rel_pos) = find_ascii_case_insensitive(&html[search_from..], "<div") {
+        let div_start = search_from + rel_pos;
+        let after_div = div_start + 4;
+        let next_byte = html.as_bytes().get(after_div).copied();
+        if !matches!(next_byte, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>')) {
+            search_from = after_div;
+            continue;
+        }
+        let rel_gt = html[after_div..].find('>')?;
+        let attrs = &html[after_div..after_div + rel_gt];
+        let content_start = after_div + rel_gt + 1;
+        if !has_css_class(attrs, "markdown-body") {
+            search_from = content_start;
+            continue;
+        }
+
+        // Track balanced nested <div> ... </div> tags to extract the complete release body.
+        let mut depth: usize = 1;
+        let mut cursor = content_start;
+        while cursor < html.len() {
+            let Some(rel_lt) = html[cursor..].find('<') else {
+                break;
+            };
+            let lt = cursor + rel_lt;
+            let tail = &html[lt..];
+            let tail_bytes = tail.as_bytes();
+            if tail_bytes
+                .get(..5)
+                .is_some_and(|b| b.eq_ignore_ascii_case(b"</div"))
+            {
+                let next = tail_bytes.get(5).copied();
+                if matches!(next, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>')) {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&html[content_start..lt]);
+                    }
+                }
+            } else if tail_bytes
+                .get(..4)
+                .is_some_and(|b| b.eq_ignore_ascii_case(b"<div"))
+            {
+                let next = tail_bytes.get(4).copied();
+                if matches!(next, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>')) {
+                    if let Some(gt) = tail.find('>') {
+                        let self_closing = tail[..gt].trim_end().ends_with('/');
+                        if !self_closing {
+                            depth += 1;
+                        }
+                        cursor = lt + gt + 1;
+                        continue;
+                    }
+                }
+            }
+            cursor = lt + 1;
+        }
+        return None;
+    }
+    None
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        if let Some(semi) = after_amp.find(';').filter(|&idx| idx > 0 && idx <= 12) {
+            let entity = &after_amp[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" | "#39" | "#x27" | "#X27" => Some('\''),
+                "nbsp" => Some(' '),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after_amp[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
+    out
+}
+
+#[derive(Clone, Copy)]
+enum HtmlListKind {
+    Unordered,
+    Ordered(usize),
+}
+
+fn push_text_collapsed(target: &mut String, text: &str, preserve_whitespace: bool) {
+    let decoded = decode_html_entities(text);
+    if preserve_whitespace {
+        target.push_str(&decoded);
+        return;
+    }
+    let mut prev_space = target.ends_with([' ', '\n', '\t']) || target.is_empty();
+    for ch in decoded.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                target.push(' ');
+                prev_space = true;
+            }
+        } else {
+            target.push(ch);
+            prev_space = false;
+        }
+    }
+}
+
+fn ensure_newline(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+fn ensure_blank_line(out: &mut String) {
+    if out.is_empty() {
+        return;
+    }
+    if !out.ends_with('\n') {
+        out.push_str("\n\n");
+    } else if !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+}
+
+fn resolve_release_href(raw_href: &str) -> Option<String> {
+    let href = decode_html_entities(raw_href.trim());
+    if href.starts_with("https://") || href.starts_with("http://") {
+        Some(href)
+    } else if href.starts_with('/') && !href.starts_with("//") {
+        Some(format!("https://github.com{href}"))
+    } else {
+        None
+    }
+}
+
+/// Convert GitHub's rendered `<div class="markdown-body">` HTML fragment back
+/// into clean Markdown so the frontend Markdown renderer displays consistent
+/// formatting even when falling back from `api.github.com`.
+fn html_to_markdown(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_pre = false;
+    let mut in_blockquote: usize = 0;
+    let mut skip_tag: Option<(&'static str, usize)> = None;
+    let mut list_stack: Vec<HtmlListKind> = Vec::new();
+    let mut active_link: Option<(Option<String>, String)> = None;
+    let mut cursor = 0;
+
+    while cursor < html.len() {
+        let Some(rel_lt) = html[cursor..].find('<') else {
+            if skip_tag.is_none() {
+                let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+                push_text_collapsed(target, &html[cursor..], in_pre);
+            }
+            break;
+        };
+
+        if rel_lt > 0 && skip_tag.is_none() {
+            let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+            push_text_collapsed(target, &html[cursor..cursor + rel_lt], in_pre);
+        }
+
+        let tag_start = cursor + rel_lt;
+        let Some(rel_gt) = html[tag_start..].find('>') else {
+            break;
+        };
+        let raw_tag = html[tag_start + 1..tag_start + rel_gt].trim();
+        cursor = tag_start + rel_gt + 1;
+
+        if raw_tag.is_empty() || raw_tag.starts_with('!') || raw_tag.starts_with('?') {
+            continue;
+        }
+
+        let is_closing = raw_tag.starts_with('/');
+        let self_closing = !is_closing && raw_tag.ends_with('/');
+        let tag_body = raw_tag.trim_start_matches('/').trim_end_matches('/').trim();
+        let mut split = tag_body.splitn(2, |c: char| c.is_ascii_whitespace());
+        let tag_name = split.next().unwrap_or("").to_ascii_lowercase();
+        let attrs = split.next().unwrap_or("");
+
+        if let Some((skipped, depth)) = skip_tag.as_mut() {
+            if tag_name == *skipped && !self_closing {
+                if is_closing {
+                    *depth = depth.saturating_sub(1);
+                    if *depth == 0 {
+                        skip_tag = None;
+                    }
+                } else {
+                    *depth += 1;
+                }
+            }
+            continue;
+        }
+
+        if !is_closing {
+            let start_skip = match tag_name.as_str() {
+                "svg" => Some("svg"),
+                "script" => Some("script"),
+                "style" => Some("style"),
+                "a" if has_css_class(attrs, "anchor") => Some("a"),
+                _ => None,
+            };
+            if let Some(name) = start_skip {
+                if !self_closing {
+                    skip_tag = Some((name, 1));
+                }
+                continue;
+            }
+        }
+
+        match tag_name.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                if !is_closing {
+                    let level = tag_name.as_bytes()[1].saturating_sub(b'0') as usize;
+                    ensure_blank_line(&mut out);
+                    for _ in 0..level {
+                        out.push('#');
+                    }
+                    out.push(' ');
+                } else {
+                    ensure_blank_line(&mut out);
+                }
+            }
+            "p" => {
+                if !is_closing {
+                    if in_blockquote > 0 {
+                        if !out.ends_with("> ") {
+                            ensure_newline(&mut out);
+                            out.push_str("> ");
+                        }
+                    } else if list_stack.is_empty() {
+                        ensure_blank_line(&mut out);
+                    } else if !(out.ends_with("- ") || out.ends_with(". ")) {
+                        ensure_newline(&mut out);
+                    }
+                } else if in_blockquote > 0 || !list_stack.is_empty() {
+                    ensure_newline(&mut out);
+                } else {
+                    ensure_blank_line(&mut out);
+                }
+            }
+            "br" => {
+                let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+                target.push('\n');
+            }
+            "hr" => {
+                ensure_blank_line(&mut out);
+                out.push_str("---\n\n");
+            }
+            "ul" => {
+                if !is_closing {
+                    ensure_newline(&mut out);
+                    list_stack.push(HtmlListKind::Unordered);
+                } else {
+                    list_stack.pop();
+                    if list_stack.is_empty() {
+                        ensure_blank_line(&mut out);
+                    }
+                }
+            }
+            "ol" => {
+                if !is_closing {
+                    ensure_newline(&mut out);
+                    list_stack.push(HtmlListKind::Ordered(0));
+                } else {
+                    list_stack.pop();
+                    if list_stack.is_empty() {
+                        ensure_blank_line(&mut out);
+                    }
+                }
+            }
+            "li" => {
+                if !is_closing {
+                    ensure_newline(&mut out);
+                    let indent = "  ".repeat(list_stack.len().saturating_sub(1));
+                    out.push_str(&indent);
+                    match list_stack.last_mut() {
+                        Some(HtmlListKind::Ordered(n)) => {
+                            *n += 1;
+                            out.push_str(&format!("{n}. "));
+                        }
+                        _ => out.push_str("- "),
+                    }
+                } else {
+                    ensure_newline(&mut out);
+                }
+            }
+            "blockquote" => {
+                if !is_closing {
+                    in_blockquote += 1;
+                    ensure_blank_line(&mut out);
+                    out.push_str("> ");
+                } else {
+                    in_blockquote = in_blockquote.saturating_sub(1);
+                    ensure_blank_line(&mut out);
+                }
+            }
+            "pre" => {
+                if !is_closing {
+                    ensure_blank_line(&mut out);
+                    out.push_str("```\n");
+                    in_pre = true;
+                } else {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str("```\n\n");
+                    in_pre = false;
+                }
+            }
+            "code" if !in_pre => {
+                let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+                target.push('`');
+            }
+            "strong" | "b" if !in_pre => {
+                let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+                target.push_str("**");
+            }
+            "em" | "i" if !in_pre => {
+                let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+                target.push('*');
+            }
+            "del" | "s" if !in_pre => {
+                let target = active_link.as_mut().map(|(_, buf)| buf).unwrap_or(&mut out);
+                target.push_str("~~");
+            }
+            "a" if !in_pre => {
+                if !is_closing {
+                    let href =
+                        extract_html_attr(attrs, "href").and_then(|raw| resolve_release_href(&raw));
+                    active_link = Some((href, String::new()));
+                } else if let Some((href, text)) = active_link.take() {
+                    let label = text.trim();
+                    match (href, label.is_empty()) {
+                        (Some(url), false) if label == url => out.push_str(&url),
+                        (Some(url), false) => out.push_str(&format!("[{label}]({url})")),
+                        (Some(url), true) => out.push_str(&url),
+                        (None, false) => out.push_str(label),
+                        (None, true) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some((_, text)) = active_link {
+        out.push_str(text.trim());
+    }
+
+    let mut normalized = String::with_capacity(out.len());
+    let mut consecutive_blank = 0usize;
+    for raw_line in out.lines() {
+        let line = raw_line.trim_end();
+        if line.is_empty() {
+            consecutive_blank += 1;
+            if consecutive_blank <= 1 && !normalized.is_empty() {
+                normalized.push('\n');
+            }
+        } else {
+            consecutive_blank = 0;
+            normalized.push_str(line);
+            normalized.push('\n');
+        }
+    }
+    normalized.trim().to_string()
+}
+
+fn extract_release_notes_from_html(html: &str) -> String {
+    extract_markdown_body_inner_html(html)
+        .map(html_to_markdown)
+        .unwrap_or_default()
+}
+
+/// Parse the Windows NSIS setup installer filename and SHA256 digest from a
+/// `SHA256SUMS.txt` file when `api.github.com` asset listing is unavailable.
+fn parse_installer_from_sha256sums(content: &str) -> Option<(String, String)> {
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(hash_token) = parts.next() else {
+            continue;
+        };
+        let Some(normalized_hash) = normalize_sha256(hash_token) else {
+            continue;
+        };
+        let remainder = parts.next().map(str::trim).unwrap_or("");
+        if remainder.is_empty() {
+            continue;
+        }
+        let cleaned_name = remainder
+            .trim_start_matches('*')
+            .trim_start_matches("./")
+            .trim_start_matches(".\\");
+        let leaf = cleaned_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(cleaned_name);
+        if is_setup_installer_name(leaf) {
+            return Some((leaf.to_string(), normalized_hash));
+        }
+    }
+    None
+}
+
+fn fetch_installer_asset_from_web_release(
+    agent: &ureq::Agent,
+    download_base: &str,
+    version: &str,
+) -> Option<(String, u64, String)> {
+    // 1. Prefer the structured artifact manifest which includes exact file size and SHA256.
+    let manifest_url = format!("{download_base}/chaoxing-gui-artifacts-{version}-windows-x64.json");
+    if is_allowed_download_url(&manifest_url) {
+        if let Ok(resp) = agent.get(&manifest_url).call() {
+            if resp.status() == 200 {
+                if let Ok(body) = read_bounded_string(resp.into_reader(), MAX_CHECKSUM_BYTES) {
+                    if let Ok(manifest) = serde_json::from_str::<ReleaseArtifactManifest>(&body) {
+                        if let Some(entry) = manifest
+                            .artifacts
+                            .into_iter()
+                            .find(|a| is_setup_installer_name(&a.name))
+                        {
+                            if let Some(sha256) = normalize_sha256(&entry.sha256) {
+                                let url = format!("{download_base}/{}", entry.name);
+                                if is_allowed_download_url(&url) {
+                                    return Some((url, entry.bytes, sha256));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to SHA256SUMS.txt for older releases without the JSON manifest.
+    let sums_url = format!("{download_base}/SHA256SUMS.txt");
+    if is_allowed_download_url(&sums_url) {
+        if let Ok(resp) = agent.get(&sums_url).call() {
+            if resp.status() == 200 {
+                if let Ok(body) = read_bounded_string(resp.into_reader(), MAX_CHECKSUM_BYTES) {
+                    if let Some((name, sha256)) = parse_installer_from_sha256sums(&body) {
+                        let url = format!("{download_base}/{name}");
+                        if is_allowed_download_url(&url) {
+                            return Some((url, 0, sha256));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn fetch_latest_from_web_releases<F>(
+    agent: &ureq::Agent,
+    web_releases_base: &str,
+    current_version: &str,
+    install_mode: InstallMode,
+    log: &mut F,
+) -> Result<Option<UpdateInfo>, String>
+where
+    F: FnMut(&str),
+{
+    let latest_url = format!("{}/latest", web_releases_base.trim_end_matches('/'));
+    let response = match agent
+        .get(&latest_url)
+        .set("Accept", "text/html,application/xhtml+xml")
+        .call()
+    {
+        Ok(resp) => resp,
+        Err(ureq::Error::Status(status, _)) => {
+            return Err(format!("备用更新通道返回错误: HTTP {status}"));
+        }
+        Err(ureq::Error::Transport(e)) => {
+            return Err(format!("无法连接到备用更新通道: {e}"));
+        }
+    };
+
+    if response.status() != 200 {
+        return Err(format!("备用更新通道返回错误: HTTP {}", response.status()));
+    }
+
+    let final_url = response.get_url().to_string();
+    let html = read_bounded_string(response.into_reader(), MAX_METADATA_BYTES)?;
+    let tag = extract_tag_from_release_url(&final_url)
+        .or_else(|| extract_tag_from_release_html(&html))
+        .ok_or_else(|| "无法从发布页面解析最新版本号".to_string())?;
+
+    let latest_version = normalize_tag(&tag).to_string();
+    log(&format!(
+        "[updater] latest release via web fallback: {latest_version} (mode: {install_mode:?})"
+    ));
+
+    if !is_newer(&latest_version, current_version) {
+        log(&format!(
+            "[updater] current version {current_version} is up-to-date (web fallback)"
+        ));
+        return Ok(None);
+    }
+
+    let base = web_releases_base.trim_end_matches('/');
+    let release_page_url = if is_allowed_release_page_url(&final_url) {
+        final_url
+    } else {
+        format!("{base}/tag/{tag}")
+    };
+    let notes = extract_release_notes_from_html(&html);
+    let download_base = format!("{base}/download/{tag}");
+    let resolved_installer =
+        fetch_installer_asset_from_web_release(agent, &download_base, &latest_version);
+
+    match (install_mode, resolved_installer) {
+        (InstallMode::Portable, Some((download_url, size, sha256))) => Ok(Some(UpdateInfo {
+            version: latest_version,
+            current_version: current_version.to_string(),
+            notes,
+            download_url,
+            size,
+            sha256,
+            install_mode,
+            release_page_url,
+        })),
+        (InstallMode::Portable, None) => Ok(Some(UpdateInfo {
+            version: latest_version,
+            current_version: current_version.to_string(),
+            notes,
+            download_url: String::new(),
+            size: 0,
+            sha256: String::new(),
+            install_mode,
+            release_page_url,
+        })),
+        (InstallMode::Nsis, Some((download_url, size, sha256))) => Ok(Some(UpdateInfo {
+            version: latest_version,
+            current_version: current_version.to_string(),
+            notes,
+            download_url,
+            size,
+            sha256,
+            install_mode,
+            release_page_url,
+        })),
+        (InstallMode::Nsis, None) => Err(format!(
+            "更新校验信息缺失：版本 {latest_version} 未找到有效的 Windows 安装程序或 SHA256 摘要，已拒绝未校验安装包"
+        )),
+    }
+}
+
+fn fetch_latest_with_fallback<F>(
+    endpoint: &str,
+    web_releases_base: Option<&str>,
+    current_version: &str,
+    install_mode: InstallMode,
+    updater_state: Option<&UpdaterState>,
+    mut log: F,
+) -> Result<Option<UpdateInfo>, String>
+where
+    F: FnMut(&str),
+{
+    let agent = updater_agent()?;
+
+    if let Some(base) = web_releases_base {
+        if updater_state.is_some_and(UpdaterState::is_api_rate_limited) {
+            log("[updater] GitHub API is rate-limited in this session; using web release fallback");
+            return fetch_latest_from_web_releases(
+                &agent,
+                base,
+                current_version,
+                install_mode,
+                &mut log,
+            );
+        }
+    }
+
+    match fetch_release_from_api(&agent, endpoint, updater_state, &mut log) {
+        Ok(release) => {
+            build_update_info_from_release(&agent, release, current_version, install_mode, &mut log)
+        }
+        Err(ApiFetchError::Fatal(msg)) => Err(msg),
+        Err(ApiFetchError::FallbackEligible(api_err)) => {
+            let Some(base) = web_releases_base else {
+                return Err(api_err);
+            };
+            log(&format!(
+                "[updater] primary API check failed ({api_err}); falling back to web release page"
+            ));
+            fetch_latest_from_web_releases(&agent, base, current_version, install_mode, &mut log)
+                .map_err(|fallback_err| format!("{api_err}；备用更新通道也失败: {fallback_err}"))
         }
     }
 }
@@ -851,6 +1742,7 @@ mod tests {
         status: u16,
         content_type: &'static str,
         body: Vec<u8>,
+        headers: Vec<(String, String)>,
         chunk_delay: Duration,
         chunk_size: usize,
     }
@@ -861,6 +1753,18 @@ mod tests {
                 status: 200,
                 content_type: "application/json",
                 body: body.into(),
+                headers: Vec::new(),
+                chunk_delay: Duration::ZERO,
+                chunk_size: 0,
+            }
+        }
+
+        fn html(body: impl Into<Vec<u8>>) -> Self {
+            Self {
+                status: 200,
+                content_type: "text/html; charset=utf-8",
+                body: body.into(),
+                headers: Vec::new(),
                 chunk_delay: Duration::ZERO,
                 chunk_size: 0,
             }
@@ -871,6 +1775,7 @@ mod tests {
                 status: 200,
                 content_type: "text/plain; charset=utf-8",
                 body: body.into(),
+                headers: Vec::new(),
                 chunk_delay: Duration::ZERO,
                 chunk_size: 0,
             }
@@ -881,6 +1786,7 @@ mod tests {
                 status: 200,
                 content_type: "application/octet-stream",
                 body,
+                headers: Vec::new(),
                 chunk_delay: Duration::ZERO,
                 chunk_size: 0,
             }
@@ -891,9 +1797,26 @@ mod tests {
                 status: code,
                 content_type: "text/plain",
                 body: body.into(),
+                headers: Vec::new(),
                 chunk_delay: Duration::ZERO,
                 chunk_size: 0,
             }
+        }
+
+        fn redirect(location: impl Into<String>) -> Self {
+            Self {
+                status: 302,
+                content_type: "text/plain",
+                body: Vec::new(),
+                headers: vec![("Location".to_string(), location.into())],
+                chunk_delay: Duration::ZERO,
+                chunk_size: 0,
+            }
+        }
+
+        fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+            self.headers.push((name.into(), value.into()));
+            self
         }
 
         fn with_streaming(mut self, chunk_size: usize, chunk_delay: Duration) -> Self {
@@ -906,6 +1829,7 @@ mod tests {
     struct MockServer {
         base_url: String,
         stop: Arc<AtomicBool>,
+        requests: Arc<AtomicUsize>,
         handle: Option<std::thread::JoinHandle<()>>,
     }
 
@@ -917,7 +1841,9 @@ mod tests {
                 .expect("set nonblocking listener");
             let addr = listener.local_addr().expect("mock server addr");
             let stop = Arc::new(AtomicBool::new(false));
+            let requests = Arc::new(AtomicUsize::new(0));
             let stop_thread = stop.clone();
+            let requests_thread = requests.clone();
             let routes = Arc::new(routes);
 
             let handle = std::thread::spawn(move || {
@@ -926,6 +1852,7 @@ mod tests {
                         Ok((stream, _)) => {
                             let routes = routes.clone();
                             let stop_conn = stop_thread.clone();
+                            let requests_conn = requests_thread.clone();
                             std::thread::spawn(move || {
                                 let _ = stream.set_nonblocking(false);
                                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -935,6 +1862,7 @@ mod tests {
                                 if reader.read_line(&mut request_line).is_err() {
                                     return;
                                 }
+                                let mut if_none_match: Option<String> = None;
                                 // Drain request headers
                                 let mut header_line = String::new();
                                 loop {
@@ -944,9 +1872,17 @@ mod tests {
                                         Ok(_) if header_line == "\r\n" || header_line == "\n" => {
                                             break
                                         }
-                                        Ok(_) => {}
+                                        Ok(_) => {
+                                            if let Some((name, val)) = header_line.split_once(':') {
+                                                if name.trim().eq_ignore_ascii_case("if-none-match")
+                                                {
+                                                    if_none_match = Some(val.trim().to_string());
+                                                }
+                                            }
+                                        }
                                     }
                                 }
+                                requests_conn.fetch_add(1, Ordering::Relaxed);
                                 let path = request_line
                                     .split_whitespace()
                                     .nth(1)
@@ -960,19 +1896,40 @@ mod tests {
                                     );
                                     return;
                                 };
+                                let matched_etag = if_none_match.as_deref().is_some_and(|inm| {
+                                    resp.headers.iter().any(|(k, v)| {
+                                        k.eq_ignore_ascii_case("etag") && v.trim() == inm
+                                    })
+                                });
+                                if resp.status == 200 && matched_etag {
+                                    let _ = write!(
+                                        stream,
+                                        "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                    );
+                                    let _ = stream.flush();
+                                    return;
+                                }
                                 let reason = match resp.status {
                                     200 => "OK",
+                                    302 => "Found",
+                                    304 => "Not Modified",
+                                    403 => "Forbidden",
                                     404 => "Not Found",
+                                    429 => "Too Many Requests",
                                     500 => "Internal Server Error",
                                     _ => "Error",
                                 };
-                                let header = format!(
-                                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                let mut header = format!(
+                                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
                                     resp.status,
                                     reason,
                                     resp.content_type,
                                     resp.body.len()
                                 );
+                                for (k, v) in &resp.headers {
+                                    header.push_str(&format!("{k}: {v}\r\n"));
+                                }
+                                header.push_str("Connection: close\r\n\r\n");
                                 if stream.write_all(header.as_bytes()).is_err() {
                                     return;
                                 }
@@ -1006,12 +1963,17 @@ mod tests {
             Self {
                 base_url: format!("http://127.0.0.1:{}", addr.port()),
                 stop,
+                requests,
                 handle: Some(handle),
             }
         }
 
         fn url(&self, path: &str) -> String {
             format!("{}{}", self.base_url, path)
+        }
+
+        fn request_count(&self) -> usize {
+            self.requests.load(Ordering::Relaxed)
         }
     }
 
@@ -1520,5 +2482,252 @@ mod tests {
             }
             other => panic!("expected TLS transport error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mock_fetch_latest_falls_back_to_web_release_on_api_403_and_backs_off() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "c".repeat(64);
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::status(403, r#"{"message":"API rate limit exceeded"}"#)
+                .with_header("X-RateLimit-Remaining", "0")
+                .with_header("Retry-After", "300"),
+        );
+        let api_server = MockServer::start(api_routes);
+
+        let release_html = r##"<!doctype html><html><body>
+            <div data-pjax="true" class="markdown-body my-3">
+                <h2><a class="anchor" href="#whats-changed"><svg><g><path d="M0"></path></g></svg></a>更新内容</h2>
+                <ul>
+                    <li>支持 <strong>Markdown</strong> 更新日志 &amp; <code>ETag</code> 缓存</li>
+                    <li>查看 <a href="/RRRRUDDDD/chaoxing-gui/pull/42">#42</a></li>
+                </ul>
+                <div class="highlight"><pre><code>echo hello</code></pre></div>
+            </div>
+        </body></html>"##;
+
+        let artifact_manifest = serde_json::json!({
+            "version": "9.9.0",
+            "artifacts": [
+                {
+                    "name": installer_name,
+                    "bytes": 42_000_000u64,
+                    "sha256": expected_hash
+                }
+            ]
+        })
+        .to_string();
+
+        let mut web_routes = HashMap::new();
+        web_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::redirect("/releases/tag/v9.9.0"),
+        );
+        web_routes.insert(
+            "/releases/tag/v9.9.0".to_string(),
+            MockResponse::html(release_html),
+        );
+        web_routes.insert(
+            "/releases/download/v9.9.0/chaoxing-gui-artifacts-9.9.0-windows-x64.json".to_string(),
+            MockResponse::json(artifact_manifest),
+        );
+        let web_server = MockServer::start(web_routes);
+
+        let updater_state = UpdaterState::new();
+        let info = fetch_latest_with_fallback(
+            &api_server.url("/releases/latest"),
+            Some(&web_server.url("/releases")),
+            "1.5.0",
+            InstallMode::Nsis,
+            Some(&updater_state),
+            |_| {},
+        )
+        .expect("web fallback should recover from API 403")
+        .expect("update should be available");
+
+        assert_eq!(info.version, "9.9.0");
+        assert_eq!(info.size, 42_000_000);
+        assert_eq!(info.sha256, expected_hash);
+        assert_eq!(
+            info.download_url,
+            web_server.url(&format!("/releases/download/v9.9.0/{installer_name}"))
+        );
+        assert!(info.notes.contains("## 更新内容"), "notes={}", info.notes);
+        assert!(
+            info.notes
+                .contains("- 支持 **Markdown** 更新日志 & `ETag` 缓存"),
+            "notes={}",
+            info.notes
+        );
+        assert!(
+            info.notes
+                .contains("[#42](https://github.com/RRRRUDDDD/chaoxing-gui/pull/42)"),
+            "notes={}",
+            info.notes
+        );
+        assert!(info.notes.contains("```"), "notes={}", info.notes);
+        assert_eq!(api_server.request_count(), 1);
+
+        // Subsequent check in the same session should skip the rate-limited API directly.
+        let second = fetch_latest_with_fallback(
+            &api_server.url("/releases/latest"),
+            Some(&web_server.url("/releases")),
+            "9.9.0",
+            InstallMode::Nsis,
+            Some(&updater_state),
+            |_| {},
+        )
+        .expect("second check via web fallback should succeed");
+        assert!(second.is_none(), "same version should be up-to-date");
+        assert_eq!(
+            api_server.request_count(),
+            1,
+            "rate-limited API must be skipped during backoff window"
+        );
+    }
+
+    #[test]
+    fn mock_web_fallback_uses_sha256sums_when_manifest_missing() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "d".repeat(64);
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::status(403, "rate limited"),
+        );
+        let api_server = MockServer::start(api_routes);
+
+        let mut web_routes = HashMap::new();
+        web_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::redirect("/releases/tag/v9.9.0"),
+        );
+        web_routes.insert(
+            "/releases/tag/v9.9.0".to_string(),
+            MockResponse::html(
+                r#"<html><body><div class="markdown-body"><p>Fix 403</p></div></body></html>"#,
+            ),
+        );
+        web_routes.insert(
+            "/releases/download/v9.9.0/SHA256SUMS.txt".to_string(),
+            MockResponse::text(format!("{expected_hash}  {installer_name}\n")),
+        );
+        let web_server = MockServer::start(web_routes);
+
+        let info = fetch_latest_with_fallback(
+            &api_server.url("/releases/latest"),
+            Some(&web_server.url("/releases")),
+            "1.5.0",
+            InstallMode::Nsis,
+            None,
+            |_| {},
+        )
+        .expect("SHA256SUMS fallback should succeed")
+        .expect("update should be available");
+
+        assert_eq!(info.version, "9.9.0");
+        assert_eq!(info.sha256, expected_hash);
+        assert_eq!(info.notes, "Fix 403");
+    }
+
+    #[test]
+    fn mock_api_reuses_cached_release_on_304_not_modified() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "e".repeat(64);
+
+        let mut asset_routes = HashMap::new();
+        asset_routes.insert(
+            "/SHA256SUMS.txt".to_string(),
+            MockResponse::text(format!("{expected_hash}  {installer_name}\n")),
+        );
+        let asset_server = MockServer::start(asset_routes);
+
+        let release_json = serde_json::json!({
+            "tag_name": "v9.9.0",
+            "html_url": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v9.9.0",
+            "body": "## Cached Release",
+            "assets": [
+                {
+                    "name": installer_name,
+                    "browser_download_url": asset_server.url(&format!("/{installer_name}")),
+                    "size": 12345
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": asset_server.url("/SHA256SUMS.txt"),
+                    "size": 128
+                }
+            ]
+        })
+        .to_string();
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::json(release_json).with_header("ETag", "\"v9.9.0-etag\""),
+        );
+        let api_server = MockServer::start(api_routes);
+
+        let updater_state = UpdaterState::new();
+        let first = fetch_latest_with_fallback(
+            &api_server.url("/releases/latest"),
+            None,
+            "1.5.0",
+            InstallMode::Nsis,
+            Some(&updater_state),
+            |_| {},
+        )
+        .expect("first fetch succeeds")
+        .expect("update available");
+        assert_eq!(first.version, "9.9.0");
+
+        let mut logs = Vec::new();
+        let second = fetch_latest_with_fallback(
+            &api_server.url("/releases/latest"),
+            None,
+            "1.5.0",
+            InstallMode::Nsis,
+            Some(&updater_state),
+            |line| logs.push(line.to_string()),
+        )
+        .expect("second fetch with 304 succeeds")
+        .expect("cached update available");
+        assert_eq!(second.version, "9.9.0");
+        assert!(
+            logs.iter().any(|l| l.contains("304 Not Modified")),
+            "expected 304 log, got {logs:?}"
+        );
+    }
+
+    #[test]
+    fn extract_release_notes_handles_nested_divs_and_entities() {
+        let html = r#"
+            <div class="other">ignored</div>
+            <div class="markdown-body my-3">
+                <h3>What's Changed</h3>
+                <div class="inner">
+                    <p>Added <em>italic</em>, <del>old</del>, and &quot;quoted&quot; &#x27;text&#x27;.</p>
+                </div>
+                <ol>
+                    <li>First item</li>
+                    <li>Second item</li>
+                </ol>
+                <blockquote><p>Important note</p></blockquote>
+            </div>
+        "#;
+        let md = extract_release_notes_from_html(html);
+        assert!(md.contains("### What's Changed"), "{md}");
+        assert!(
+            md.contains("Added *italic*, ~~old~~, and \"quoted\" 'text'."),
+            "{md}"
+        );
+        assert!(md.contains("1. First item"), "{md}");
+        assert!(md.contains("2. Second item"), "{md}");
+        assert!(md.contains("> Important note"), "{md}");
+        assert!(!md.contains("ignored"), "{md}");
     }
 }
