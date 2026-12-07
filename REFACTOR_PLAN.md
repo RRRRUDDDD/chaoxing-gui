@@ -119,7 +119,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 > **目标**：拆解 `api/ai/agent_tools.py`（1541 行）与 `api/ai/engine.py`（1602 行）两个超长过程式单体，收口 `routes.py` 重复逻辑。
 
-- [ ] **2.1 拆分 `api/ai/agent_tools.py`（1541 行）为 `api/ai/tools/` 注册表结构**
+- [x] **2.1 拆分 `api/ai/agent_tools.py`（1541 行）为 `api/ai/tools/` 注册表结构**
   - **现状问题**：`build_agent_tools`（390 行 Schema）、`execute_agent_tool`（528 行巨型 `if/elif`）、`run_agent_loop`（282 行）全部堆在单文件。
   - **具体改动**：
     1. 创建 `api/ai/tools/` 子包：
@@ -131,7 +131,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
     2. `api/ai/agent_tools.py` 保留薄门面重导出（`build_agent_tools`、`execute_agent_tool`、`run_agent_loop`），确保现有测试与调用方零改动兼容。
   - **验收标准**：`test_ai.py`、`test_ai_engine.py` 全量通过；新增工具注册表完备性单测（每个 Schema 都有对应 handler，无孤立分支）。
 
-- [ ] **2.2 拆分 `api/ai/engine.py`（1602 行）**
+- [x] **2.2 拆分 `api/ai/engine.py`（1602 行）**
   - **现状问题**：`answer_question` 单函数 426 行，`answer_questions_batch` 253 行，`_solve_text_batch` 132 行，Prompt 构造、多模型投票、批处理拆包、联网搜索、结果校验全耦合在一起。
   - **具体改动**：
     1. 拆出 `api/ai/prompts.py`：题型归一化（严守 `LESSONS.md` §2）、系统/用户 Prompt 构造、LLM 输出解析与答案格式校验。
@@ -140,7 +140,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
     4. `api/ai/engine.py` 保留 `AIEngine` 门面类与公共导出（含 `normalize_question_type` 兼容导出），目标降至 ~500 行以内。
   - **验收标准**：`test_ai_engine.py`、`test_ai_llm.py`、`test_ai_tiku_adapter.py`、`test_rate_limiter.py` 全量通过。
 
-- [ ] **2.3 整理 `api/ai/routes.py`**
+- [x] **2.3 整理 `api/ai/routes.py`**
   - **具体改动**：
     1. 将每次 `/api/ai/rpc` 请求都重建的 49-lambda `_handlers()` 字典抽为模块级/初始化期静态路由表（或装饰器注册）。
     2. 合并 `agent.chat` 与 `agent.chat.start`（`L161-L194`）重复的 14 行参数提取逻辑。
@@ -207,3 +207,6 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 - **2026-12-07 | Phase 1.1**：已将 `api/decode.py` 中的 OCR 引擎管理、图像预处理、内存 LRU 缓存、`_OcrPersistentCache` 磁盘持久化缓存及外部视觉/本地/HTTP OCR 调度整体剥离至 `api/ocr.py`（对外提供 `ocr_image_to_text` 及兼容别名 `_ocr_image_to_text`）；`api/decode.py` 降至 1313 行并保留 `ocr_image_to_text` / `_ocr_image_to_text` 兼容重导出；同步更新 `api/answer.py` 与 `tests/test_ocr.py` 引用及 patch 目标至 `api.ocr`；核对 `packaging/spec_common.py` 通过 `collect_submodules("api")` 自动收集新模块。验证通过：`test_ocr.py`、`test_decode.py`、`test_decode_jobs.py`、`test_quiz_fixtures.py`、`test_packaging_specs.py`、`test_question_images.py`、`test_font_map.py` 共 73/73 通过，`ruff check .` 零错误。
 - **2026-12-07 | Phase 1.2**：已将 `main.py` 中的核心学习调度逻辑下沉至 `api/study_runner.py`（`main.py` 保留符号重导出兼容 CLI 及单测），从 `app.py` 剥离 `api/web_tasks.py`（含 `StudyProgress`、`run_study_task` 及统一的 `start_study_task`/`start_course_tool_task`/`resume_study_task`，消除 Flask 与 AgentBridge 约 45 行重复恢复逻辑）、`api/agent_bridge.py`（`ChaoxingAgentBridge`）与 `api/tray_launcher.py`（惰性导入 `pystray` 严守 `chaoxing-backend.spec` 排除约束）；`app.py` 收敛为 `create_app()` 工厂 + 路由注册 + 顶层 `app = create_app()`（516 行，零 `import main`），并同步更新相关单测的 `api.study_runner` patch 目标。验证通过：`test_app.py`、`test_task_*.py`、`test_course_tool_api.py`、`test_tray.py`、`test_tauri_entry_contract.py`、`test_main_config.py`、`test_scheduler.py`、`test_study_results.py`、`test_shutdown.py`、`test_homework.py`、`test_quiz_review.py`、`test_ai.py`、`test_desktop_runtime.py` 全部通过，`ipc-contract.test.mjs` 3/3 通过，`ruff check .` 零错误。
 - **2026-12-07 | Phase 1.3**：已抽取 `api/http_helpers.py`（统一取消检查、可取消等待、带验证码拦截的 HTTP 请求封装且严格保持流式下载 `inspect_body=False`，公开 `check_html`/`scalar`/`ToolCancelled`/`NetworkRequestError` 供 `api/course_tools.py` 与 `api/homework.py` 共用，消除跨模块私有函数导入）；抽取 `api/review_sync.py` 统一 `api/base.py` 与 `api/homework.py` 的人工核验答案归一化及 AI SQLite + `CacheDAO` 双写；抽取 `api/tiku_base.py` 承接 `Tiku` 基类、`CacheDAO` 及公开化的 `apply_ocr_to_title_if_needed`/`has_ocs_tiku_config`，由 `api/answer.py` 注册具体题库工厂打破 `answer ↔ ocs_tiku / ai.tiku_adapter` 环；将 `captcha_ocr()` 单例加载迁入 `api/captcha_ocr.py` 打破 `captcha ↔ captcha_ocr` 环（保持 `CAPTCHA_PROTOCOL_VERIFIED = False` 不变）；新增 `tests/test_import_graph.py` 静态验证 `api/` 无循环导入且 `app.py`/`api/` 不反向依赖 `main.py`。Phase 1 全量终验通过：Python 全量单测 644/644 通过、`npm --prefix desktop test` 97/97 通过、`ruff check .` 零错误。
+- **2026-12-07 | Phase 2.1**：已将 `api/ai/agent_tools.py`（1541 行）拆分为 `api/ai/tools/` 注册表子包（`registry.py` 统一 `ToolSpec`/`ToolRegistry`/`ToolContext` 声明与分发、`chaoxing_tools.py` 10 项学习通工具、`bank_tools.py` 6 项题库/搜题/刷题工具、`graph_tools.py` 3 项总览/图谱/复习工具、`loop.py` 多步工具循环与 ReAct 兜底解析、`__init__.py` 聚合默认注册表）；`api/ai/agent_tools.py` 收敛为 45 行兼容门面，外部调用零改动。新增 `tests/test_agent_tools_registry.py` 校验 19 个工具 Schema、handler、label、read-only 与 summarizer 完备性及防重注册。验证通过：`test_ai.py`、`test_ai_engine.py`、`test_agent_tools_registry.py`、`test_import_graph.py`、`test_packaging_specs.py` 共 33/33 通过，`uvx ruff check .` 零错误。
+- **2026-12-07 | Phase 2.2**：已将 `api/ai/engine.py`（1602 行）拆分为 `api/ai/prompts.py`（严格保持 `LESSONS.md` §2 题型归一化与系统/用户 Prompt、LLM 输出解析与校验）、`api/ai/voting.py`（多模型并发执行、视觉直答、纠偏重试、总结复核与多数投票）与 `api/ai/batch_solver.py`（题目图片收集、共享材料分组批量作答及自动单题降级）；`api/ai/engine.py` 收敛为 461 行 `AIEngine` 门面并保留全部公共导出与 `call_model` 注入点。验证通过：`test_ai_engine.py`、`test_ai_llm.py`、`test_ai_tiku_adapter.py`、`test_rate_limiter.py`、`test_ai.py`、`test_quiz_fixtures.py`、`test_quiz_retry.py`、`test_import_graph.py` 共 54/54 通过，`uvx ruff check .` 零错误。
+- **2026-12-07 | Phase 2.3**：已将 `api/ai/routes.py` 中每次请求重建的 50 项 `_handlers()` 字典抽取为模块级静态路由表 `RPC_HANDLERS`（按需注入 `_RpcContext`），抽取共享的 `_extract_agent_chat_kwargs()` 合并 `agent.chat` 与 `agent.chat.start` 的重复参数解析，并统一异常日志 `redact()` 脱敏；保留受 `tests/test_ai_config.py` 覆盖且在 `desktop/tests/ipc-contract.test.mjs` 中显式豁免的兼容端点 `POST /api/ai/platforms/discover-models`。Phase 2 全量终验通过：定向测试（`test_ai.py`、`test_ai_config.py`、`test_ocs_server.py`、`test_import_graph.py` 共 26/26、`AIWorkspace.test.jsx` 8/8）全部通过；全量 Python 单测 647/647 通过、`npm --prefix desktop test` 97/97 通过、`uvx ruff check .` 零错误。
