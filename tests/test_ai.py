@@ -659,8 +659,9 @@ class TestAISubsystem(unittest.TestCase):
         self.assertEqual(r_clr.status_code, 200)
         self.assertEqual(r_clr.get_json()["data"]["messages"], [])
 
-    def test_web_config_and_ai_engine_cooperation_two_way_sync(self):
+    def test_web_config_and_ai_engine_single_source_of_truth(self):
         import app as web_app
+        from api import web_tasks
 
         web_cfg_path = os.path.join(self.tmpdir.name, "web_config.json")
         with (
@@ -670,13 +671,38 @@ class TestAISubsystem(unittest.TestCase):
         ):
             client = web_app.app.test_client()
 
-            # 1) Outer POST /api/config syncs ai_enabled & ai_priority into ai_config.json
+            # 0) Legacy one-time migration when ai_config.json does not yet exist
+            web_app.save_web_config({
+                "settings": {
+                    "speed": 1.25,
+                    "tiku_config": {
+                        "submit": "save",
+                        "ai_enabled": True,
+                        "ai_priority": "local_ai_ocs",
+                    },
+                }
+            })
+            self.assertFalse(os.path.isfile(self.cfg_path))
+            migrated_res = client.get("/api/config").get_json()["data"]
+            self.assertTrue(os.path.isfile(self.cfg_path))
+            self.assertEqual(migrated_res["aiEngine"], {"enabled": True, "priority": "local_ai_ocs"})
+            self.assertTrue(migrated_res["settings"]["tiku_config"]["ai_enabled"])
+            self.assertEqual(migrated_res["settings"]["tiku_config"]["ai_priority"], "local_ai_ocs")
+            self.assertTrue(self.cfg.load()["engine"]["enabled"])
+            self.assertEqual(self.cfg.load()["engine"]["priority"], "local_ai_ocs")
+
+            # 1) Outer POST /api/config delegates ai_enabled & ai_priority to ai_config.json
+            #    and does NOT persist duplicate copies in web_config.json
             resp = client.post(
                 "/api/config",
                 json={
                     "settings": {
                         "speed": 1.5,
-                        "tiku_config": {"ai_enabled": True, "ai_priority": "local_ai_only"},
+                        "tiku_config": {
+                            "submit": "review",
+                            "ai_enabled": True,
+                            "ai_priority": "local_ai_only",
+                        },
                     }
                 },
             )
@@ -684,8 +710,12 @@ class TestAISubsystem(unittest.TestCase):
             ai_cfg = self.cfg.load()
             self.assertTrue(ai_cfg["engine"]["enabled"])
             self.assertEqual(ai_cfg["engine"]["priority"], "local_ai_only")
+            stored_web = web_app.load_web_config()
+            self.assertEqual(stored_web["settings"]["tiku_config"].get("submit"), "review")
+            self.assertNotIn("ai_enabled", stored_web["settings"]["tiku_config"])
+            self.assertNotIn("ai_priority", stored_web["settings"]["tiku_config"])
 
-            # 2) Inner AI RPC config.save syncs engine.enabled & priority back into web_config.json
+            # 2) Inner AI RPC config.save writes ai_config.json only; GET /api/config dynamically merges it
             test_ai_app = Flask(__name__)
             test_ai_app.register_blueprint(
                 create_ai_blueprint(
@@ -706,15 +736,36 @@ class TestAISubsystem(unittest.TestCase):
             self.assertEqual(resp_save.status_code, 200)
 
             saved_web = web_app.load_web_config()
-            self.assertFalse(saved_web["settings"]["tiku_config"]["ai_enabled"])
-            self.assertEqual(saved_web["settings"]["tiku_config"]["ai_priority"], "local_ai_ocs")
+            self.assertNotIn("ai_enabled", saved_web["settings"]["tiku_config"])
+            self.assertNotIn("ai_priority", saved_web["settings"]["tiku_config"])
+            get_after_save = client.get("/api/config").get_json()["data"]
+            self.assertEqual(get_after_save["aiEngine"], {"enabled": False, "priority": "local_ai_ocs"})
+            self.assertFalse(get_after_save["settings"]["tiku_config"]["ai_enabled"])
+            self.assertEqual(get_after_save["settings"]["tiku_config"]["ai_priority"], "local_ai_ocs")
 
-            # 3) Outer GET /api/config reflects ai_config.json even if web_config.json had stale/empty tiku_config
+            # 3) Outer GET /api/config reflects ai_config.json even if web_config.json has stale legacy fields
+            web_app.save_web_config({
+                "settings": {
+                    "speed": 1.5,
+                    "tiku_config": {"submit": "review", "ai_enabled": False, "ai_priority": "local_ai_only"},
+                }
+            })
             self.cfg.update({"engine": {"enabled": True, "priority": "ocs_only"}})
             get_res = client.get("/api/config").get_json()["data"]
             self.assertEqual(get_res["aiEngine"], {"enabled": True, "priority": "ocs_only"})
             self.assertTrue(get_res["settings"]["tiku_config"]["ai_enabled"])
             self.assertEqual(get_res["settings"]["tiku_config"]["ai_priority"], "ocs_only")
+
+            # 4) Homework tiku resolution ignores stale legacy AI fields from web_config.json
+            hw_tiku = web_tasks.resolve_homework_tiku_config({}, load_web_config_fn=web_app.load_web_config)
+            self.assertEqual(hw_tiku.get("submit"), "review")
+            self.assertNotIn("ai_enabled", hw_tiku)
+            self.assertNotIn("ai_priority", hw_tiku)
+            hw_override = web_tasks.resolve_homework_tiku_config(
+                {"tiku_config": {"ai_enabled": True}},
+                load_web_config_fn=web_app.load_web_config,
+            )
+            self.assertTrue(hw_override["ai_enabled"])
 
 
 if __name__ == "__main__":

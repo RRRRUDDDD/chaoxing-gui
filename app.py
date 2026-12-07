@@ -281,16 +281,18 @@ def create_app(
         with config_lock:
             stored = load_web_config()
             stored.pop("selectedCourses", None)
+            incoming_tiku = None
             if "settings" in data:
-                stored["settings"] = data["settings"]
+                incoming_tiku = data["settings"].get("tiku_config")
+                stored["settings"] = web_tasks.strip_tiku_ai_fields(data["settings"])
             accounts = stored.get("selectedCoursesByAccount", {})
             accounts = dict(accounts) if isinstance(accounts, dict) else {}
             accounts.update(normalized)
             stored["selectedCoursesByAccount"] = accounts
             if not save_web_config(stored):
                 return jsonify({"status": False, "msg": "保存失败"}), 500
-            if "settings" in data:
-                _sync_ai_engine_from_tiku(data["settings"].get("tiku_config"))
+            if incoming_tiku is not None:
+                _sync_ai_engine_from_tiku(incoming_tiku)
         return jsonify({"status": True, "msg": "保存成功"})
 
     @flask_app.route("/api/start", methods=["POST"])

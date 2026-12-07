@@ -6,6 +6,7 @@ Web / Desktop 后台学习与课程工具任务服务层
 以及 Flask 路由和 AI Agent 桥接器共用的启动/恢复服务函数。
 """
 import math
+import os
 import threading
 import time
 from contextvars import copy_context
@@ -756,11 +757,26 @@ def build_study_config(data):
     return common_config, configs
 
 
+def strip_tiku_ai_fields(settings):
+    """Return a shallow copy of web settings without AI-owned fields in tiku_config."""
+    if not isinstance(settings, dict):
+        return settings
+    tiku = settings.get("tiku_config")
+    if not isinstance(tiku, dict):
+        return dict(settings)
+    cleaned_tiku = {k: v for k, v in tiku.items() if k not in ("ai_enabled", "ai_priority")}
+    return {**settings, "tiku_config": cleaned_tiku}
+
+
 def resolve_homework_tiku_config(data, *, load_web_config_fn):
     stored = load_web_config_fn()
     settings = stored.get("settings") if isinstance(stored, dict) else None
     base_tiku = (
-        dict(settings.get("tiku_config"))
+        {
+            k: v
+            for k, v in settings.get("tiku_config").items()
+            if k not in ("ai_enabled", "ai_priority")
+        }
         if isinstance(settings, dict) and isinstance(settings.get("tiku_config"), dict)
         else {}
     )
@@ -1002,13 +1018,25 @@ def sync_ai_engine_from_tiku(tiku_cfg, *, get_ai_config_fn=None) -> None:
 def enrich_web_config_with_ai_engine(data: dict, *, get_ai_config_fn=None) -> dict:
     data.pop("selectedCourses", None)
     try:
-        ai_engine = (get_ai_config_fn or get_ai_config)().load().get("engine", {})
+        ai_store = (get_ai_config_fn or get_ai_config)()
+        settings = data.get("settings")
+        legacy_tiku = settings.get("tiku_config") if isinstance(settings, dict) else None
+        config_path = getattr(ai_store, "config_path", None)
+        if (
+            isinstance(config_path, str)
+            and config_path
+            and not os.path.isfile(config_path)
+            and isinstance(legacy_tiku, dict)
+            and ("ai_enabled" in legacy_tiku or "ai_priority" in legacy_tiku)
+        ):
+            sync_ai_engine_from_tiku(legacy_tiku, get_ai_config_fn=lambda: ai_store)
+
+        ai_engine = ai_store.load().get("engine", {})
         ai_enabled = bool(ai_engine.get("enabled", False))
         ai_priority = ai_engine.get("priority", "local_ocs_ai")
         if ai_priority not in VALID_PRIORITIES:
             ai_priority = "local_ocs_ai"
         data["aiEngine"] = {"enabled": ai_enabled, "priority": ai_priority}
-        settings = data.get("settings")
         if isinstance(settings, dict) and isinstance(settings.get("tiku_config"), dict):
             tiku = dict(settings["tiku_config"])
             tiku["ai_enabled"] = ai_enabled

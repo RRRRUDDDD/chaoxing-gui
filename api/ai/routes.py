@@ -55,20 +55,11 @@ def _extract_agent_chat_kwargs(ctx: _RpcContext, params: Dict[str, Any]) -> Dict
     }
 
 
-def _save_config(cfg_store, server, params: Dict[str, Any], chaoxing_bridge=None) -> Dict[str, Any]:
+def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     if "config" in params and isinstance(params["config"], dict):
         saved = cfg_store.save(params["config"])
     else:
         saved = cfg_store.update(params)
-    # Keep web_config.json tiku_config ai_enabled/ai_priority synchronized with ai_config.json
-    if chaoxing_bridge is not None and hasattr(chaoxing_bridge, "sync_tiku_ai_settings"):
-        try:
-            chaoxing_bridge.sync_tiku_ai_settings(
-                ai_enabled=bool(saved["engine"].get("enabled", False)),
-                ai_priority=saved["engine"].get("priority"),
-            )
-        except Exception as exc:
-            logger.warning("同步题库协同配置到 Web 配置失败: {}", redact(exc))
     # Sync local server state if enabled flag/port changed
     desired_running = bool(saved["engine"].get("localServerEnabled", False))
     desired_port = int(saved["engine"].get("localServerPort", 3005))
@@ -215,7 +206,7 @@ RPC_HANDLERS: Dict[str, RpcHandler] = {
         "searchProviders": SEARCH_PROVIDERS_META,
         "server": c.server.status(),
     },
-    "config.save": lambda c, p: _save_config(c.cfg_store, c.server, p, chaoxing_bridge=c.chaoxing_bridge),
+    "config.save": lambda c, p: _save_config(c.cfg_store, c.server, p),
     "config.summary": lambda c, _p: {
         "summary": c.cfg_store.summary_stats(),
         "stats": c.db.get_stats(),

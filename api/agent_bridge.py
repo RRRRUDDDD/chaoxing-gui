@@ -6,7 +6,6 @@ AI Agent 进程内超星业务桥接器
 任务启动与恢复直接复用 `api/web_tasks.py` 服务层。
 """
 from api import web_tasks
-from api.ai.config import VALID_PRIORITIES
 from api.exceptions import LoginError
 
 
@@ -265,21 +264,6 @@ class ChaoxingAgentBridge:
             stored["settings"] = settings
             self._get_save_web_config()(stored)
         return self.get_web_settings()
-
-    def sync_tiku_ai_settings(self, *, ai_enabled=None, ai_priority=None):
-        if ai_enabled is None and ai_priority is None:
-            return
-        with self._config_lock:
-            stored = self._get_load_web_config()()
-            settings = dict(stored.get("settings") or {})
-            tiku = dict(settings.get("tiku_config") or {})
-            if ai_enabled is not None:
-                tiku["ai_enabled"] = bool(ai_enabled)
-            if isinstance(ai_priority, str) and ai_priority in VALID_PRIORITIES:
-                tiku["ai_priority"] = ai_priority
-            settings["tiku_config"] = tiku
-            stored["settings"] = settings
-            self._get_save_web_config()(stored)
 
 
 _ChaoxingAgentBridge = ChaoxingAgentBridge

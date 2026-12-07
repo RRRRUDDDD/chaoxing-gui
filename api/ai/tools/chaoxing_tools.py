@@ -413,15 +413,6 @@ def _handle_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dic
 
     updated_web = ctx.chaoxing_bridge.update_web_settings(web_patch) if web_patch else None
     updated_ai = ctx.config_store.update(ai_patch) if ai_patch else None
-    if (
-        updated_ai
-        and hasattr(ctx.chaoxing_bridge, "sync_tiku_ai_settings")
-        and ("enabled" in engine_patch or "priority" in engine_patch)
-    ):
-        ctx.chaoxing_bridge.sync_tiku_ai_settings(
-            ai_enabled=updated_ai["engine"]["enabled"] if "enabled" in engine_patch else None,
-            ai_priority=updated_ai["engine"]["priority"] if "priority" in engine_patch else None,
-        )
     effects.append({"type": "config_changed"})
     return {
         "ok": True,
