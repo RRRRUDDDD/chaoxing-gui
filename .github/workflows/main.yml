@@ -48,6 +48,10 @@ jobs:
         run: |
           python -m pip install -r requirements-test.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Lint Python (ruff)
+        run: |
+          python -m ruff check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run first-party regression tests
         env:
           PYTHONUTF8: "1"
@@ -72,6 +76,10 @@ jobs:
           npm --prefix web ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix desktop ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Lint frontend
+        run: |
+          npm --prefix web run lint
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test frontend behavior
         run: |

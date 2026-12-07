@@ -1,6 +1,5 @@
 """Tests for api.paths data_dir resolution (the one production module with no dedicated test)."""
 
-import importlib
 import os
 import sys
 import tempfile

@@ -13,13 +13,10 @@ from api import course_tool_tasks as tasks
 from api.homework import (
     DEFAULT_FALSE_LIST,
     DEFAULT_TRUE_LIST,
-    FORCED_SAVE_ONLY_PY_FLAG,
-    FORCED_SAVE_STATUS,
     SAVE_ONLY_PY_FLAG,
     SAVE_STATUS,
     SUBMIT_PY_FLAG,
     HomeworkService,
-    apply_solved_answers_to_homework,
     build_homework_payload,
     build_save_only_payload,
     extract_work_list_target,

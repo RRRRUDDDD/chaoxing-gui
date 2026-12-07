@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import csv
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from difflib import SequenceMatcher
 import io
 import json

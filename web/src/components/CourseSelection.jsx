@@ -70,9 +70,12 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
   const savedSnapshotRef = useRef(savedSnapshot);
   const lastSyncedAiTsRef = useRef(0);
   const lastConfigSyncVersionRef = useRef(configSyncVersion);
-  settingsRef.current = settings;
-  selectedCoursesRef.current = selectedCourses;
-  savedSnapshotRef.current = savedSnapshot;
+
+  useEffect(() => {
+    settingsRef.current = settings;
+    selectedCoursesRef.current = selectedCourses;
+    savedSnapshotRef.current = savedSnapshot;
+  }, [settings, selectedCourses, savedSnapshot]);
 
   useEffect(() => {
     if (preview) return () => { saveController.current?.abort(); };

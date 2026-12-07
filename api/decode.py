@@ -32,7 +32,6 @@ from api.question_images import (
     extract_image_text_with_meta,
     extract_latex_formula,
 )
-from api.config import GlobalConst as gc
 from api.session import get_current_session
 from api.vision_ocr import (
     OCRResult,

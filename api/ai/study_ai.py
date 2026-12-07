@@ -8,7 +8,6 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from api.answer_check import match_answer
-from api.privacy import redact
 from api.ai.agent_tools import run_agent_loop
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB, normalize_for_match
