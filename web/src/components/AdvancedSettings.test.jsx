@@ -7,14 +7,11 @@ vi.mock('../lib/desktopBridge', () => ({
   isTauriDesktop: () => bridge.tauri,
 }));
 import { TikuSettings, AppSettings, CloseActionSetting } from './AdvancedSettings';
-import { THEME_STORAGE_KEY, resetThemeStore } from '../lib/theme';
 
 afterEach(() => {
   cleanup();
   bridge.tauri = false;
   localStorage.clear();
-  delete document.documentElement.dataset.theme;
-  resetThemeStore();
   vi.useRealTimers();
 });
 
@@ -175,18 +172,12 @@ it('requires 3s confirmation before enabling shutdown-on-complete and disables d
   expect(changed).toHaveBeenLastCalledWith({ shutdown_on_complete: false });
 });
 
-it('renders theme controls in app settings and switches document theme', () => {
-  window.matchMedia = vi.fn(() => ({ matches: false }));
+it('does not render a duplicate theme section inside app settings', () => {
   render(<AppSettings settings={{}} onChange={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: '展开应用设置' }));
 
-  fireEvent.click(screen.getByRole('button', { name: '暗色' }));
-  expect(document.documentElement.dataset.theme).toBe('dark');
-  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
-
-  fireEvent.click(screen.getByRole('button', { name: '浅色' }));
-  expect(document.documentElement.dataset.theme).toBe('light');
-  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+  expect(screen.queryByText('外观主题')).toBeNull();
+  expect(screen.queryByRole('group', { name: /外观主题/ })).toBeNull();
 });
 
 it('renders the AI question bank entry inside app settings when handler is provided', () => {

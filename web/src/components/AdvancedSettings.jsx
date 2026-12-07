@@ -7,9 +7,8 @@ import NumberInput from './ui/NumberInput';
 import ConfirmDialog from './ui/ConfirmDialog';
 import SettingsDisclosure from './SettingsDisclosure';
 import ExternalLink from './ExternalLink';
-import ThemeToggle from './ThemeToggle';
 import { updateTikuSettings } from '../lib/courseSelection';
-import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2, SunMoon } from 'lucide-react';
+import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2 } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { updateLabels } from '../lib/uiText';
 import { useDesktopUpdate } from '../lib/updateContext';
@@ -409,11 +408,6 @@ export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }
       summary={shutdownEnabled ? { text: '完成后关机', cls: 'bg-warning/10 text-warning-ink' } : undefined}
     >
       <div className="space-y-5">
-        <section className="rounded-xl border border-line p-4">
-          <SectionHeader icon={SunMoon} title="外观主题" description="切换浅色、暗色或跟随系统外观偏好" />
-          <ThemeToggle compact={false} />
-        </section>
-
         {onOpenAI && (
           <section className="rounded-xl border border-line p-4">
             <SectionHeader icon={Sparkles} title="AI 题库与工作台" description="管理 AI 模型、本地题库、错题复习与学习工作台" />
