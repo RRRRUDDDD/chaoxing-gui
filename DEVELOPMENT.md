@@ -67,8 +67,10 @@ CLI 的 `-l` 参数接受逗号分隔的课程 ID。**CLI 未指定课程列表�
 ```powershell
 python -m venv .venv-test
 .\.venv-test\Scripts\python.exe -m pip install -r requirements-test.txt
+.\.venv-test\Scripts\python.exe -m ruff check .
 .\.venv-test\Scripts\python.exe -m unittest discover -s tests -v
 npm --prefix web ci
+npm --prefix web run lint
 npm --prefix web test
 npm --prefix web run build
 npm --prefix desktop ci
