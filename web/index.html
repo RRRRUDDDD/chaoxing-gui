@@ -7,9 +7,26 @@
     <meta name="description" content="超星学习通自动化学习助手" />
     <link rel="icon" type="image/png" href="/logo.png" />
     <style>
-      /* 防闪白:与 index.css 背景一致 */
-      html { background: #f7f8fa; }
+      /* 防闪白:与 index.css 浅色/暗色画布底色一致 */
+      html { background: #f7f8fa; color-scheme: light; }
+      html[data-theme="dark"] { background: #11151e; color-scheme: dark; }
     </style>
+    <script>
+      (function () {
+        try {
+          var stored = window.localStorage.getItem('chaoxing_theme_preference');
+          var pref = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+          var isDark = pref === 'dark'
+            || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var theme = isDark ? 'dark' : 'light';
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'light';
+          document.documentElement.style.colorScheme = 'light';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

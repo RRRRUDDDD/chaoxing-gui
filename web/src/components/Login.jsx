@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import Button from './ui/Button';
 import Input from './ui/Input';
 import Label from './ui/Label';
+import ThemeToggle from './ThemeToggle';
 import { LogIn, Loader2, KeyRound, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import api from '../api/axios';
 import { sessionStore } from '../lib/sessionStore';
@@ -83,7 +84,10 @@ const Login = ({ onLoginSuccess }) => {
   const errId = 'login-error';
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-canvas px-[clamp(1rem,4vw,4rem)] py-[clamp(2.5rem,7vh,5rem)]">
+    <main className="relative flex min-h-screen items-center justify-center bg-canvas px-[clamp(1rem,4vw,4rem)] py-[clamp(2.5rem,7vh,5rem)]">
+      <div className="absolute right-4 top-4">
+        <ThemeToggle />
+      </div>
       <div className="w-full max-w-[clamp(400px,32vw,520px)] animate-pop-in">
         {/* 品牌区 */}
         <div className="mb-8 flex flex-col items-center text-center">

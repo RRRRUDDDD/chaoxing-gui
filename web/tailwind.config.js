@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: ['selector', '[data-theme="dark"]'],
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -12,6 +13,7 @@ export default {
         body: "hsl(var(--body))",
         faint: "hsl(var(--faint))",
         canvas: "hsl(var(--canvas))",
+        surface: "hsl(var(--surface))",
         soft: "hsl(var(--soft))",
         line: "hsl(var(--line))",
         brand: {
@@ -24,8 +26,8 @@ export default {
         warning: { DEFAULT: "hsl(var(--warning))", ink: "hsl(var(--warning-ink))" },
       },
       boxShadow: {
-        card: '0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 3px 0 rgb(16 24 40 / 0.06)',
-        lift: '0 4px 8px -2px rgb(16 24 40 / 0.08), 0 2px 4px -2px rgb(16 24 40 / 0.04)',
+        card: 'var(--shadow-card)',
+        lift: 'var(--shadow-lift)',
       },
       spacing: {
         '4.5': '1.125rem',

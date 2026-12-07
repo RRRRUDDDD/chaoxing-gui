@@ -8,6 +8,7 @@ import CourseToolSettings, {
   TaskTypePicker, courseToolLabels, parseReadUrls, validateReadUrlOptions, validateVisits,
 } from './CourseToolSettings';
 import RepositoryLink from './RepositoryLink';
+import ThemeToggle from './ThemeToggle';
 import {
   BookOpen, SlidersHorizontal, LogOut, Play, Loader2,
   Check, Search, GraduationCap, AlertCircle, BookX, Bot,
@@ -347,6 +348,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                 <Bot className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
+            <ThemeToggle />
             <RepositoryLink />
             {userInfo?.username && (
               <span className="hidden font-mono text-xs text-faint sm:inline tnum">

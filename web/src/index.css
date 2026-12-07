@@ -4,11 +4,13 @@
 
 @layer base {
   :root {
-    /* 现代工具风 · 石墨蓝灰 */
+    color-scheme: light;
+    /* 现代工具风 · 石墨蓝灰（浅色） */
     --ink: 220 25% 12%;        /* 主文字 #171C26 */
     --body: 220 14% 34%;       /* 正文 */
     --faint: 220 10% 42%;      /* 次级文字 */
     --canvas: 220 20% 98%;     /* 页面底 #F7F8FA */
+    --surface: 0 0% 100%;      /* 卡片/浮层面 #FFFFFF */
     --soft: 220 16% 96%;       /* 次级面/悬停面 */
     --line: 220 14% 90%;       /* 分隔线 #E2E5EA */
     --brand: 221 78% 48%;      /* 品牌蓝 */
@@ -19,6 +21,30 @@
     --warning: 36 80% 44%;
     --success-ink: 152 58% 27%;
     --warning-ink: 32 85% 28%;
+    --shadow-card: 0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 3px 0 rgb(16 24 40 / 0.06);
+    --shadow-lift: 0 4px 8px -2px rgb(16 24 40 / 0.08), 0 2px 4px -2px rgb(16 24 40 / 0.04);
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    /* 现代工具风 · 石墨蓝灰（暗色） */
+    --ink: 220 20% 94%;        /* 主文字 #ECEFF4 */
+    --body: 220 14% 78%;       /* 正文 #BFC6D2 */
+    --faint: 220 10% 60%;      /* 次级文字 #8E97A6 */
+    --canvas: 222 24% 9%;      /* 页面底 #11151E */
+    --surface: 222 22% 13%;    /* 卡片/浮层面 #1A202C */
+    --soft: 222 20% 18%;       /* 次级面/悬停面 #252D3D */
+    --line: 222 16% 24%;       /* 分隔线 #333C4D */
+    --brand: 217 90% 64%;      /* 品牌蓝 */
+    --brand-dark: 217 90% 56%;
+    --brand-soft: 221 45% 20%;
+    --success: 152 55% 46%;
+    --danger: 0 74% 62%;
+    --warning: 38 86% 56%;
+    --success-ink: 152 62% 66%;
+    --warning-ink: 40 90% 68%;
+    --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.35), 0 1px 3px 0 rgb(0 0 0 / 0.4);
+    --shadow-lift: 0 10px 24px -4px rgb(0 0 0 / 0.5), 0 4px 10px -2px rgb(0 0 0 / 0.4);
   }
 
   * {
@@ -31,6 +57,8 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     scroll-behavior: smooth;
+    background-color: hsl(var(--canvas));
+    transition: background-color 200ms ease, color 200ms ease;
   }
 
   body {
@@ -38,6 +66,22 @@
     min-width: 320px;
     min-height: 100vh;
     overflow-x: hidden;
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  :root[data-theme-transition="true"] *,
+  :root[data-theme-transition="true"] *::before,
+  :root[data-theme-transition="true"] *::after {
+    transition:
+      background-color 200ms ease,
+      border-color 200ms ease,
+      color 200ms ease,
+      box-shadow 200ms ease !important;
+  }
+
+  :root[data-theme="dark"] select option {
+    background-color: hsl(var(--surface));
+    color: hsl(var(--ink));
   }
 
   #root,
@@ -85,6 +129,64 @@
       scroll-behavior: auto !important;
     }
   }
+}
+
+/* 暗色模式下将历史浅色卡片/浅色徽标类平滑映射到暗色语义色板，避免刺眼白块 */
+:root[data-theme="dark"] .bg-white {
+  background-color: hsl(var(--surface));
+}
+:root[data-theme="dark"] .bg-white\/95 {
+  background-color: hsl(var(--surface) / 0.95);
+}
+:root[data-theme="dark"] .bg-white\/85 {
+  background-color: hsl(var(--surface) / 0.85);
+}
+:root[data-theme="dark"] .bg-white\/80 {
+  background-color: hsl(var(--surface) / 0.8);
+}
+:root[data-theme="dark"] .bg-white\/70 {
+  background-color: hsl(var(--surface) / 0.7);
+}
+:root[data-theme="dark"] .bg-slate-100 {
+  background-color: hsl(var(--soft));
+}
+:root[data-theme="dark"] .bg-amber-50,
+:root[data-theme="dark"] .bg-amber-100 {
+  background-color: hsl(var(--warning) / 0.16);
+}
+:root[data-theme="dark"] .bg-emerald-50,
+:root[data-theme="dark"] .bg-emerald-100 {
+  background-color: hsl(var(--success) / 0.16);
+}
+:root[data-theme="dark"] .bg-blue-100,
+:root[data-theme="dark"] .bg-indigo-50 {
+  background-color: hsl(var(--brand) / 0.18);
+}
+:root[data-theme="dark"] .text-slate-600,
+:root[data-theme="dark"] .text-slate-700 {
+  color: hsl(var(--body));
+}
+:root[data-theme="dark"] .text-amber-700,
+:root[data-theme="dark"] .text-amber-800 {
+  color: hsl(var(--warning-ink));
+}
+:root[data-theme="dark"] .text-emerald-700,
+:root[data-theme="dark"] .text-emerald-800 {
+  color: hsl(var(--success-ink));
+}
+:root[data-theme="dark"] .text-blue-800 {
+  color: hsl(var(--brand));
+}
+:root[data-theme="dark"] .border-slate-200\/80 {
+  border-color: hsl(var(--line));
+}
+:root[data-theme="dark"] .border-amber-200\/70,
+:root[data-theme="dark"] .border-amber-300 {
+  border-color: hsl(var(--warning) / 0.35);
+}
+:root[data-theme="dark"] .border-emerald-200\/70,
+:root[data-theme="dark"] .border-emerald-300 {
+  border-color: hsl(var(--success) / 0.35);
 }
 
 /* Hidden panels retain React drafts but never participate in focus or layout. */
