@@ -4,10 +4,12 @@ import Input from './ui/Input';
 import Label from './ui/Label';
 import Select from './ui/Select';
 import NumberInput from './ui/NumberInput';
+import ConfirmDialog from './ui/ConfirmDialog';
 import SettingsDisclosure from './SettingsDisclosure';
 import ExternalLink from './ExternalLink';
+import ThemeToggle from './ThemeToggle';
 import { updateTikuSettings } from '../lib/courseSelection';
-import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2 } from 'lucide-react';
+import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2, SunMoon } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { updateLabels } from '../lib/uiText';
 import { useDesktopUpdate } from '../lib/updateContext';
@@ -23,15 +25,28 @@ const SectionHeader = ({ icon: Icon, title, description }) => (
   </div>
 );
 
+function normalizeTikuSubmitMode(value) {
+  if (value === true || value === 1) return 'auto';
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text === 'auto' || text === 'true' || text === '1' || text === 'yes') return 'auto';
+  if (text === 'review') return 'review';
+  return 'save';
+}
+
 // 折叠标题上的题库状态摘要：让用户不必展开也能知道当前配置形态。
 export function tikuStatusSummary(tiku = {}) {
   const hasOcs = typeof tiku.config === 'string' && tiku.config.trim() !== '';
   const hasAI = tiku.ai_enabled === true || String(tiku.ai_enabled) === 'true';
   if (!hasOcs && !hasAI) return { text: '未配置', cls: 'bg-warning/10 text-warning-ink' };
   const suffix = hasAI ? (hasOcs ? 'AI+OCS' : 'AI 题库') : '';
-  return String(tiku.submit) === 'true'
-    ? { text: suffix ? `${suffix} · 自动提交` : '自动提交', cls: 'bg-brand-soft text-brand' }
-    : { text: suffix ? `${suffix} · 仅保存` : '仅保存答案', cls: 'bg-soft text-body' };
+  const mode = normalizeTikuSubmitMode(tiku.submit);
+  if (mode === 'auto') {
+    return { text: suffix ? `${suffix} · 自动提交` : '自动提交', cls: 'bg-brand-soft text-brand' };
+  }
+  if (mode === 'review') {
+    return { text: suffix ? `${suffix} · 人工核验` : '人工核验', cls: 'bg-warning/10 text-warning-ink' };
+  }
+  return { text: suffix ? `${suffix} · 仅保存` : '仅保存答案', cls: 'bg-soft text-body' };
 }
 
 // Desktop-only: window close action + current version + manual update check.
@@ -146,13 +161,27 @@ export const CloseActionSetting = () => {
   );
 };
 
-// 答题设置：仅自动学习使用，标题携带“未配置 / 仅保存答案 / 自动提交”状态。
+// 答题设置：仅自动学习使用，标题携带“未配置 / 仅保存答案 / 人工核验 / 自动提交”状态。
 export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) => {
+  const [pendingAutoSubmit, setPendingAutoSubmit] = useState(null);
   const handleTikuChange = (field, value) => onChange(updateTikuSettings(settings, field, value));
   const summary = tikuStatusSummary(settings.tiku_config);
   const aiEnabled = settings.tiku_config?.ai_enabled === true || String(settings.tiku_config?.ai_enabled) === 'true';
+  const submitMode = normalizeTikuSubmitMode(settings.tiku_config?.submit);
+  const handleSubmitModeChange = (next) => {
+    if ((next === 'true' || next === 'auto') && submitMode !== 'auto') {
+      setPendingAutoSubmit(next);
+      return;
+    }
+    handleTikuChange('submit', next);
+  };
+  const autoRetryEnabled = settings.tiku_config?.auto_retry_on_fail === true
+    || String(settings.tiku_config?.auto_retry_on_fail).toLowerCase() === 'true';
+  const rawMaxRetry = Number(settings.tiku_config?.max_retry_attempts ?? 1);
+  const maxRetryAttempts = Number.isFinite(rawMaxRetry) ? Math.max(1, Math.min(2, Math.trunc(rawMaxRetry))) : 1;
 
   return (
+    <>
     <SettingsDisclosure title="答题设置" icon={Database} summary={summary}>
       <div className="space-y-4">
         <div className="rounded-xl border border-brand/20 bg-brand-soft/40 p-3.5 space-y-2.5">
@@ -240,10 +269,16 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="tiku-submit">自动提交答题</Label>
-          <Select id="tiku-submit" value={settings.tiku_config?.submit || 'false'} onChange={(e) => handleTikuChange('submit', e.target.value)}>
-            <option value="false">仅保存，不提交</option>
-            <option value="true">达到覆盖率后自动提交</option>
+          <Select id="tiku-submit" value={submitMode} onChange={(e) => handleSubmitModeChange(e.target.value)}>
+            <option value="save">仅保存，不提交</option>
+            <option value="review">人工核验后提交</option>
+            <option value="auto">达到覆盖率后自动提交</option>
           </Select>
+          {submitMode === 'review' && (
+            <p className="text-xs leading-relaxed text-faint">
+              答题完成后将暂停并弹出核验抽屉，支持逐题修改答案并选择回写本地 SQLite 纠错表，再决定确认提交、仅保存或跳过。
+            </p>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
@@ -272,14 +307,80 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
             />
           </div>
         </div>
+        <section className="rounded-xl border border-line bg-soft/40 p-3.5 space-y-3" aria-label="批改反馈重做与分批设置">
+          <div className="space-y-1">
+            <h4 className="text-[13px] font-semibold text-ink">批改反馈重做与分批答题</h4>
+            <p className="text-[11px] leading-snug text-faint">
+              配置不及格测验的批改反馈自动重做策略，以及内置 AI 批量答题的每批题数。
+            </p>
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="tiku-auto-retry" className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-body">
+              <input
+                id="tiku-auto-retry"
+                type="checkbox"
+                className="h-4 w-4 accent-brand"
+                checked={autoRetryEnabled}
+                onChange={(e) => handleTikuChange('auto_retry_on_fail', e.target.checked)}
+              />
+              测验未及格自动重做
+            </label>
+            <p className="text-[11px] leading-relaxed text-faint">
+              默认关闭。开启后仅在提交测验判定不及格且平台允许重做时触发：锁定已答对题目、排除已错选项并对半对多选施加超集约束。
+            </p>
+            {autoRetryEnabled && (
+              <div className="space-y-1.5 pt-1">
+                <Label htmlFor="tiku-max-retry">最大重做次数</Label>
+                <Select
+                  id="tiku-max-retry"
+                  value={String(maxRetryAttempts)}
+                  onChange={(e) => handleTikuChange('max_retry_attempts', Number(e.target.value))}
+                >
+                  <option value="1">1 次（推荐）</option>
+                  <option value="2">2 次（上限）</option>
+                </Select>
+              </div>
+            )}
+          </div>
+          <div className="border-t border-line pt-3 space-y-1.5">
+            <Label htmlFor="tiku-batch-size">AI 分批答题题数</Label>
+            <NumberInput
+              id="tiku-batch-size"
+              onValidityChange={(valid) => onFieldValidity?.('tiku-batch-size', valid)}
+              min={1}
+              max={20}
+              step="1"
+              value={settings.tiku_config?.batch_size ?? 5}
+              onValueChange={(value) => handleTikuChange('batch_size', value)}
+              hint="1–20 题/批，默认 5；共享阅读材料同批只发送一次"
+            />
+          </div>
+        </section>
       </div>
     </SettingsDisclosure>
+    <ConfirmDialog
+      open={pendingAutoSubmit !== null}
+      title="确认开启自动提交测验"
+      message={'开启后，当章节测验题库覆盖率达到设定阈值时将直接向学习通正式提交试卷（交卷后通常不可撤回）。\n\n请确认题库与覆盖率配置可靠，避免误交低分测验。'}
+      confirmLabel="确认开启"
+      cancelLabel="保持原设置"
+      readSeconds={3}
+      variant="danger"
+      onConfirm={() => {
+        const next = pendingAutoSubmit;
+        setPendingAutoSubmit(null);
+        if (next !== null) handleTikuChange('submit', next);
+      }}
+      onCancel={() => setPendingAutoSubmit(null)}
+    />
+    </>
   );
 };
 
 // 应用设置：AI 题库工作台入口、通知、完成后关机与窗口关闭行为，与本次执行的功能无关，任何任务类型下都可配置。
 export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }) => {
   const shutdownEnabled = settings.shutdown_on_complete === true;
+  const [confirmingShutdown, setConfirmingShutdown] = useState(false);
   const handleNotificationChange = (field, value) => {
     onChange({
       ...settings,
@@ -290,6 +391,10 @@ export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }
     });
   };
   const handleShutdownChange = (checked) => {
+    if (checked && !shutdownEnabled) {
+      setConfirmingShutdown(true);
+      return;
+    }
     onChange({
       ...settings,
       shutdown_on_complete: checked,
@@ -297,12 +402,18 @@ export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }
   };
 
   return (
+    <>
     <SettingsDisclosure
       title="应用设置"
       icon={Settings2}
       summary={shutdownEnabled ? { text: '完成后关机', cls: 'bg-warning/10 text-warning-ink' } : undefined}
     >
       <div className="space-y-5">
+        <section className="rounded-xl border border-line p-4">
+          <SectionHeader icon={SunMoon} title="外观主题" description="切换浅色、暗色或跟随系统外观偏好" />
+          <ThemeToggle compact={false} />
+        </section>
+
         {onOpenAI && (
           <section className="rounded-xl border border-line p-4">
             <SectionHeader icon={Sparkles} title="AI 题库与工作台" description="管理 AI 模型、本地题库、错题复习与学习工作台" />
@@ -400,5 +511,23 @@ export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }
         {isTauriDesktop() && <CloseActionSetting />}
       </div>
     </SettingsDisclosure>
+    <ConfirmDialog
+      open={confirmingShutdown}
+      title="确认开启完成后自动关机"
+      message={'开启后，刷取任务完成或部分完成时系统将启动 60 秒关机倒计时并关闭计算机，请提前保存其他软件中未保存的工作。\n\n倒计时期间可在进度页取消关机；手动停止或任务异常不会触发关机。'}
+      confirmLabel="确认开启"
+      cancelLabel="取消"
+      readSeconds={3}
+      variant="warning"
+      onConfirm={() => {
+        setConfirmingShutdown(false);
+        onChange({
+          ...settings,
+          shutdown_on_complete: true,
+        });
+      }}
+      onCancel={() => setConfirmingShutdown(false)}
+    />
+    </>
   );
 };

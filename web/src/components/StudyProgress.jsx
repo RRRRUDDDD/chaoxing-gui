@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Button from './ui/Button';
 import CountUp from './CountUp';
 import RepositoryLink from './RepositoryLink';
+import ThemeToggle from './ThemeToggle';
 import ExecutionLog from './ExecutionLog';
 import CourseToolProgress, { formatToolAmount } from './CourseToolProgress';
 import { courseToolLabels } from './CourseToolSettings';
 import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
 import { ActiveVideoJobs, CourseDetailsList } from './ProgressSections';
+import QuizReviewDrawer from './QuizReviewDrawer';
 import {
   Loader2, ArrowLeft, CheckCircle2, AlertCircle,
   Play, Clock, ChevronDown, MonitorPlay,
-  StopCircle, Power, Bot,
+  StopCircle, Power, Bot, ClipboardCheck,
 } from 'lucide-react';
 import api from '../api/axios';
 import { isTerminalStatus, startTaskPolling } from '../lib/taskPolling';
@@ -66,6 +68,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   const [stopError, setStopError] = useState('');
   const [cancellingShutdown, setCancellingShutdown] = useState(false);
   const [cancelShutdownError, setCancelShutdownError] = useState('');
+  const [minimizedReviewId, setMinimizedReviewId] = useState(null);
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewError, setReviewError] = useState('');
   const stopConfirmTimer = useRef(null);
   const cancelShutdownController = useRef(null);
   const actionGeneration = useRef(0);
@@ -160,6 +165,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
 
     switch (taskStatus.status) {
       case 'running':
+        if (taskStatus.pending_quiz_review && !stopPending) {
+          return { text: '等待核验', cls: 'text-warning-ink', icon: ClipboardCheck };
+        }
         return stopPending
           ? { text: '正在停止', cls: 'text-faint', icon: Loader2 }
           : { text: isToolTask ? '执行中' : '学习中', cls: 'text-brand', icon: Play };
@@ -203,6 +211,48 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   const shutdownCancelled = !missing && shutdownInfo?.state === 'cancelled';
   const shutdownFailed = !missing && shutdownInfo?.state === 'failed';
   const shutdownArmed = !missing && !terminal && taskStatus?.shutdown_on_complete === true && !shutdownCancelled;
+  const pendingQuizReview = !preview && !missing && !terminal ? (taskStatus?.pending_quiz_review || null) : null;
+  const reviewDrawerOpen = !!pendingQuizReview && minimizedReviewId !== (pendingQuizReview.review_id || 'pending');
+
+  const handleQuizReviewDecision = useCallback(async ({ action, editedAnswers, saveCorrections }) => {
+    if (!pendingQuizReview || submittingReview || !taskId) return;
+    const generation = actionGeneration.current;
+    setSubmittingReview(true);
+    setReviewError('');
+    try {
+      const response = await api.post(`/task/${encodeURIComponent(taskId)}/quiz-review`, {
+        username: username || '',
+        action,
+        review_id: pendingQuizReview.review_id || undefined,
+        editedAnswers: editedAnswers || {},
+        saveCorrections: Boolean(saveCorrections),
+      });
+      if (generation !== actionGeneration.current) return;
+      if (!response.data?.status) {
+        throw new Error(response.data?.msg || '提交核验结果失败，请重试');
+      }
+      setMinimizedReviewId(null);
+      setTaskStatus((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        delete next.pending_quiz_review;
+        callbacks.current.onStatus?.(next);
+        return next;
+      });
+    } catch (error) {
+      if (generation !== actionGeneration.current) return;
+      if (error?.response?.status === 404) {
+        setMissing(true);
+        callbacks.current.onMissing?.();
+        return;
+      }
+      setReviewError(error?.response?.data?.msg || error?.message || '提交核验结果失败，请重试');
+    } finally {
+      if (generation === actionGeneration.current) {
+        setSubmittingReview(false);
+      }
+    }
+  }, [pendingQuizReview, submittingReview, taskId, username]);
 
   const handleCancelShutdown = useCallback(async () => {
     if (preview || actionsDisabled || cancellingShutdown || !username || !taskId) return;
@@ -282,6 +332,7 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
                 <Bot className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
+            <ThemeToggle />
             <RepositoryLink />
             {canStop && (
               <Button
@@ -332,6 +383,30 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
         )}
         {stopPending && taskStatus?.status === 'running' && (
           <p role="status" className="mb-5 rounded-xl bg-brand-soft px-5 py-4 text-sm text-body">已请求停止，正在结束进行中的任务点…</p>
+        )}
+        {pendingQuizReview && (
+          <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/35 bg-warning/10 px-5 py-3.5 animate-fade-in">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <ClipboardCheck className="mt-0.5 h-4.5 w-4.5 shrink-0 text-warning-ink" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-ink">章节测验等待人工核验</p>
+                <p className="mt-0.5 text-xs text-body">
+                  {pendingQuizReview.course_name}
+                  {pendingQuizReview.chapter_name ? ` · ${pendingQuizReview.chapter_name}` : ''}
+                  {` · 覆盖率 ${pendingQuizReview.cover_rate ?? 0}%`}
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => {
+                setReviewError('');
+                setMinimizedReviewId(null);
+              }}
+            >
+              打开核验抽屉
+            </Button>
+          </div>
         )}
         {shutdownScheduled && (
           <ScheduledShutdownBanner
@@ -582,6 +657,16 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
           </div>
         </div>
       </main>
+      {reviewDrawerOpen && (
+        <QuizReviewDrawer
+          key={pendingQuizReview.review_id || 'pending'}
+          review={pendingQuizReview}
+          submitting={submittingReview}
+          error={reviewError}
+          onSubmitDecision={handleQuizReviewDecision}
+          onMinimize={() => setMinimizedReviewId(pendingQuizReview.review_id || 'pending')}
+        />
+      )}
     </div>
   );
 };

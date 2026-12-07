@@ -28,9 +28,21 @@ it('compares selection as a set and settings by value', () => {
 
 it('keeps wrapper and subscription keys when saving edited tiku settings', () => {
   const wrappers = [{ name: 'bank', url: 'https://example.test/search', handler: 'return r => r.answer' }];
-  const settings = { tiku_config: { wrappers, subscription: 'https://example.test/list.json', delay: 1 } };
+  const settings = {
+    tiku_config: {
+      wrappers,
+      subscription: 'https://example.test/list.json',
+      delay: 1,
+      auto_retry_on_fail: true,
+      max_retry_attempts: 2,
+      batch_size: 8,
+    },
+  };
   const updated = updateTikuSettings(settings, 'delay', 2);
   expect(updated.tiku_config.wrappers).toBe(wrappers);
   expect(updated.tiku_config.subscription).toBe('https://example.test/list.json');
   expect(updated.tiku_config.delay).toBe(2);
+  expect(updated.tiku_config.auto_retry_on_fail).toBe(true);
+  expect(updated.tiku_config.max_retry_attempts).toBe(2);
+  expect(updated.tiku_config.batch_size).toBe(8);
 });

@@ -53,10 +53,22 @@ export function configSnapshot(settings, username, selectedCourses) {
   }));
 }
 
+export function normalizeSubmitMode(value) {
+  if (value === true || value === 1) return 'auto';
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text === 'auto' || text === 'true' || text === '1' || text === 'yes') return 'auto';
+  if (text === 'review') return 'review';
+  return 'save';
+}
+
 export function updateTikuSettings(settings, field, value) {
   const previous = settings.tiku_config || {};
   const next = {};
-  for (const key of ['config', 'submit', 'cover_rate', 'delay', 'true_list', 'false_list', 'verify_ssl', 'wrappers', 'subscription', 'ai_enabled', 'ai_priority']) {
+  for (const key of [
+    'config', 'submit', 'cover_rate', 'delay', 'true_list', 'false_list',
+    'verify_ssl', 'wrappers', 'subscription', 'ai_enabled', 'ai_priority',
+    'auto_retry_on_fail', 'max_retry_attempts', 'batch_size',
+  ]) {
     if (previous[key] !== undefined) next[key] = previous[key];
   }
   return { ...settings, tiku_config: { ...next, [field]: value } };

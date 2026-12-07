@@ -156,7 +156,11 @@ it('puts the task-type choice above the workspace, retitles the page and summari
   // 摘要跟随题库配置状态：填入题库后反映提交方式。
   fireEvent.change(screen.getByLabelText('题库配置'), { target: { value: 'https://example.com/subscription' } });
   expect(screen.getByText('仅保存答案')).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('自动提交答题'), { target: { value: 'true' } });
+  vi.useFakeTimers();
+  fireEvent.change(screen.getByLabelText('自动提交答题'), { target: { value: 'auto' } });
+  act(() => { vi.advanceTimersByTime(3000); });
+  fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+  vi.useRealTimers();
   expect(screen.getByText('自动提交')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '收起答题设置' }));
   expect(screen.getByText('自动提交')).toBeTruthy();

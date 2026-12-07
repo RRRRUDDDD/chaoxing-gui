@@ -46,7 +46,11 @@ describe('shutdown on complete', () => {
     await screen.findByRole('button', { name: /模拟课程一/ });
 
     fireEvent.click(screen.getByRole('button', { name: '展开应用设置' }));
+    vi.useFakeTimers();
     fireEvent.click(screen.getByLabelText('刷取任务完成后自动关机'));
+    act(() => { vi.advanceTimersByTime(3000); });
+    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+    vi.useRealTimers();
 
     fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
     expect(start.mock.lastCall[0].shutdown_on_complete).toBe(true);
@@ -117,7 +121,11 @@ describe('shutdown on complete', () => {
     await screen.findByRole('button', { name: /模拟课程一/ });
 
     fireEvent.click(screen.getByRole('button', { name: '展开应用设置' }));
+    vi.useFakeTimers();
     fireEvent.click(screen.getByLabelText('刷取任务完成后自动关机'));
+    act(() => { vi.advanceTimersByTime(3000); });
+    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+    vi.useRealTimers();
     fireEvent.click(screen.getByRole('radio', { name: '视频时长' }));
     fireEvent.click(screen.getByRole('button', { name: '读取视频列表' }));
 
