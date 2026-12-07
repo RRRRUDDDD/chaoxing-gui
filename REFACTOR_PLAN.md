@@ -153,7 +153,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 > **目标**：解决 SQLite 锁与连接开销、消除双配置同步隐患，并拆解前端最难维护的 3 个千行 AI 页面。
 
-- [ ] **3.1 重构 `api/ai/db.py`（1474 行）：连接管理优化 + 领域 Repository 拆分**
+- [x] **3.1 重构 `api/ai/db.py`（1474 行）：连接管理优化 + 领域 Repository 拆分**
   - **现状问题**：`AIDB._connect()`（`L102-L119`）每次读写都在全局 `RLock` 内 `os.makedirs` → `sqlite3.connect` → `PRAGMA journal_mode=WAL` → `PRAGMA foreign_keys=ON` → `commit` → `close`，完全抵消 WAL 并发读优势；单类 1379 行混杂 7 个领域。
   - **具体改动**：
     1. 初始化期一次性执行 `os.makedirs` 与 `PRAGMA journal_mode=WAL`（设置 `busy_timeout`）。
@@ -161,7 +161,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
     3. 按领域拆分为 `api/ai/repos/`（`folders.py`、`questions.py`、`graph.py`、`sessions.py`、`logs.py`），`AIDB` 作为组合门面保持原有方法签名 100% 兼容。
   - **验收标准**：`test_ai.py`、`test_ai_config.py`、`test_ai_engine.py` 全量在 Windows 上通过（无文件句柄泄漏）。
 
-- [ ] **3.2 收敛双配置文件双向同步（`web_config.json` ↔ `ai_config.json`）**
+- [x] **3.2 收敛双配置文件双向同步（`web_config.json` ↔ `ai_config.json`）**
   - **现状问题**：`ai_enabled`、`ai_priority` 在两个配置文件间有三处双向同步胶水（`app.py:L236-L275, L303-L304`、`api/ai/routes.py:L252-L260`、`api/ai/agent_tools.py:L719-L727`）。
   - **具体改动**：
     1. 明确 `ai_config.json` 为 `ai_enabled` / `ai_priority` 的**单一事实来源**（Single Source of Truth）。
@@ -169,7 +169,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
     3. 删除所有反向同步胶水并补充配置一致性测试。
   - **验收标准**：`test_app.py`、`test_ai_config.py` 与前端设置页测试通过。
 
-- [ ] **3.3 拆分前端 3 个超千行 AI Tab 组件**
+- [x] **3.3 拆分前端 3 个超千行 AI Tab 组件**
   - **现状问题**：`StudyGraphTab.jsx`（1271 行，32 `useState`）、`QuestionBankTab.jsx`（1134 行，31 `useState`）、`ModelSettingsTab.jsx`（1118 行，20 `useState`）高度膨胀；且 `QuestionBankTab.jsx:L99-L110` 在 render 主体中直接调用 `setState`，与 `ModelSettingsTab.jsx:L100-L114` 的 `useEffect + ref` 模式不一致。
   - **具体改动（逐个 Tab 拆，拆一个测一个）**：
     1. **`StudyGraphTab.jsx`**：拆出 `study-graph/layout.js`（纯树布局算法，可写纯函数单测）、`study-graph/GraphCanvas.jsx`（SVG 拖拽缩放画布）、`study-graph/GraphModals.jsx`（节点/边/学科/关联题目弹窗）、`study-graph/FsrsReviewPanel.jsx`。
@@ -210,3 +210,6 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml
 - **2026-12-07 | Phase 2.1**：已将 `api/ai/agent_tools.py`（1541 行）拆分为 `api/ai/tools/` 注册表子包（`registry.py` 统一 `ToolSpec`/`ToolRegistry`/`ToolContext` 声明与分发、`chaoxing_tools.py` 10 项学习通工具、`bank_tools.py` 6 项题库/搜题/刷题工具、`graph_tools.py` 3 项总览/图谱/复习工具、`loop.py` 多步工具循环与 ReAct 兜底解析、`__init__.py` 聚合默认注册表）；`api/ai/agent_tools.py` 收敛为 45 行兼容门面，外部调用零改动。新增 `tests/test_agent_tools_registry.py` 校验 19 个工具 Schema、handler、label、read-only 与 summarizer 完备性及防重注册。验证通过：`test_ai.py`、`test_ai_engine.py`、`test_agent_tools_registry.py`、`test_import_graph.py`、`test_packaging_specs.py` 共 33/33 通过，`uvx ruff check .` 零错误。
 - **2026-12-07 | Phase 2.2**：已将 `api/ai/engine.py`（1602 行）拆分为 `api/ai/prompts.py`（严格保持 `LESSONS.md` §2 题型归一化与系统/用户 Prompt、LLM 输出解析与校验）、`api/ai/voting.py`（多模型并发执行、视觉直答、纠偏重试、总结复核与多数投票）与 `api/ai/batch_solver.py`（题目图片收集、共享材料分组批量作答及自动单题降级）；`api/ai/engine.py` 收敛为 461 行 `AIEngine` 门面并保留全部公共导出与 `call_model` 注入点。验证通过：`test_ai_engine.py`、`test_ai_llm.py`、`test_ai_tiku_adapter.py`、`test_rate_limiter.py`、`test_ai.py`、`test_quiz_fixtures.py`、`test_quiz_retry.py`、`test_import_graph.py` 共 54/54 通过，`uvx ruff check .` 零错误。
 - **2026-12-07 | Phase 2.3**：已将 `api/ai/routes.py` 中每次请求重建的 50 项 `_handlers()` 字典抽取为模块级静态路由表 `RPC_HANDLERS`（按需注入 `_RpcContext`），抽取共享的 `_extract_agent_chat_kwargs()` 合并 `agent.chat` 与 `agent.chat.start` 的重复参数解析，并统一异常日志 `redact()` 脱敏；保留受 `tests/test_ai_config.py` 覆盖且在 `desktop/tests/ipc-contract.test.mjs` 中显式豁免的兼容端点 `POST /api/ai/platforms/discover-models`。Phase 2 全量终验通过：定向测试（`test_ai.py`、`test_ai_config.py`、`test_ocs_server.py`、`test_import_graph.py` 共 26/26、`AIWorkspace.test.jsx` 8/8）全部通过；全量 Python 单测 647/647 通过、`npm --prefix desktop test` 97/97 通过、`uvx ruff check .` 零错误。
+- **2026-12-07 | Phase 3.1**：已将 `api/ai/db.py`（1474 行）重构为 `api/ai/repos/` 子包（`base.py` 线程局部连接池 `DatabaseManager`、初始化期一次性建目录与 `PRAGMA journal_mode=WAL` + `busy_timeout=15000` + `foreign_keys=ON`、读无写锁并发与写事务串行化、`WeakValueDictionary` 线程退出自动回收及 `close()`/`atexit` 全量回收；`helpers.py`、`folders.py`、`questions.py`、`graph.py`、`logs.py`、`sessions.py` 按领域拆分），`api/ai/db.py` 收敛为 284 行兼容门面并同步在 `shutdown_ai_runtime()` 与相关单测中补齐 `close()`。新增 `tests/test_ai_db.py` 专项覆盖 WAL 并发读、连接复用、线程回收与 Windows `TemporaryDirectory` 句柄无泄漏清理。验证通过：`test_ai_db.py`、`test_ai.py`、`test_ai_config.py`、`test_ai_engine.py`、`test_ai_tiku_adapter.py`、`test_agent_tools_registry.py`、`test_quiz_retry.py`、`test_quiz_review.py`、`test_import_graph.py`、`test_packaging_specs.py` 共 56/56 通过，`uvx ruff check .` 零错误。
+- **2026-12-07 | Phase 3.2**：已将 `ai_enabled`/`ai_priority` 收敛为 `ai_config.json` 单一事实来源：`POST /api/config` 通过 `web_tasks.strip_tiku_ai_fields()` 剥离双写副本并直接委托 `AIConfigStore` 更新；`GET /api/config` 在 `ai_config.json` 尚未落盘时保留旧 `web_config.json` 一次性迁移兜底，其余情况动态合入 `aiEngine` 与 `tiku_config`；`resolve_homework_tiku_config()` 过滤旧 `web_config.json` 中残留的 `ai_enabled`/`ai_priority`；彻底删除 `api/agent_bridge.py` (`sync_tiku_ai_settings`)、`api/ai/routes.py` 与 `api/ai/tools/chaoxing_tools.py` 中的反向同步胶水并补充配置一致性与迁移测试。验证通过：`test_app.py`、`test_ai_config.py`、`test_ai.py`、`test_homework.py`、`test_import_graph.py` 共 64/64 通过，`uvx ruff check .` 零错误，前端 `AdvancedSettings.test.jsx` 与 `UiUsability.test.jsx` 共 31/31 通过。
+- **2026-12-07 | Phase 3.3**：已逐个拆解 3 个超千行前端 AI Tab 组件并统一使用 `useEffect + ref + queueMicrotask` 消费导航 `intent`（消除 render 期 `setState` 与 `react-hooks/set-state-in-effect` 告警）：`StudyGraphTab.jsx`（1271→646 行）拆出 `study-graph/layout.js`（新增 `layout.test.js` 4 项纯函数单测）、`GraphCanvas.jsx`、`FsrsReviewPanel.jsx`、`GraphModals.jsx`；`QuestionBankTab.jsx`（1134→706 行）拆出 `question-bank/FolderTreeSidebar.jsx`、`QuestionEditorModal.jsx`、`ImportExportModal.jsx`；`ModelSettingsTab.jsx`（1118→433 行）拆出 `model-settings/ProvidersPanel.jsx`、`RoleRoutingPanel.jsx`、`IntegrationsPanel.jsx`。Phase 3 全量终验通过：`npm --prefix web test` 364/364 通过、`npm --prefix web run lint` 零错误、`npm --prefix web run build` 构建成功、Python 全量单测 651/651 通过、`uvx ruff check .` 零错误、`npm --prefix desktop test` 97/97 通过。
