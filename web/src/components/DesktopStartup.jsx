@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Loader2, RefreshCw, Download } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ChevronDown, Download, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { recheckLabel, updateLabels } from '../lib/uiText';
+import { DesktopUpdateContext, formatBytes } from '../lib/updateContext';
 import Button from './ui/Button';
 
 const phases = new Set(['starting', 'ready', 'stopping', 'stopped', 'failed']);
@@ -13,6 +14,8 @@ const messages = {
   failed: ['学习服务启动失败', '请关闭应用后重新打开，或稍后重新检查。'],
   unavailable: ['无法读取服务状态', '请稍后重新检查。如果问题持续，请关闭应用后重新打开。'],
 };
+
+const initialProgress = { downloaded: 0, total: 0, percent: 0, phase: 'downloading' };
 
 export default function DesktopStartup({ children, intervalMs = 1000, readyIntervalMs = 4000 }) {
   const [runtime] = useState(() => {
@@ -27,9 +30,19 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
 
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateState, setUpdateState] = useState('idle'); // idle | checking | available | up-to-date | error | installing
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
   const [installError, setInstallError] = useState('');
+  const [cancelNotice, setCancelNotice] = useState('');
+  const [downloadProgress, setDownloadProgress] = useState(initialProgress);
+  const [cancellingDownload, setCancellingDownload] = useState(false);
   const updateChecked = useRef(false);
+  const updateStateRef = useRef('idle');
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    updateStateRef.current = updateState;
+  }, [updateState]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -79,6 +92,62 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
     return () => { disposed = true; clearTimeout(timer); };
   }, [runtime, intervalMs, readyIntervalMs, checkVersion]);
 
+  // Listen to backend download progress events during active installations.
+  useEffect(() => {
+    if (runtime !== 'desktop' || typeof desktopBridge.onUpdateDownloadProgress !== 'function') return undefined;
+    let active = true;
+    let unlisten;
+    Promise.resolve(
+      desktopBridge.onUpdateDownloadProgress((payload) => {
+        if (!active || !mountedRef.current || !payload) return;
+        const downloaded = Math.max(0, Number(payload.downloaded) || 0);
+        const total = Math.max(0, Number(payload.total) || 0);
+        const percent = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+        const nextPhase = payload.phase || 'downloading';
+        setDownloadProgress({ downloaded, total, percent, phase: nextPhase });
+        if (nextPhase !== 'downloading') setCancellingDownload(false);
+      }),
+    )
+      .then((fn) => {
+        if (!active) fn?.();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [runtime]);
+
+  const checkForUpdates = useCallback(async ({ manual = false } = {}) => {
+    if (runtime !== 'desktop' || updateStateRef.current === 'installing') {
+      return { status: 'busy' };
+    }
+    if (manual) {
+      setUpdateState('checking');
+      setInstallError('');
+      setCancelNotice('');
+    }
+    try {
+      const info = await desktopBridge.checkUpdate();
+      if (!mountedRef.current) return { status: 'unmounted' };
+      if (info) {
+        setUpdateInfo(info);
+        setUpdateState('available');
+        setUpdateDismissed(false);
+        return { status: 'available', info };
+      }
+      setUpdateInfo(null);
+      setUpdateState('up-to-date');
+      return { status: 'up-to-date' };
+    } catch (error) {
+      if (!mountedRef.current) return { status: 'unmounted' };
+      const message = typeof error === 'string' ? error : error?.message || updateLabels.error;
+      setUpdateState('error');
+      return { status: 'error', error: message };
+    }
+  }, [runtime]);
+
   // Check for updates once the backend is ready.
   useEffect(() => {
     if (phase !== 'ready' || runtime !== 'desktop' || updateChecked.current || updateState !== 'idle') return;
@@ -89,71 +158,219 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
       if (cancelled || !mountedRef.current) return;
       setUpdateState('checking');
     });
-    desktopBridge
-      .checkUpdate()
-      .then((info) => {
-        if (!mountedRef.current) return;
-        if (info) {
-          setUpdateInfo(info);
-          setUpdateState('available');
-        } else {
-          setUpdateState('up-to-date');
-        }
-      })
-      .catch(() => {
-        if (mountedRef.current) setUpdateState('error');
-      });
+    void checkForUpdates({ manual: false });
     return () => { cancelled = true; };
-  }, [phase, runtime, updateState]);
+  }, [phase, runtime, updateState, checkForUpdates]);
 
   const handleInstallUpdate = () => {
     if (!updateInfo || updateState === 'installing') return;
     setInstallError('');
-    setUpdateState('installing');
-    Promise.resolve()
-      .then(() => desktopBridge.installUpdate(updateInfo.downloadUrl, updateInfo.version))
-      .catch((error) => {
-        if (!mountedRef.current) return;
-        const message = typeof error === 'string' ? error : error?.message || '下载或安装更新失败，请稍后重试';
+    setCancelNotice('');
+
+    if (updateInfo.installMode === 'portable') {
+      try {
+        Promise.resolve(desktopBridge.openReleasePage()).catch((error) => {
+          if (!mountedRef.current) return;
+          const message = typeof error === 'string' ? error : error?.message || '无法打开发布页面，请手动前往 GitHub Releases 下载';
+          setInstallError(message);
+        });
+      } catch (error) {
+        const message = typeof error === 'string' ? error : error?.message || '无法打开发布页面，请手动前往 GitHub Releases 下载';
         setInstallError(message);
-        setUpdateState('available');
-      });
+      }
+      return;
+    }
+
+    setCancellingDownload(false);
+    setDownloadProgress({
+      downloaded: 0,
+      total: Math.max(0, Number(updateInfo.size) || 0),
+      percent: 0,
+      phase: 'downloading',
+    });
+    setUpdateState('installing');
+    const onError = (error) => {
+      if (!mountedRef.current) return;
+      const message = typeof error === 'string' ? error : error?.message || '下载或安装更新失败，请稍后重试';
+      setCancellingDownload(false);
+      setInstallError(message);
+      setUpdateState('available');
+    };
+    try {
+      Promise.resolve(
+        desktopBridge.installUpdate(updateInfo.downloadUrl, updateInfo.version, updateInfo.sha256 || ''),
+      )
+        .then((outcome) => {
+          if (!mountedRef.current) return;
+          if (outcome?.status === 'cancelled') {
+            setCancellingDownload(false);
+            setCancelNotice('已取消下载，可随时重新更新。');
+            setUpdateState('available');
+          }
+        })
+        .catch(onError);
+    } catch (error) {
+      onError(error);
+    }
   };
 
-  if (phase === 'ready') return (
-    <div className="desktop-shell">
-      {notice && <div role="status" className="shrink-0 border-b border-warning/30 bg-warning/5 px-6 py-3 text-sm text-body">{notice}</div>}
-      {updateState === 'checking' && (
-        <div role="status" className="shrink-0 border-b border-brand/20 bg-brand/5 px-6 py-2.5 text-sm text-body">
-          <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{updateLabels.checking}</span>
-        </div>
-      )}
-      {updateState === 'installing' && updateInfo && (
-        <div role="status" className="shrink-0 border-b border-brand/30 bg-brand/5 px-6 py-3 text-sm text-body">
-          <span className="inline-flex items-center gap-2 font-medium text-brand">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            正在下载并安装 {updateInfo.version}，完成后将自动重启…
-          </span>
-        </div>
-      )}
-      {updateState === 'available' && updateInfo && (
-        <div role="status" className="shrink-0 border-b border-brand/30 bg-brand/5 px-6 py-3 text-sm">
-          <div className="mb-2 font-medium text-brand">{updateLabels.title} {updateInfo.version}</div>
-          <p className="mb-3 text-xs text-body">点击下载并安装新版本，安装完成后自动重启。</p>
-          {installError && (
-            <p role="alert" className="mb-3 rounded-lg bg-danger/5 px-3 py-2 text-xs text-danger">
-              更新失败：{installError}
-            </p>
-          )}
-          <Button size="sm" onClick={handleInstallUpdate}>
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            {installError ? '重试更新' : updateLabels.action}
-          </Button>
-        </div>
-      )}
-      <div className="desktop-content">{children}</div>
-    </div>
+  const handleCancelDownload = () => {
+    if (updateState !== 'installing' || downloadProgress.phase !== 'downloading' || cancellingDownload) return;
+    setCancellingDownload(true);
+    try {
+      Promise.resolve(desktopBridge.cancelUpdateDownload?.())
+        .then((accepted) => {
+          if (mountedRef.current && accepted === false) {
+            setCancellingDownload(false);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current) setCancellingDownload(false);
+        });
+    } catch {
+      setCancellingDownload(false);
+    }
+  };
+
+  const updateContextValue = useMemo(
+    () => ({
+      updateInfo,
+      updateState,
+      checkForUpdates,
+    }),
+    [updateInfo, updateState, checkForUpdates],
   );
+
+  if (phase === 'ready') {
+    const isPortable = updateInfo?.installMode === 'portable';
+    const hasNotes = typeof updateInfo?.notes === 'string' && updateInfo.notes.trim() !== '';
+    const cancelLocked = downloadProgress.phase !== 'downloading';
+    const progressHeadline = downloadProgress.phase === 'verifying'
+      ? `正在校验 ${updateInfo?.version} 安装包完整性（SHA256）…`
+      : downloadProgress.phase === 'launching'
+        ? `校验通过，正在启动 ${updateInfo?.version} 安装程序，完成后将自动重启…`
+        : `正在下载并安装 ${updateInfo?.version}，完成后将自动重启…`;
+
+    return (
+      <DesktopUpdateContext.Provider value={updateContextValue}>
+        <div className="desktop-shell">
+          {notice && <div role="status" className="shrink-0 border-b border-warning/30 bg-warning/5 px-6 py-3 text-sm text-body">{notice}</div>}
+          {updateState === 'checking' && (
+            <div role="status" className="shrink-0 border-b border-brand/20 bg-brand/5 px-6 py-2.5 text-sm text-body">
+              <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{updateLabels.checking}</span>
+            </div>
+          )}
+          {updateState === 'installing' && updateInfo && (
+            <div role="status" className="shrink-0 border-b border-brand/30 bg-brand/5 px-6 py-3 text-sm text-body">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 font-medium text-brand">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  {progressHeadline}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={cancelLocked || cancellingDownload}
+                  onClick={handleCancelDownload}
+                >
+                  {cancelLocked ? '校验中，无法取消' : cancellingDownload ? '正在取消…' : updateLabels.cancelDownload}
+                </Button>
+              </div>
+              <div className="mt-2.5 flex items-center gap-3">
+                <div
+                  role="progressbar"
+                  aria-label="更新下载进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={downloadProgress.percent}
+                  className="h-2 flex-1 overflow-hidden rounded-full bg-brand/15"
+                >
+                  <div
+                    className="h-full rounded-full bg-brand transition-all duration-150"
+                    style={{ width: `${downloadProgress.percent}%` }}
+                  />
+                </div>
+                <span className="shrink-0 font-mono text-xs text-body">
+                  {downloadProgress.percent}%
+                  {downloadProgress.total > 0
+                    ? ` · ${formatBytes(downloadProgress.downloaded)} / ${formatBytes(downloadProgress.total)}`
+                    : downloadProgress.downloaded > 0
+                      ? ` · ${formatBytes(downloadProgress.downloaded)}`
+                      : ''}
+                </span>
+              </div>
+            </div>
+          )}
+          {updateState === 'available' && updateInfo && !updateDismissed && (
+            <div role="status" className="shrink-0 border-b border-brand/30 bg-brand/5 px-6 py-3 text-sm">
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="font-medium text-brand">{updateLabels.title} {updateInfo.version}</div>
+                  {isPortable && (
+                    <span className="rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand">便携版</span>
+                  )}
+                  {Number(updateInfo.size) > 0 && (
+                    <span className="text-xs text-faint">{formatBytes(updateInfo.size)}</span>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setUpdateDismissed(true)}
+                  className="h-7 px-2 text-xs text-faint hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  {updateLabels.dismiss}
+                </Button>
+              </div>
+              <p className="mb-2.5 text-xs text-body">
+                {isPortable
+                  ? '当前为便携版，不支持覆盖安装；点击下方按钮在浏览器中打开发布页面手动下载新版压缩包。'
+                  : '点击下载并安装新版本，通过 SHA256 完整性校验后自动重启。'}
+              </p>
+              {hasNotes && (
+                <div className="mb-2.5">
+                  <button
+                    type="button"
+                    aria-expanded={notesExpanded}
+                    onClick={() => setNotesExpanded((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                  >
+                    <ChevronDown className={`h-3.5 w-3.5 transition-transform ${notesExpanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+                    {notesExpanded ? updateLabels.hideNotes : updateLabels.showNotes}
+                  </button>
+                  {notesExpanded && (
+                    <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-white/80 p-3 font-sans text-xs leading-relaxed text-body">
+                      {updateInfo.notes}
+                    </pre>
+                  )}
+                </div>
+              )}
+              {cancelNotice && !installError && (
+                <p className="mb-2.5 rounded-lg bg-soft px-3 py-1.5 text-xs text-body">
+                  {cancelNotice}
+                </p>
+              )}
+              {installError && (
+                <p role="alert" className="mb-2.5 rounded-lg bg-danger/5 px-3 py-2 text-xs text-danger">
+                  更新失败：{installError}
+                </p>
+              )}
+              <Button type="button" size="sm" onClick={handleInstallUpdate}>
+                {isPortable
+                  ? <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
+                {isPortable ? updateLabels.openReleasePage : (installError ? '重试更新' : updateLabels.action)}
+              </Button>
+            </div>
+          )}
+          <div className="desktop-content">{children}</div>
+        </div>
+      </DesktopUpdateContext.Provider>
+    );
+  }
   const failed = ['failed', 'stopped', 'unavailable'].includes(phase);
   const [title, description] = messages[phase];
   const recheck = () => { setPhase('checking'); setCheckVersion((version) => version + 1); };

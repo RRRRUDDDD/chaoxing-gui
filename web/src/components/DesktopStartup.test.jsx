@@ -5,7 +5,17 @@ import DesktopStartup from './DesktopStartup';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { recheckLabel, updateLabels } from '../lib/uiText';
 
-vi.mock('../lib/desktopBridge', () => ({ isTauriDesktop: vi.fn(), desktopBridge: { backendStatus: vi.fn(), checkUpdate: vi.fn(), installUpdate: vi.fn() } }));
+vi.mock('../lib/desktopBridge', () => ({
+  isTauriDesktop: vi.fn(),
+  desktopBridge: {
+    backendStatus: vi.fn(),
+    checkUpdate: vi.fn(),
+    installUpdate: vi.fn(),
+    cancelUpdateDownload: vi.fn(),
+    openReleasePage: vi.fn(),
+    onUpdateDownloadProgress: vi.fn(),
+  },
+}));
 const deferred = () => {
   let resolve;
   let reject;
@@ -18,7 +28,21 @@ const show = (strict = false, extra = {}) => {
   return render(strict ? <React.StrictMode>{content}</React.StrictMode> : content);
 };
 
-beforeEach(() => { vi.useFakeTimers(); isTauriDesktop.mockReset().mockReturnValue(true); desktopBridge.backendStatus.mockReset(); desktopBridge.checkUpdate.mockReset().mockResolvedValue(null); desktopBridge.installUpdate.mockReset().mockResolvedValue(undefined); });
+let progressHandler = null;
+beforeEach(() => {
+  vi.useFakeTimers();
+  progressHandler = null;
+  isTauriDesktop.mockReset().mockReturnValue(true);
+  desktopBridge.backendStatus.mockReset();
+  desktopBridge.checkUpdate.mockReset().mockResolvedValue(null);
+  desktopBridge.installUpdate.mockReset().mockResolvedValue({ status: 'launched' });
+  desktopBridge.cancelUpdateDownload.mockReset().mockResolvedValue(true);
+  desktopBridge.openReleasePage.mockReset().mockResolvedValue(undefined);
+  desktopBridge.onUpdateDownloadProgress.mockReset().mockImplementation((handler) => {
+    progressHandler = handler;
+    return Promise.resolve(() => {});
+  });
+});
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('desktop startup', () => {
@@ -235,5 +259,99 @@ describe('desktop startup', () => {
     await tick(10);
     expect(screen.getByRole('alert').textContent).toContain('校验失败');
     expect(screen.getByRole('button', { name: '重试更新' })).toBeTruthy();
+  });
+
+  it('expands release notes and dismisses the update banner on demand', async () => {
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.5.0',
+      notes: '## 1.5.0\n- 强制 SHA256 校验',
+      downloadUrl: 'https://example.com/setup.exe',
+      size: 1024 * 1024,
+      sha256: 'a'.repeat(64),
+      installMode: 'nsis',
+      releasePageUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.5.0',
+    });
+    show();
+    await tick();
+    await tick(10);
+
+    expect(screen.queryByText(/强制 SHA256 校验/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.showNotes }));
+    expect(screen.getByText(/强制 SHA256 校验/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.hideNotes }));
+    expect(screen.queryByText(/强制 SHA256 校验/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.dismiss }));
+    expect(screen.queryByText(/发现新版本/)).toBeNull();
+  });
+
+  it('renders download progress, cancels during download, and locks cancel while verifying', async () => {
+    const sha = 'b'.repeat(64);
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.5.0',
+      notes: '',
+      downloadUrl: 'https://example.com/setup.exe',
+      size: 10 * 1024 * 1024,
+      sha256: sha,
+      installMode: 'nsis',
+      releasePageUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.5.0',
+    });
+    const firstInstall = deferred();
+    const secondInstall = deferred();
+    desktopBridge.installUpdate
+      .mockReturnValueOnce(firstInstall.promise)
+      .mockReturnValueOnce(secondInstall.promise);
+    show();
+    await tick();
+    await tick(10);
+
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.action }));
+    expect(desktopBridge.installUpdate).toHaveBeenCalledWith('https://example.com/setup.exe', '1.5.0', sha);
+
+    await act(async () => {
+      progressHandler({ downloaded: 5 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 50, phase: 'downloading' });
+    });
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+    expect(screen.getByText(/50% · 5\.0 MB \/ 10\.0 MB/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.cancelDownload }));
+    expect(desktopBridge.cancelUpdateDownload).toHaveBeenCalledOnce();
+
+    await act(async () => firstInstall.resolve({ status: 'cancelled' }));
+    await tick(10);
+    expect(screen.getByText(/已取消下载/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Retry and verify cancel button locks during verifying phase
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.action }));
+    await act(async () => {
+      progressHandler({ downloaded: 10 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 100, phase: 'verifying' });
+    });
+    const lockedButton = screen.getByRole('button', { name: '校验中，无法取消' });
+    expect(lockedButton.disabled).toBe(true);
+    expect(screen.getByText(/正在校验 1\.5\.0 安装包完整性/)).toBeTruthy();
+  });
+
+  it('opens the release page instead of running NSIS installer for portable builds', async () => {
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.5.0',
+      notes: 'portable release',
+      downloadUrl: 'https://example.com/setup.exe',
+      size: 0,
+      sha256: '',
+      installMode: 'portable',
+      releasePageUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.5.0',
+    });
+    show();
+    await tick();
+    await tick(10);
+
+    expect(screen.getByText('便携版')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.openReleasePage }));
+    expect(desktopBridge.openReleasePage).toHaveBeenCalledOnce();
+    expect(desktopBridge.installUpdate).not.toHaveBeenCalled();
   });
 });

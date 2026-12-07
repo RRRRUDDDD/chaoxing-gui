@@ -7,8 +7,11 @@ import NumberInput from './ui/NumberInput';
 import SettingsDisclosure from './SettingsDisclosure';
 import ExternalLink from './ExternalLink';
 import { updateTikuSettings } from '../lib/courseSelection';
-import { Database, Bell, AppWindow, Settings2, Power, Sparkles } from 'lucide-react';
+import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2 } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
+import { updateLabels } from '../lib/uiText';
+import { useDesktopUpdate } from '../lib/updateContext';
+import pkg from '../../package.json';
 
 const SectionHeader = ({ icon: Icon, title, description }) => (
   <div className="mb-4 flex items-start gap-2.5">
@@ -31,15 +34,26 @@ export function tikuStatusSummary(tiku = {}) {
     : { text: suffix ? `${suffix} · 仅保存` : '仅保存答案', cls: 'bg-soft text-body' };
 }
 
-// Desktop-only: what the window close button does, stored by the host.
+// Desktop-only: window close action + current version + manual update check.
 export const CloseActionSetting = () => {
   const [value, setValue] = useState('');
+  const [appVersion, setAppVersion] = useState(pkg.version || '');
+  const [installMode, setInstallMode] = useState('nsis');
   const [error, setError] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState('');
+  const [updateError, setUpdateError] = useState('');
+  const updateContext = useDesktopUpdate();
 
   useEffect(() => {
     let active = true;
     desktopBridge.readPreferences()
-      .then((preferences) => { if (active) setValue(preferences.closeAction); })
+      .then((preferences) => {
+        if (!active || !preferences) return;
+        setValue(preferences.closeAction);
+        if (preferences.appVersion) setAppVersion(preferences.appVersion);
+        if (preferences.installMode) setInstallMode(preferences.installMode);
+      })
       .catch(() => { if (active) setError('无法读取关闭方式'); });
     return () => { active = false; };
   }, []);
@@ -56,9 +70,42 @@ export const CloseActionSetting = () => {
     }
   };
 
+  const handleManualCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateMessage('');
+    setUpdateError('');
+    try {
+      if (updateContext?.checkForUpdates) {
+        const result = await updateContext.checkForUpdates({ manual: true });
+        if (result?.status === 'available' && result.info) {
+          setUpdateMessage(`发现新版本 v${result.info.version}，请在顶部更新条中处理`);
+        } else if (result?.status === 'up-to-date') {
+          setUpdateMessage(updateLabels.upToDate);
+        } else if (result?.status === 'busy') {
+          setUpdateMessage('更新下载正在进行中');
+        } else if (result?.status === 'error') {
+          setUpdateError(result.error || updateLabels.error);
+        }
+      } else {
+        const info = await desktopBridge.checkUpdate();
+        if (info) {
+          setUpdateMessage(`发现新版本 v${info.version}`);
+        } else {
+          setUpdateMessage(updateLabels.upToDate);
+        }
+      }
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : err?.message || updateLabels.error;
+      setUpdateError(msg);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   return (
-    <section className="rounded-xl border border-line p-4">
-      <SectionHeader icon={AppWindow} title="桌面窗口" description="点击窗口右上角关闭按钮时的操作" />
+    <section className="rounded-xl border border-line p-4 space-y-4">
+      <SectionHeader icon={AppWindow} title="桌面与更新" description="窗口关闭方式、当前版本与手动检查更新" />
       <div className="space-y-1.5">
         <Label htmlFor="close-action">关闭窗口时</Label>
         <Select id="close-action" value={value} disabled={!value} onChange={(e) => void change(e.target.value)}>
@@ -69,6 +116,31 @@ export const CloseActionSetting = () => {
           <option value="exit">直接退出</option>
         </Select>
         {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      </div>
+
+      <div className="border-t border-line pt-3.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs text-body">
+            当前版本：<span className="font-mono font-medium text-ink">v{appVersion}</span>
+            {installMode === 'portable' && (
+              <span className="ml-1.5 rounded-full bg-soft px-2 py-0.5 text-[11px] text-faint">便携版</span>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={checkingUpdate}
+            onClick={() => void handleManualCheckUpdate()}
+          >
+            {checkingUpdate
+              ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+            {checkingUpdate ? updateLabels.checking : updateLabels.checkManual}
+          </Button>
+        </div>
+        {updateMessage && <p role="status" className="text-xs text-body">{updateMessage}</p>}
+        {updateError && <p role="alert" className="text-xs text-danger">{updateLabels.error}：{updateError}</p>}
       </div>
     </section>
   );

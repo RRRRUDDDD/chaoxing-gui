@@ -79,11 +79,20 @@ describe('desktop bridge', () => {
     await desktopBridge.readPreferences();
     await desktopBridge.writePreferences('exit');
     await desktopBridge.checkUpdate();
-    await desktopBridge.installUpdate('https://example.test/setup.exe', '1.4.0');
+    await desktopBridge.installUpdate('https://example.test/setup.exe', '1.4.0', 'a'.repeat(64));
+    await desktopBridge.cancelUpdateDownload();
+    await desktopBridge.openReleasePage();
+    const progressSeen = [];
+    expect(await desktopBridge.onUpdateDownloadProgress((payload) => progressSeen.push(payload))).toBe(stop);
+    expect(events.listen.mock.calls[1][0]).toBe('update-download-progress');
+    events.listen.mock.calls[1][1]({ payload: { downloaded: 100, total: 200, percent: 50, phase: 'downloading' } });
+    expect(progressSeen).toEqual([{ downloaded: 100, total: 200, percent: 50, phase: 'downloading' }]);
     expect(core.invoke.mock.calls).toEqual([
       ['close_prompt_shown', { promptId: 5 }], ['close_choice', { action: 'tray', remember: true }],
       ['preferences_read'], ['preferences_write', { closeAction: 'exit' }],
-      ['check_update'], ['install_update', { downloadUrl: 'https://example.test/setup.exe', version: '1.4.0' }],
+      ['check_update'],
+      ['install_update', { downloadUrl: 'https://example.test/setup.exe', version: '1.4.0', sha256: 'a'.repeat(64) }],
+      ['cancel_update_download'], ['open_release_page'],
     ]);
   });
 });

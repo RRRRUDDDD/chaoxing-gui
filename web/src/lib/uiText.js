@@ -18,4 +18,10 @@ export const updateLabels = {
   checking: '检查更新中…',
   upToDate: '已是最新版本',
   error: '检查更新失败',
+  dismiss: '暂不更新',
+  cancelDownload: '取消下载',
+  openReleasePage: '前往下载页面',
+  checkManual: '检查更新',
+  showNotes: '查看更新日志',
+  hideNotes: '收起更新日志',
 };

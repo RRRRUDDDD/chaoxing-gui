@@ -22,7 +22,10 @@ export const desktopBridge = Object.freeze({
   readPreferences: () => invoke('preferences_read'),
   writePreferences: (closeAction) => invoke('preferences_write', { closeAction }),
   checkUpdate: () => invoke('check_update'),
-  installUpdate: (downloadUrl, version) => invoke('install_update', { downloadUrl, version }),
+  installUpdate: (downloadUrl, version, sha256 = '') => invoke('install_update', { downloadUrl, version, sha256 }),
+  cancelUpdateDownload: () => invoke('cancel_update_download'),
+  openReleasePage: () => invoke('open_release_page'),
+  onUpdateDownloadProgress: (handler) => listen('update-download-progress', (event) => handler(event.payload)),
 });
 
 export function getSessionBridge() {

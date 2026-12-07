@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-const bridge = vi.hoisted(() => ({ readPreferences: vi.fn(), writePreferences: vi.fn(), tauri: false }));
+const bridge = vi.hoisted(() => ({ readPreferences: vi.fn(), writePreferences: vi.fn(), checkUpdate: vi.fn(), tauri: false }));
 vi.mock('../lib/desktopBridge', () => ({
   desktopBridge: bridge,
   isTauriDesktop: () => bridge.tauri,
@@ -97,4 +97,30 @@ it('renders the AI question bank entry inside app settings when handler is provi
   fireEvent.click(screen.getByRole('button', { name: '展开应用设置' }));
   fireEvent.click(screen.getByRole('button', { name: 'AI 题库与工作台' }));
   expect(openAI).toHaveBeenCalledExactlyOnceWith('dashboard');
+});
+
+it('displays current version and supports manual update checks in desktop settings', async () => {
+  bridge.readPreferences.mockReset().mockResolvedValue({
+    closeAction: 'ask',
+    appVersion: '1.4.0',
+    installMode: 'portable',
+  });
+  bridge.checkUpdate
+    .mockReset()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ version: '1.5.0' })
+    .mockRejectedValueOnce(new Error('网络不可达'));
+
+  render(<CloseActionSetting />);
+  expect(await screen.findByText('v1.4.0')).toBeTruthy();
+  expect(screen.getByText('便携版')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+  expect((await screen.findByRole('status')).textContent).toContain('已是最新版本');
+
+  fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+  expect((await screen.findByRole('status')).textContent).toContain('发现新版本 v1.5.0');
+
+  fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('网络不可达');
 });
