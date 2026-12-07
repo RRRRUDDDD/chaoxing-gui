@@ -79,12 +79,14 @@ const QuizReviewDrawer = ({
     });
   };
 
+  const drawerTitle = review?.kind === 'homework' ? '独立作业人工核验' : '章节测验人工核验';
+
   return (
     <div
       className="fixed inset-0 z-40 flex justify-end bg-ink/35 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
-      aria-label="章节测验人工核验"
+      aria-label={drawerTitle}
     >
       <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl border-l border-line">
         {/* 顶栏 */}
@@ -92,7 +94,7 @@ const QuizReviewDrawer = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <ClipboardCheck className="h-4.5 w-4.5 shrink-0 text-brand" aria-hidden="true" />
-              <h2 className="truncate text-base font-semibold text-ink">章节测验人工核验</h2>
+              <h2 className="truncate text-base font-semibold text-ink">{drawerTitle}</h2>
               <span className="rounded-full bg-brand-soft px-2 py-0.5 text-xs font-medium text-brand tnum">
                 覆盖率 {review?.cover_rate ?? 0}%
               </span>

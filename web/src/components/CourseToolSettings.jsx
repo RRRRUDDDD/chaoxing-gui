@@ -13,7 +13,7 @@ const invalidInputCls = 'border-danger focus:border-danger focus:ring-danger/15'
 export const courseToolLabels = {
   study: '自动学习', visits: '学习次数', catalog: '资源读取',
   video_time: '视频时长', read_time: '阅读时长', download: '资源下载',
-  homework_list: '作业读取', homework: '独立作业（仅暂存）',
+  homework_list: '作业读取', homework: '独立作业',
 };
 
 const taskTypeOrder = ['study', 'visits', 'video_time', 'read_time', 'download'];

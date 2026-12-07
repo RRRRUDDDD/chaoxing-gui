@@ -31,15 +31,15 @@
 
 ---
 
-## 3. `pyFlag` 暂存 vs 提交语义与“独立作业绝不自动交卷”底线
+## 3. `pyFlag` 暂存 vs 提交语义与统一提交调控
 
-- **相关源码**：`api/base.py` (`study_work`)、`api/answer.py` (`get_submit_params`)
-- **协议语义**（提交接口 `https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew`）：
-  - `pyFlag = "1"`：**仅保存（暂存）**，调用 `_fill_answers_into_form(questions, is_save=True)`，成功后返回 `StudyResult.SKIPPED`，不触发成绩核验。
-  - `pyFlag = ""`：**正式提交**，调用 `_fill_answers_into_form(questions, is_save=False)`，提交前由 `WorkResultReader.capture_baseline()` 采样基线，提交后调用 `reader.check()` 核验成绩并返回 `StudyResult.SUCCESS`。
-- **触发条件与红线**：
-  - 在章节测验中，仅当用户显式开启自动提交（`tiku.get_submit_params() != "1"`）**且**题库覆盖率 `>= COVER_RATE * 100` 时才允许 `pyFlag = ""`；前端开启自动提交需经过 `ConfirmDialog` 3 秒阅读倒计时确认（`readSeconds={3}`）。
-  - **硬性底线**：未来任何“独立作业 / 考试”功能必须在代码层强制锁定暂存标志（`pyFlag = "1"`），**绝不允许自动交卷**，必须由用户在学习通页面人工核对后自行提交。
+- **相关源码**：`api/base.py` (`study_work`)、`api/homework.py` (`HomeworkService` / `build_homework_payload`)、`api/answer.py` (`get_submit_params` / `normalize_submit_mode`)
+- **协议语义**（提交接口 `https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew` 及独立作业 `addStudentWorkNewWeb`）：
+  - `pyFlag = "1"`：**仅保存（暂存）**，不触发正式交卷。
+  - `pyFlag = ""`：**正式提交**；章节测验提交前由 `WorkResultReader.capture_baseline()` 采样基线，提交后调用 `reader.check()` 核验成绩并返回 `StudyResult.SUCCESS`。
+- **触发条件与统一调控**：
+  - 章节测验与独立作业均由「答题设置 → 自动提交答题」（`save` / `review` / `auto`）统一调控，默认 `save`（仅保存，不提交）；前端切换为 `auto` 需经过 `ConfirmDialog` 3 秒阅读倒计时确认（`readSeconds={3}`）。
+  - 在 `auto` 模式下，仅当题库覆盖率 `>= COVER_RATE * 100` 时才允许 `pyFlag = ""`，否则自动降级为暂存（`pyFlag = "1"`）；在 `review` 模式下，提交前暂停弹出人工核验抽屉，无核验界面时自动降级为暂存。
 
 ---
 

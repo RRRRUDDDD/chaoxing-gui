@@ -300,6 +300,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   const unverifiedCourses = !!taskDetails?.courses?.some((course) => course.verification && course.verification.status !== 'confirmed');
   const totalHomeworks = taskStatus?.stats?.total_homeworks || 0;
   const savedHomeworksCount = (taskStatus?.stats?.saved_homeworks || 0) + (taskStatus?.stats?.partial_homeworks || 0);
+  const submittedHomeworksCount = taskStatus?.stats?.submitted_homeworks || 0;
+  const savedOnlyHomeworksCount = Math.max(0, savedHomeworksCount - submittedHomeworksCount);
+  const homeworkSubmitMode = taskStatus?.homework_submit_mode || 'save';
   const hasStudyHomeworkNotice = !isToolTask && (taskStatus?.include_homework === true || totalHomeworks > 0);
 
   const goToResources = () => {
@@ -582,8 +585,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
                     ['失败任务', taskStatus.stats.failed_tasks, 'text-danger'],
                     ['跳过任务', taskStatus.stats.skipped_tasks, 'text-warning-ink'],
                     ['待做独立作业', taskStatus.stats.total_homeworks || 0, '', totalHomeworks > 0],
-                    ['已暂存作业', taskStatus.stats.saved_homeworks || 0, 'text-success-ink', totalHomeworks > 0],
-                    ['部分暂存作业', taskStatus.stats.partial_homeworks || 0, 'text-warning-ink'],
+                    ['已提交作业', submittedHomeworksCount, 'text-success-ink'],
+                    ['已处理作业', taskStatus.stats.saved_homeworks || 0, 'text-success-ink', totalHomeworks > 0],
+                    ['部分处理作业', taskStatus.stats.partial_homeworks || 0, 'text-warning-ink'],
                     ['失败作业', taskStatus.stats.failed_homeworks || 0, 'text-danger'],
                     ['跳过作业', taskStatus.stats.skipped_homeworks || 0, 'text-warning-ink'],
                   ].filter(([, value, , always]) => always || value > 0).map(([label, value, color]) => (
@@ -652,8 +656,16 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
                 <p className="font-medium">
                   {savedHomeworksCount > 0
-                    ? `本次已暂存 ${savedHomeworksCount} 项独立作业，不会自动提交，请前往学习通核对后交卷。`
-                    : '已开启独立作业同步处理：仅暂存答案，不会自动提交，请前往学习通核对后交卷。'}
+                    ? submittedHomeworksCount > 0 && savedOnlyHomeworksCount > 0
+                      ? `本次已处理 ${savedHomeworksCount} 项独立作业（已提交 ${submittedHomeworksCount} 项，仅暂存 ${savedOnlyHomeworksCount} 项，暂存项请前往学习通核对后交卷）。`
+                      : submittedHomeworksCount > 0
+                        ? `本次已提交 ${submittedHomeworksCount} 项独立作业，请前往学习通核对成绩。`
+                        : `本次已暂存 ${savedOnlyHomeworksCount} 项独立作业，未自动提交，请前往学习通核对后交卷。`
+                    : homeworkSubmitMode === 'auto'
+                      ? '已开启独立作业同步处理：将按「自动提交答题」设置执行，达到覆盖率后自动提交，未达阈值时仅暂存。'
+                      : homeworkSubmitMode === 'review'
+                        ? '已开启独立作业同步处理：答题完成后将按「自动提交答题」设置弹出人工核验抽屉。'
+                        : '已开启独立作业同步处理：当前为仅保存模式，不会自动提交，请前往学习通核对后交卷。'}
                 </p>
               </div>
             )}

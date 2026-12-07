@@ -1,11 +1,14 @@
-"""Pure-Python HTTP standalone homework discovery, solving, and forced save-only workflow.
+"""Pure-Python HTTP standalone homework discovery, solving, and submission/save workflow.
 
-Hard safety invariant:
-- Standalone homework MUST NEVER auto-submit. Every save request unconditionally
-  locks ``pyFlag="1"`` and ``saveStatus="1"`` in both query string and form body.
-- Partial success (``allow_partial=True``) is always enabled so failures or
-  unsupported questions never discard already-solved answers or overwrite
-  previously saved answers.
+Submission mode is governed uniformly by the user's ``tiku_config.submit`` setting
+(``save`` / ``review`` / ``auto`` + ``cover_rate``), matching chapter quizzes:
+- ``save``: temporary save only (``pyFlag="1"``, ``saveStatus="1"``).
+- ``review``: pause for human review drawer (submit / save / skip), falling back
+  to temporary save when no review handler is available.
+- ``auto``: submit (``pyFlag=""``) only when solved coverage meets ``cover_rate``,
+  otherwise fall back to temporary save (``pyFlag="1"``).
+- Partial success (``allow_partial=True``) is always preserved so failures or
+  unsupported questions never overwrite previously saved answers.
 """
 from __future__ import annotations
 
@@ -21,7 +24,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 import requests
 
-from api.answer_check import match_answer
+from api.answer import CacheDAO, normalize_submit_mode
+from api.answer_check import match_answer, parse_options
 from api.captcha import is_captcha_response
 from api.course_tools import ToolCancelled, _check_html, _scalar
 from api.decode import decode_homework_page
@@ -39,9 +43,13 @@ COURSE_URL = "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse"
 WORK_LIST_URL = "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/list"
 WORK_SAVE_FALLBACK_URL = "https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNewWeb"
 
-# 强制仅暂存常量：独立作业绝不允许传入或覆盖为正式提交标志。
-FORCED_SAVE_ONLY_PY_FLAG = "1"
-FORCED_SAVE_STATUS = "1"
+# 暂存与正式提交协议标志常量（与学习通 mooc2 addStudentWorkNewWeb 一致）
+SAVE_ONLY_PY_FLAG = "1"
+SUBMIT_PY_FLAG = ""
+SAVE_STATUS = "1"
+# 兼容历史导出名
+FORCED_SAVE_ONLY_PY_FLAG = SAVE_ONLY_PY_FLAG
+FORCED_SAVE_STATUS = SAVE_STATUS
 MAX_WORK_LIST_PAGES = 10
 PAGE_THROTTLE_SECONDS = 0.25
 
@@ -520,17 +528,25 @@ def apply_solved_answers_to_homework(
     return form_updates, summary
 
 
-def build_save_only_payload(
+def build_homework_payload(
     parsed_page: Dict[str, Any],
     form_updates: Dict[str, str],
     *,
+    submit: bool = False,
     base_url: Optional[str] = None,
 ) -> Tuple[str, Dict[str, str]]:
-    """Build Chaoxing temporary-save URL and POST body.
+    """Build Chaoxing standalone homework save/submit URL and POST body.
 
-    Safety invariant: unconditionally locks ``pyFlag="1"`` and ``saveStatus="1"``.
-    This function intentionally accepts NO parameter that could switch to submit mode.
+    Args:
+        parsed_page: Output of ``decode_homework_page``.
+        form_updates: Mapping of newly solved form fields.
+        submit: ``True`` for formal submission (``pyFlag=""``), ``False`` for
+            temporary save (``pyFlag="1"``).
+        base_url: Optional base URL to resolve relative ``form_action``.
     """
+    py_flag = SUBMIT_PY_FLAG if submit else SAVE_ONLY_PY_FLAG
+    save_status = SAVE_STATUS
+
     excluded_keys = {
         "questions",
         "form_action",
@@ -567,9 +583,8 @@ def build_save_only_payload(
     if top_ids:
         payload["answerwqbid"] = ",".join(str(x) for x in top_ids) + ","
 
-    # HARD SAFETY LOCK: force temporary-save flags in form body
-    payload["pyFlag"] = FORCED_SAVE_ONLY_PY_FLAG
-    payload["saveStatus"] = FORCED_SAVE_STATUS
+    payload["pyFlag"] = py_flag
+    payload["saveStatus"] = save_status
 
     raw_action = str(parsed_page.get("form_action") or "").strip()
     if raw_action:
@@ -588,41 +603,55 @@ def build_save_only_payload(
         if k.lower() not in {"pyflag", "savestatus", "ua", "formtype", "version"}
     ]
     filtered_query.extend([
-        ("pyFlag", FORCED_SAVE_ONLY_PY_FLAG),
+        ("pyFlag", py_flag),
         ("ua", "pc"),
         ("formType", "post"),
-        ("saveStatus", FORCED_SAVE_STATUS),
+        ("saveStatus", save_status),
         ("version", "1"),
     ])
-    save_url = urlunsplit(("https", parts.netloc, parts.path, urlencode(filtered_query), ""))
+    target_url = urlunsplit(("https", parts.netloc, parts.path, urlencode(filtered_query), ""))
 
     # Runtime invariant guard (cannot be bypassed by python -O)
-    final_query = dict(parse_qsl(urlsplit(save_url).query, keep_blank_values=True))
+    final_query = dict(parse_qsl(urlsplit(target_url).query, keep_blank_values=True))
     if (
-        payload.get("pyFlag") != FORCED_SAVE_ONLY_PY_FLAG
-        or payload.get("saveStatus") != FORCED_SAVE_STATUS
-        or final_query.get("pyFlag") != FORCED_SAVE_ONLY_PY_FLAG
-        or final_query.get("saveStatus") != FORCED_SAVE_STATUS
+        payload.get("pyFlag") != py_flag
+        or payload.get("saveStatus") != save_status
+        or final_query.get("pyFlag") != py_flag
+        or final_query.get("saveStatus") != save_status
     ):
-        raise RuntimeError("安全校验失败：独立作业仅允许暂存（pyFlag=1），已中止提交")
+        raise RuntimeError("校验失败：独立作业请求参数与目标提交模式不一致，已中止请求")
 
-    return save_url, payload
+    return target_url, payload
+
+
+def build_save_only_payload(
+    parsed_page: Dict[str, Any],
+    form_updates: Dict[str, str],
+    *,
+    base_url: Optional[str] = None,
+) -> Tuple[str, Dict[str, str]]:
+    """Build Chaoxing temporary-save URL and POST body (``pyFlag="1"``)."""
+    return build_homework_payload(parsed_page, form_updates, submit=False, base_url=base_url)
+
+
+def create_homework_tiku(tiku_config: Optional[Dict[str, Any]] = None):
+    """Instantiate TikuHybrid honoring the unified submit mode and cover_rate config."""
+    from api.ai.tiku_adapter import TikuHybrid
+
+    conf = dict(tiku_config or {})
+    tiku = TikuHybrid()
+    tiku.config_set(conf)
+    tiku.init_tiku()
+    return tiku
 
 
 def create_save_only_tiku(tiku_config: Optional[Dict[str, Any]] = None):
-    """Instantiate TikuHybrid configured strictly in save-only mode."""
-    from api.ai.tiku_adapter import TikuHybrid
-
+    """Instantiate TikuHybrid configured in save-only mode."""
     safe_conf = dict(tiku_config or {})
-    # Force save-only at the tiku layer as defense-in-depth
     safe_conf["submit"] = "false"
     safe_conf["submit_mode"] = "save"
     safe_conf["retry_on_fail"] = "false"
-
-    tiku = TikuHybrid()
-    tiku.config_set(safe_conf)
-    tiku.init_tiku()
-    return tiku
+    return create_homework_tiku(safe_conf)
 
 
 def format_homework_summary_message(result: Dict[str, Any]) -> str:
@@ -633,8 +662,19 @@ def format_homework_summary_message(result: Dict[str, Any]) -> str:
     unsupported = list(result.get("unsupported_numbers") or [])
     undecodable = list(result.get("undecodable_numbers") or [])
 
-    if not result.get("saved"):
-        parts = [f"共 {total} 题，未成功求解任何题目，未执行暂存"]
+    if result.get("skipped_by_review"):
+        parts = ["人工核验选择跳过本独立作业"]
+    elif result.get("submitted"):
+        parts = [f"已自动提交 {solved} / {total} 题" if result.get("submit_mode") == "auto" else f"已提交 {solved} / {total} 题"]
+    elif not result.get("saved"):
+        parts = [f"共 {total} 题，未成功求解任何题目，未执行保存"]
+    elif result.get("below_cover_rate"):
+        threshold = result.get("cover_rate_threshold")
+        cover = result.get("cover_rate")
+        if threshold is not None and cover is not None:
+            parts = [f"已暂存 {solved} / {total} 题（覆盖率 {cover:.0f}% 低于 {threshold:.0f}%，未自动提交，请前往学习通核对后交卷）"]
+        else:
+            parts = [f"已暂存 {solved} / {total} 题（覆盖率未达阈值，未自动提交，请前往学习通核对后交卷）"]
     else:
         parts = [f"已暂存 {solved} / {total} 题（未自动提交，请前往学习通核对后交卷）"]
 
@@ -647,6 +687,7 @@ def format_homework_summary_message(result: Dict[str, Any]) -> str:
         "ai": "AI",
         "ai_batch": "AI批量",
         "ai_single": "AI单题",
+        "manual": "人工核验",
     }
     src_bits = [
         f"{source_labels.get(k, k)} {v}"
@@ -667,7 +708,7 @@ def format_homework_summary_message(result: Dict[str, Any]) -> str:
 
 
 class HomeworkService:
-    """Account-scoped standalone homework scanner and forced save-only solver."""
+    """Account-scoped standalone homework scanner and solver."""
 
     def __init__(
         self,
@@ -676,11 +717,192 @@ class HomeworkService:
         cancel_check: Optional[Callable[[], bool]] = None,
         tiku_config: Optional[Dict[str, Any]] = None,
         tiku_factory: Optional[Callable[[Optional[Dict[str, Any]]], Any]] = None,
+        review_handler: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> None:
         self.chaoxing = chaoxing
         self.cancel_check = cancel_check
         self.tiku_config = dict(tiku_config or {})
-        self.tiku_factory = tiku_factory or create_save_only_tiku
+        self.tiku_factory = tiku_factory or create_homework_tiku
+        self.review_handler = review_handler
+
+    def _resolve_submit_mode(self, active_tiku: Any) -> str:
+        raw_mode = getattr(active_tiku, "SUBMIT_MODE", None)
+        if raw_mode in ("save", "review", "auto"):
+            getter = getattr(active_tiku, "get_submit_mode", None)
+            if callable(getter):
+                mode = getter()
+                if mode in ("save", "review", "auto"):
+                    return mode
+            return raw_mode
+        if "submit" in self.tiku_config:
+            return normalize_submit_mode(self.tiku_config.get("submit"))
+        if "submit_mode" in self.tiku_config:
+            return normalize_submit_mode(self.tiku_config.get("submit_mode"))
+        getter = getattr(active_tiku, "get_submit_params", None)
+        if callable(getter):
+            return "save" if getter() == "1" else "auto"
+        return "save"
+
+    def _resolve_cover_rate(self, active_tiku: Any) -> float:
+        for candidate in (getattr(active_tiku, "COVER_RATE", None), self.tiku_config.get("cover_rate")):
+            if candidate is None or isinstance(candidate, bool):
+                continue
+            try:
+                val = float(candidate)
+            except (TypeError, ValueError):
+                continue
+            if 0.0 <= val <= 1.0:
+                return val
+        return 0.8
+
+    def _active_review_handler(self) -> Optional[Callable[[Dict[str, Any]], Any]]:
+        if callable(self.review_handler):
+            return self.review_handler
+        kwargs = getattr(self.chaoxing, "kwargs", None)
+        if isinstance(kwargs, dict) and callable(kwargs.get("quiz_review_handler")):
+            return kwargs["quiz_review_handler"]
+        return None
+
+    @staticmethod
+    def _review_question_id(q: Dict[str, Any], idx: int) -> str:
+        if q.get("is_reading_sub"):
+            parent_id = str(q.get("parent_id") or "")
+            item_id = str(q.get("item_id") or idx)
+            return f"{parent_id}:{item_id}"
+        return str(q.get("id") or idx)
+
+    @staticmethod
+    def _review_options(options_raw: Any) -> List[Dict[str, str]]:
+        parsed = parse_options(options_raw)
+        if parsed:
+            return [{"label": label, "text": text} for label, text in parsed]
+        if not options_raw:
+            return []
+        lines = options_raw if isinstance(options_raw, list) else str(options_raw).splitlines()
+        return [{"label": "", "text": str(line).strip()} for line in lines if str(line).strip()]
+
+    def _build_homework_review_payload(
+        self,
+        course: Dict[str, Any],
+        homework: Dict[str, Any],
+        parsed_page: Dict[str, Any],
+        raw_answers: Dict[int, Optional[str]],
+        answer_metas: Dict[int, Dict[str, Any]],
+        summary: Dict[str, Any],
+        cover_rate: float,
+        *,
+        true_list: Tuple[str, ...],
+        false_list: Tuple[str, ...],
+    ) -> Tuple[Dict[str, Any], Dict[str, int]]:
+        questions = parsed_page.get("questions", [])
+        id_to_index: Dict[str, int] = {}
+        q_items: List[Dict[str, Any]] = []
+        for idx, q in enumerate(questions):
+            review_qid = self._review_question_id(q, idx)
+            id_to_index[review_qid] = idx
+            raw_ans = raw_answers.get(idx)
+            raw_text = str(raw_ans).strip() if raw_ans is not None else ""
+            matched_val = ""
+            if raw_text and not q.get("unsupported") and not q.get("undecodable"):
+                matched = match_answer(raw_text, q, true_list, false_list)
+                matched_val = matched.answer if matched.answer is not None else raw_text
+            meta = answer_metas.get(idx) or {}
+            source = str(meta.get("source") or "none")
+            blank_count = int(q.get("blankCount") or len(q.get("blankFields") or []) or 0)
+            q_items.append({
+                "id": review_qid,
+                "title": str(q.get("title") or ""),
+                "type": str(q.get("type") or ""),
+                "options": self._review_options(q.get("options")),
+                "options_raw": str(q.get("options") or ""),
+                "answer": matched_val,
+                "raw_answer": raw_text or matched_val,
+                "source": source if matched_val else "random",
+                "is_random": not bool(matched_val),
+                "blank_count": blank_count,
+            })
+
+        hw_title = str(homework.get("title") or homework.get("name") or parsed_page.get("homework_title") or "独立作业")
+        payload = {
+            "kind": "homework",
+            "course_id": str(course.get("courseId", "")),
+            "course_name": str(course.get("title", "")),
+            "chapter_name": "独立作业",
+            "quiz_title": hw_title,
+            "work_id": str(homework.get("work_id") or parsed_page.get("workRelationId") or ""),
+            "cover_rate": round(cover_rate, 1),
+            "total_questions": len(questions),
+            "found_answers": int(summary.get("solved_count") or 0),
+            "questions": q_items,
+        }
+        return payload, id_to_index
+
+    def _save_review_corrections(
+        self,
+        questions: List[Dict[str, Any]],
+        edited_indices: List[Tuple[int, str]],
+        active_tiku: Any,
+        *,
+        true_list: Tuple[str, ...],
+        false_list: Tuple[str, ...],
+    ) -> None:
+        if not edited_indices:
+            return
+        db = None
+        resolve_db = getattr(self.chaoxing, "_resolve_ai_db", None)
+        if callable(resolve_db):
+            try:
+                db = resolve_db()
+            except Exception:
+                db = None
+        if db is None:
+            try:
+                from api.ai import get_ai_db
+                db = get_ai_db()
+            except Exception as exc:
+                logger.debug("独立作业核验回写获取 AI 题库失败: {}", exc)
+                return
+        if db is None:
+            return
+        try:
+            from api.ai.engine import normalize_question_type
+        except Exception:
+            return
+        for idx, raw_val in edited_indices:
+            q = questions[idx]
+            text = str(raw_val or "").strip()
+            if not text:
+                continue
+            qtype = str(q.get("type") or "")
+            bank_ans = text
+            if qtype == "judgement":
+                low = text.lower()
+                if low in ("true", "正确", "对", "t", "√", "✓"):
+                    bank_ans = "正确"
+                elif low in ("false", "错误", "错", "f", "×", "✗"):
+                    bank_ans = "错误"
+            elif qtype in ("single", "multiple"):
+                parsed_opts = parse_options(q.get("options"))
+                if parsed_opts:
+                    label_map = {label: opt_text for label, opt_text in parsed_opts}
+                    matched = match_answer(text, q, true_list, false_list)
+                    if matched.answer:
+                        parts = [label_map[ch] for ch in matched.answer if ch in label_map]
+                        if parts:
+                            bank_ans = "###".join(parts)
+            try:
+                db.upsert_cached_answer(
+                    question=str(q.get("title") or ""),
+                    options=q.get("options") or "",
+                    question_type=normalize_question_type(qtype),
+                    answer=bank_ans,
+                    model_name="人工核验纠错",
+                    is_ai=False,
+                )
+                cache_key = CacheDAO.question_key(q)
+                CacheDAO.get_shared().add_cache(cache_key, bank_ans)
+            except Exception as exc:
+                logger.warning("独立作业人工核验答案回写本地题库失败: {}", exc)
 
     def _check_cancelled(self) -> None:
         if callable(self.cancel_check) and self.cancel_check():
@@ -822,7 +1044,7 @@ class HomeworkService:
         active_tiku = tiku if tiku is not None else self.tiku_factory(self.tiku_config)
         try:
             if getattr(active_tiku, "DISABLE", False):
-                raise RuntimeError("未启用 AI 答题或外部 OCS 题库，请先在设置或 AI 工作台中启用后再执行独立作业暂存")
+                raise RuntimeError("未启用 AI 答题或外部 OCS 题库，请先在答题设置或 AI 工作台中启用后再处理独立作业")
 
             page_html = self._text(
                 "get",
@@ -903,12 +1125,108 @@ class HomeworkService:
                         redact(item.get("reason") or ""),
                     )
 
+            submit_mode = self._resolve_submit_mode(active_tiku)
+            cover_rate_threshold = self._resolve_cover_rate(active_tiku)
+            cover_rate = (summary["solved_count"] / total_q) * 100.0 if total_q else 0.0
+            will_submit = False
+            below_cover_rate = False
+
+            if submit_mode == "review":
+                active_review_handler = self._active_review_handler()
+                if callable(active_review_handler):
+                    review_payload, id_to_index = self._build_homework_review_payload(
+                        course,
+                        homework,
+                        parsed,
+                        raw_answers,
+                        answer_metas,
+                        summary,
+                        cover_rate,
+                        true_list=true_list,
+                        false_list=false_list,
+                    )
+                    logger.info(
+                        "独立作业「{}」进入人工核验模式（覆盖率 {:.0f}%），等待用户确认...",
+                        hw_label,
+                        cover_rate,
+                    )
+                    decision = active_review_handler(review_payload)
+                    self._check_cancelled()
+                    if not isinstance(decision, dict):
+                        summary["saved"] = False
+                        summary["submitted"] = False
+                        summary["submit_mode"] = submit_mode
+                        summary["skipped_by_review"] = True
+                        summary["message"] = format_homework_summary_message(summary)
+                        return summary
+                    action = str(decision.get("action") or "skip").strip().lower()
+                    if action == "skip":
+                        logger.info("人工核验选择跳过独立作业「{}」", hw_label)
+                        summary["saved"] = False
+                        summary["submitted"] = False
+                        summary["submit_mode"] = submit_mode
+                        summary["skipped_by_review"] = True
+                        summary["message"] = format_homework_summary_message(summary)
+                        return summary
+                    edited = decision.get("editedAnswers") or {}
+                    if isinstance(edited, dict) and edited:
+                        edited_indices: List[Tuple[int, str]] = []
+                        for review_qid, new_val in edited.items():
+                            q_idx = id_to_index.get(str(review_qid))
+                            if q_idx is None:
+                                continue
+                            cleaned_val = str(new_val if new_val is not None else "").strip()
+                            raw_answers[q_idx] = cleaned_val
+                            answer_metas[q_idx] = {"source": "manual", "modelName": ""}
+                            edited_indices.append((q_idx, cleaned_val))
+                        if edited_indices:
+                            if bool(decision.get("saveCorrections", False)):
+                                self._save_review_corrections(
+                                    questions,
+                                    edited_indices,
+                                    active_tiku,
+                                    true_list=true_list,
+                                    false_list=false_list,
+                                )
+                            form_updates, summary = apply_solved_answers_to_homework(
+                                parsed,
+                                raw_answers,
+                                answer_metas,
+                                true_list=true_list,
+                                false_list=false_list,
+                            )
+                            cover_rate = (summary["solved_count"] / total_q) * 100.0 if total_q else 0.0
+                    will_submit = action == "submit"
+                else:
+                    logger.warning("当前运行环境不支持人工核验界面，独立作业「{}」自动降级为仅暂存", hw_label)
+                    will_submit = False
+            elif submit_mode == "auto":
+                if summary["solved_count"] > 0 and cover_rate >= cover_rate_threshold * 100.0:
+                    will_submit = True
+                elif summary["solved_count"] > 0:
+                    below_cover_rate = True
+                    logger.info(
+                        "独立作业「{}」题库覆盖率 {:.0f}% 低于 {:.0f}%，改为仅暂存",
+                        hw_label,
+                        cover_rate,
+                        cover_rate_threshold * 100.0,
+                    )
+
             if summary["solved_count"] <= 0:
                 summary["saved"] = False
+                summary["submitted"] = False
+                summary["submit_mode"] = submit_mode
+                summary["cover_rate"] = round(cover_rate, 1)
                 summary["message"] = format_homework_summary_message(summary)
                 return summary
 
-            save_url, payload = build_save_only_payload(parsed, form_updates, base_url=do_url)
+            target_url, payload = build_homework_payload(
+                parsed,
+                form_updates,
+                submit=will_submit,
+                base_url=do_url,
+            )
+            action_label = "提交独立作业" if will_submit else "暂存独立作业"
             headers = {
                 "Referer": do_url,
                 "X-Requested-With": "XMLHttpRequest",
@@ -917,8 +1235,8 @@ class HomeworkService:
             }
             resp_text = self._text(
                 "post",
-                save_url,
-                "暂存独立作业",
+                target_url,
+                action_label,
                 data=payload,
                 headers=headers,
             )
@@ -926,17 +1244,24 @@ class HomeworkService:
                 res_json = json.loads(resp_text)
             except (ValueError, TypeError):
                 if "<" in resp_text:
-                    _check_html(resp_text, "暂存独立作业")
-                raise RuntimeError("暂存作业返回了无效响应，请检查登录状态") from None
+                    _check_html(resp_text, action_label)
+                raise RuntimeError(f"{action_label}返回了无效响应，请检查登录状态") from None
 
             if not isinstance(res_json, dict) or not res_json.get("status"):
-                msg = redact(res_json.get("msg", "平台拒绝暂存")) if isinstance(res_json, dict) else "平台拒绝暂存"
+                default_err = "平台拒绝提交" if will_submit else "平台拒绝暂存"
+                msg = redact(res_json.get("msg", default_err)) if isinstance(res_json, dict) else default_err
                 if "已过期" in msg or "已截止" in msg:
                     raise RuntimeError(f"作业已过期或已截止：{msg}")
-                raise RuntimeError(f"暂存作业失败：{msg}")
+                raise RuntimeError(f"{action_label}失败：{msg}")
 
             summary["saved"] = True
-            summary["save_msg"] = redact(res_json.get("msg", "保存成功"))
+            summary["submitted"] = bool(will_submit)
+            summary["submit_mode"] = submit_mode
+            summary["cover_rate"] = round(cover_rate, 1)
+            summary["cover_rate_threshold"] = round(cover_rate_threshold * 100.0, 1)
+            if below_cover_rate:
+                summary["below_cover_rate"] = True
+            summary["save_msg"] = redact(res_json.get("msg", "提交成功" if will_submit else "保存成功"))
             summary["message"] = format_homework_summary_message(summary)
             return summary
         finally:

@@ -1,4 +1,4 @@
-"""Tests for Phase 5 pure-Python standalone homework discovery, parsing, solving, and forced save-only."""
+"""Tests for Phase 5 pure-Python standalone homework discovery, parsing, solving, and unified submit control."""
 from __future__ import annotations
 
 import json
@@ -15,8 +15,12 @@ from api.homework import (
     DEFAULT_TRUE_LIST,
     FORCED_SAVE_ONLY_PY_FLAG,
     FORCED_SAVE_STATUS,
+    SAVE_ONLY_PY_FLAG,
+    SAVE_STATUS,
+    SUBMIT_PY_FLAG,
     HomeworkService,
     apply_solved_answers_to_homework,
+    build_homework_payload,
     build_save_only_payload,
     extract_work_list_target,
     parse_homework_list,
@@ -190,8 +194,8 @@ class HomeworkFixtureParsingTests(unittest.TestCase):
         self.assertTrue(parsed["questions"][0].get("undecodable"))
 
 
-class HomeworkSolveAndForcedSaveOnlyTests(unittest.TestCase):
-    def test_partial_success_backfill_and_forced_save_only_http_post(self):
+class HomeworkSolveAndSubmitControlTests(unittest.TestCase):
+    def test_partial_success_backfill_and_save_mode_http_post(self):
         dowork_html = (FIXTURES / "dowork_mixed.html").read_text(encoding="utf-8")
         posted_calls = []
 
@@ -217,11 +221,10 @@ class HomeworkSolveAndForcedSaveOnlyTests(unittest.TestCase):
             "6": ("你好，世界。", "ai_batch"),
         })
 
-        # Even if caller passes submit=true / submit_mode=auto in tiku_config,
-        # HomeworkService MUST unconditionally force save-only.
+        # Under save mode (default), HomeworkService saves with pyFlag="1" and does not submit.
         service = HomeworkService(
             chaoxing,
-            tiku_config={"submit": "true", "submit_mode": "auto"},
+            tiku_config={"submit": "save"},
             tiku_factory=lambda _cfg: stub_tiku,
         )
         homework = {
@@ -236,6 +239,7 @@ class HomeworkSolveAndForcedSaveOnlyTests(unittest.TestCase):
         result = service.solve_and_save_homework(COURSE, homework)
 
         self.assertTrue(result["saved"])
+        self.assertFalse(result["submitted"])
         self.assertEqual(result["total_questions"], 8)
         self.assertEqual(result["solved_count"], 5)
         self.assertEqual(result["unanswered_numbers"], ["2", "4.2"])
@@ -244,14 +248,13 @@ class HomeworkSolveAndForcedSaveOnlyTests(unittest.TestCase):
         self.assertIn("暂不支持题型（需人工补答）：第 7 题", result["message"])
         self.assertIn("未解答题号（需人工补答）：第 2、4.2 题", result["message"])
 
-        # HARD SAFETY ASSERTION: POST must ALWAYS carry save-only flags and NEVER submit
         self.assertEqual(len(posted_calls), 1)
         call = posted_calls[0]
         query = dict(parse_qsl(urlsplit(call["url"]).query, keep_blank_values=True))
-        self.assertEqual(query.get("pyFlag"), FORCED_SAVE_ONLY_PY_FLAG)
-        self.assertEqual(query.get("saveStatus"), FORCED_SAVE_STATUS)
-        self.assertEqual(call["data"].get("pyFlag"), FORCED_SAVE_ONLY_PY_FLAG)
-        self.assertEqual(call["data"].get("saveStatus"), FORCED_SAVE_STATUS)
+        self.assertEqual(query.get("pyFlag"), SAVE_ONLY_PY_FLAG)
+        self.assertEqual(query.get("saveStatus"), SAVE_STATUS)
+        self.assertEqual(call["data"].get("pyFlag"), SAVE_ONLY_PY_FLAG)
+        self.assertEqual(call["data"].get("saveStatus"), SAVE_STATUS)
 
         # Verify filled answers and preservation of previously saved partial answers
         body = call["data"]
@@ -270,7 +273,125 @@ class HomeworkSolveAndForcedSaveOnlyTests(unittest.TestCase):
         matching_json = json.loads(body["answer1005"])
         self.assertEqual(matching_json, [{"name": 1, "content": "B"}, {"name": 2, "content": "A"}])
 
-    def test_build_save_only_payload_overrides_conflicting_pyflag_in_action_and_updates(self):
+    def test_auto_submit_respects_cover_rate_threshold(self):
+        dowork_html = (FIXTURES / "dowork_mixed.html").read_text(encoding="utf-8")
+        posted_calls = []
+
+        session = MagicMock()
+        session.get.return_value = _FakeResponse(dowork_html)
+
+        def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=None):
+            posted_calls.append({"url": url, "data": dict(data or {})})
+            return _FakeResponse(json.dumps({"status": True, "msg": "提交成功"}))
+
+        session.post.side_effect = fake_post
+        chaoxing = MagicMock()
+        chaoxing.session_manager.get_session.return_value = session
+
+        # 5 / 8 = 62.5% solved
+        stub_tiku = _StubTiku({
+            "1": ("1", "local"),
+            "3": ("北京###上海", "ocs"),
+            "4.1": ("TLS 加密层", "ai_batch"),
+            "5": ("1:B;2:A", "ai_batch"),
+            "6": ("你好，世界。", "ai_batch"),
+        })
+        homework = {
+            "id": "hw1",
+            "title": "第一次独立作业",
+            "do_url": "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork?courseId=200001&classId=300001&workId=500001&answerId=600001",
+            "doable": True,
+        }
+
+        # Case 1: cover_rate=0.9 (62.5% < 90%) -> degrades to temporary save (pyFlag="1")
+        service_low = HomeworkService(
+            chaoxing,
+            tiku_config={"submit": "auto", "cover_rate": 0.9},
+            tiku_factory=lambda _cfg: stub_tiku,
+        )
+        res_low = service_low.solve_and_save_homework(COURSE, homework)
+        self.assertTrue(res_low["saved"])
+        self.assertFalse(res_low["submitted"])
+        self.assertTrue(res_low.get("below_cover_rate"))
+        self.assertEqual(posted_calls[0]["data"]["pyFlag"], SAVE_ONLY_PY_FLAG)
+        self.assertEqual(dict(parse_qsl(urlsplit(posted_calls[0]["url"]).query, keep_blank_values=True))["pyFlag"], SAVE_ONLY_PY_FLAG)
+
+        # Case 2: cover_rate=0.6 (62.5% >= 60%) -> formally submits (pyFlag="")
+        service_high = HomeworkService(
+            chaoxing,
+            tiku_config={"submit": "auto", "cover_rate": 0.6},
+            tiku_factory=lambda _cfg: stub_tiku,
+        )
+        res_high = service_high.solve_and_save_homework(COURSE, homework)
+        self.assertTrue(res_high["saved"])
+        self.assertTrue(res_high["submitted"])
+        self.assertIn("已自动提交", res_high["message"])
+        self.assertEqual(posted_calls[1]["data"]["pyFlag"], SUBMIT_PY_FLAG)
+        self.assertEqual(dict(parse_qsl(urlsplit(posted_calls[1]["url"]).query, keep_blank_values=True))["pyFlag"], SUBMIT_PY_FLAG)
+
+    def test_review_mode_supports_edit_submit_save_skip_and_fallback(self):
+        dowork_html = (FIXTURES / "dowork_mixed.html").read_text(encoding="utf-8")
+        posted_calls = []
+
+        session = MagicMock()
+        session.get.return_value = _FakeResponse(dowork_html)
+        session.post.side_effect = lambda url, data=None, **kw: (
+            posted_calls.append({"url": url, "data": dict(data or {})})
+            or _FakeResponse(json.dumps({"status": True, "msg": "操作成功"}))
+        )
+        chaoxing = MagicMock()
+        chaoxing.kwargs = {}
+        chaoxing.session_manager.get_session.return_value = session
+        homework = {
+            "id": "hw1",
+            "title": "第一次独立作业",
+            "do_url": "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork?workId=500001",
+            "doable": True,
+        }
+
+        # 1. review -> submit with edited answer on Q1 (change B -> C)
+        seen_payloads = []
+        def handler_submit(payload):
+            seen_payloads.append(payload)
+            return {"action": "submit", "editedAnswers": {"1001": "C"}, "saveCorrections": False}
+
+        svc_submit = HomeworkService(
+            chaoxing,
+            tiku_config={"submit": "review"},
+            tiku_factory=lambda _cfg: _StubTiku({"1": ("1", "local")}),
+            review_handler=handler_submit,
+        )
+        res = svc_submit.solve_and_save_homework(COURSE, homework)
+        self.assertTrue(res["submitted"])
+        self.assertEqual(seen_payloads[0]["kind"], "homework")
+        self.assertEqual(posted_calls[-1]["data"]["pyFlag"], SUBMIT_PY_FLAG)
+        self.assertEqual(posted_calls[-1]["data"]["answer1001"], "C")
+
+        # 2. review -> skip posts nothing
+        before = len(posted_calls)
+        svc_skip = HomeworkService(
+            chaoxing,
+            tiku_config={"submit": "review"},
+            tiku_factory=lambda _cfg: _StubTiku({"1": ("1", "local")}),
+            review_handler=lambda _p: {"action": "skip"},
+        )
+        res_skip = svc_skip.solve_and_save_homework(COURSE, homework)
+        self.assertFalse(res_skip["saved"])
+        self.assertFalse(res_skip["submitted"])
+        self.assertEqual(len(posted_calls), before)
+
+        # 3. review without review_handler -> degrades to save-only
+        svc_fallback = HomeworkService(
+            chaoxing,
+            tiku_config={"submit": "review"},
+            tiku_factory=lambda _cfg: _StubTiku({"1": ("1", "local")}),
+        )
+        res_fb = svc_fallback.solve_and_save_homework(COURSE, homework)
+        self.assertTrue(res_fb["saved"])
+        self.assertFalse(res_fb["submitted"])
+        self.assertEqual(posted_calls[-1]["data"]["pyFlag"], SAVE_ONLY_PY_FLAG)
+
+    def test_build_homework_payload_sets_save_and_submit_flags(self):
         parsed = {
             "form_action": "/mooc-ans/work/addStudentWorkNewWeb?courseid=1&pyFlag=&saveStatus=0",
             "pyFlag": "",
@@ -279,16 +400,28 @@ class HomeworkSolveAndForcedSaveOnlyTests(unittest.TestCase):
             "top_question_ids": ["10"],
             "questions": [],
         }
-        save_url, payload = build_save_only_payload(
+        save_url, save_payload = build_save_only_payload(
             parsed,
             {"pyFlag": "", "saveStatus": "0", "answer10": "A"},
         )
-        query = dict(parse_qsl(urlsplit(save_url).query, keep_blank_values=True))
-        self.assertEqual(query["pyFlag"], "1")
-        self.assertEqual(query["saveStatus"], "1")
-        self.assertEqual(payload["pyFlag"], "1")
-        self.assertEqual(payload["saveStatus"], "1")
-        self.assertEqual(payload["answer10"], "A")
+        save_query = dict(parse_qsl(urlsplit(save_url).query, keep_blank_values=True))
+        self.assertEqual(save_query["pyFlag"], "1")
+        self.assertEqual(save_query["saveStatus"], "1")
+        self.assertEqual(save_payload["pyFlag"], "1")
+        self.assertEqual(save_payload["saveStatus"], "1")
+        self.assertEqual(save_payload["answer10"], "A")
+
+        submit_url, submit_payload = build_homework_payload(
+            parsed,
+            {"pyFlag": "1", "saveStatus": "0", "answer10": "A"},
+            submit=True,
+        )
+        submit_query = dict(parse_qsl(urlsplit(submit_url).query, keep_blank_values=True))
+        self.assertEqual(submit_query["pyFlag"], "")
+        self.assertEqual(submit_query["saveStatus"], "1")
+        self.assertEqual(submit_payload["pyFlag"], "")
+        self.assertEqual(submit_payload["saveStatus"], "1")
+        self.assertEqual(submit_payload["answer10"], "A")
 
     def test_zero_solved_questions_does_not_post_empty_save(self):
         dowork_html = (FIXTURES / "dowork_mixed.html").read_text(encoding="utf-8")
@@ -385,25 +518,9 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         self.store.finish(task_id, "completed")
         return task_id
 
-    def test_homework_list_and_run_routes_enforce_save_only_and_selection_rules(self):
+    def test_homework_list_and_run_routes_honor_tiku_submit_mode_and_selection_rules(self):
         source_id = self._completed_homework_list_task()
         self.launch.reset_mock()
-
-        # Forbidden submit flags must be rejected with HTTP 400
-        for bad_extra in ({"submit": True}, {"auto_submit": True}, {"pyFlag": ""}, {"submit_mode": "auto"}):
-            resp = self.client.post(
-                "/api/homework/run",
-                json={
-                    "username": "alice",
-                    "password": "pw",
-                    "course_list": ["200001"],
-                    "source_task_id": source_id,
-                    "homework_ids": ["hw-doable-1"],
-                    **bad_extra,
-                },
-            )
-            self.assertEqual(resp.status_code, 400, resp.get_json())
-            self.assertIn("仅支持暂存", resp.get_json()["msg"])
 
         # Expired / non-doable homework rejected
         expired_resp = self.client.post(
@@ -418,7 +535,7 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         )
         self.assertEqual(expired_resp.status_code, 400, expired_resp.get_json())
 
-        # Valid homework run succeeds and forces tiku_config to save-only
+        # Valid homework run succeeds and preserves tiku_config.submit from unified control
         run_resp = self.client.post(
             "/api/homework/run",
             json={
@@ -427,15 +544,15 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
                 "course_list": ["200001"],
                 "source_task_id": source_id,
                 "homework_ids": ["hw-doable-1"],
-                "tiku_config": {"submit": "true", "submit_mode": "auto", "ai_enabled": True},
+                "tiku_config": {"submit": "auto", "cover_rate": 0.9, "ai_enabled": True},
             },
         )
         self.assertEqual(run_resp.status_code, 200, run_resp.get_json())
         self.launch.assert_called_once()
         launched_cfg = self.launch.call_args.args[2]
         self.assertEqual(launched_cfg["task_type"], "homework")
-        self.assertEqual(launched_cfg["tiku_config"]["submit"], "false")
-        self.assertEqual(launched_cfg["tiku_config"]["submit_mode"], "save")
+        self.assertEqual(launched_cfg["tiku_config"]["submit"], "auto")
+        self.assertEqual(launched_cfg["tiku_config"]["cover_rate"], 0.9)
 
     def test_run_tool_task_executes_homework_list_and_run_end_to_end(self):
         fake_client = MagicMock()
@@ -579,7 +696,7 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
             launch_study.assert_called_once()
             self.assertTrue(launch_study.call_args.args[2]["include_homework"])
 
-    def test_run_study_task_processes_doable_homeworks_save_only_even_with_auto_submit(self):
+    def test_run_study_task_passes_unified_submit_mode_to_homework_service(self):
         import main as main_module
 
         fake_tiku = _StubTiku({})
@@ -620,13 +737,14 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         hw_service_mock.list_course_homeworks.return_value = [hw_doable, hw_expired]
         hw_service_mock.solve_and_save_homework.return_value = {
             "saved": True,
+            "submitted": True,
             "total_questions": 5,
-            "solved_count": 4,
+            "solved_count": 5,
             "unanswered_numbers": [],
-            "unsupported_numbers": ["5"],
+            "unsupported_numbers": [],
             "undecodable_numbers": [],
-            "sources": {"ai_batch": 4},
-            "message": "已暂存 4 / 5 题（未自动提交，请前往学习通核对后交卷）；暂不支持题型（需人工补答）：第 5 题",
+            "sources": {"ai_batch": 5},
+            "message": "已自动提交 5 / 5 题",
         }
 
         course_result = main_module.CourseResult(
@@ -639,11 +757,11 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
             "retry_interval": 0.0, "notopen_action": "continue", "interactive": False,
             "shutdown_on_complete": False, "include_homework": True,
         }
-        # Even when chapter quiz auto-submit is enabled, HomeworkService MUST receive forced save-only config.
-        tiku_config = {"submit": "auto", "ai_enabled": True}
+        # Unified control: HomeworkService receives the user's actual tiku_config submit mode.
+        tiku_config = {"submit": "auto", "cover_rate": 0.9, "ai_enabled": True}
         task_id = self.store.create(
             "alice",
-            web._initial_status(include_homework=True),
+            web._initial_status(include_homework=True, homework_submit_mode="auto"),
             {"courses": [], "active_jobs": {}},
         )
 
@@ -652,25 +770,25 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
              patch("api.homework.HomeworkService", return_value=hw_service_mock) as hw_cls:
             web._run_study_task(task_id, self.store, common_config, tiku_config, {"provider": ""})
 
-        # Verify forced save-only config passed to HomeworkService
         passed_tiku_cfg = hw_cls.call_args.kwargs["tiku_config"]
-        self.assertEqual(passed_tiku_cfg["submit"], "false")
-        self.assertEqual(passed_tiku_cfg["submit_mode"], "save")
-        self.assertEqual(passed_tiku_cfg["retry_on_fail"], "false")
+        self.assertEqual(passed_tiku_cfg["submit"], "auto")
+        self.assertEqual(passed_tiku_cfg["cover_rate"], 0.9)
 
         # Expired homework was NOT solved
         hw_service_mock.solve_and_save_homework.assert_called_once_with(COURSE, hw_doable, tiku=fake_tiku)
 
         status = self.store.get_status(task_id)
-        self.assertEqual(status["status"], "partial")
+        self.assertEqual(status["status"], "completed")
+        self.assertEqual(status["homework_submit_mode"], "auto")
         self.assertEqual(status["stats"]["total_homeworks"], 1)
-        self.assertEqual(status["stats"]["partial_homeworks"], 1)
+        self.assertEqual(status["stats"]["saved_homeworks"], 1)
+        self.assertEqual(status["stats"]["submitted_homeworks"], 1)
         details = self.store.get_details(task_id)
         hw_entries = details["courses"][0]["homeworks"]
         self.assertEqual(len(hw_entries), 1)
         self.assertEqual(hw_entries[0]["name"], "第一次独立作业")
         self.assertTrue(hw_entries[0]["saved"])
-        self.assertEqual(hw_entries[0]["unsupported_numbers"], ["5"])
+        self.assertTrue(hw_entries[0]["submitted"])
 
     def test_run_study_task_skips_homework_gracefully_when_tiku_disabled(self):
         import main as main_module

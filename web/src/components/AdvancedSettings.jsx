@@ -8,7 +8,7 @@ import ConfirmDialog from './ui/ConfirmDialog';
 import SettingsDisclosure from './SettingsDisclosure';
 import ExternalLink from './ExternalLink';
 import { updateTikuSettings } from '../lib/courseSelection';
-import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2 } from 'lucide-react';
+import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2, ClipboardEdit } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { updateLabels } from '../lib/uiText';
 import { useDesktopUpdate } from '../lib/updateContext';
@@ -166,6 +166,8 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
   const handleTikuChange = (field, value) => onChange(updateTikuSettings(settings, field, value));
   const summary = tikuStatusSummary(settings.tiku_config);
   const aiEnabled = settings.tiku_config?.ai_enabled === true || String(settings.tiku_config?.ai_enabled) === 'true';
+  const hasQuestionBank = aiEnabled || (typeof settings.tiku_config?.config === 'string' && settings.tiku_config.config.trim() !== '');
+  const includeHomework = settings.include_homework === true;
   const submitMode = normalizeTikuSubmitMode(settings.tiku_config?.submit);
   const handleSubmitModeChange = (next) => {
     if ((next === 'true' || next === 'auto') && submitMode !== 'auto') {
@@ -306,6 +308,27 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
             />
           </div>
         </div>
+        <div className="rounded-xl border border-line bg-soft/40 p-3.5 space-y-2">
+          <label htmlFor="include-homework" className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
+            <input
+              id="include-homework"
+              type="checkbox"
+              className="h-4 w-4 accent-brand"
+              checked={includeHomework}
+              onChange={(e) => onChange({ ...settings, include_homework: e.target.checked })}
+            />
+            <ClipboardEdit className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+            同步处理独立作业
+          </label>
+          <p className="text-xs leading-relaxed text-faint">
+            每门课章节完成后，自动扫描待做独立作业并调用已启用的题库或 AI 答题，是否提交受上方「自动提交答题」统一调控。
+          </p>
+          {includeHomework && !hasQuestionBank && (
+            <p role="note" className="rounded-lg bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning-ink">
+              当前未启用内置 AI 或外部 OCS 题库：运行时将跳过独立作业处理，请先在上方启用内置 AI 或填写题库配置。
+            </p>
+          )}
+        </div>
         <section className="rounded-xl border border-line bg-soft/40 p-3.5 space-y-3" aria-label="批改反馈重做与分批设置">
           <div className="space-y-1">
             <h4 className="text-[13px] font-semibold text-ink">批改反馈重做与分批答题</h4>
@@ -359,8 +382,8 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
     </SettingsDisclosure>
     <ConfirmDialog
       open={pendingAutoSubmit !== null}
-      title="确认开启自动提交测验"
-      message={'开启后，当章节测验题库覆盖率达到设定阈值时将直接向学习通正式提交试卷（交卷后通常不可撤回）。\n\n请确认题库与覆盖率配置可靠，避免误交低分测验。'}
+      title="确认开启自动提交答题"
+      message={'开启后，当章节测验或独立作业的题库覆盖率达到设定阈值时将直接向学习通正式提交（交卷后通常不可撤回）。\n\n请确认题库与覆盖率配置可靠，避免误交低分测验或作业。'}
       confirmLabel="确认开启"
       cancelLabel="保持原设置"
       readSeconds={3}

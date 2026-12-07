@@ -31,7 +31,7 @@ if SCRIPT_DIR not in sys.path:
 STATIC_DIR = os.path.join(SCRIPT_DIR, "web", "dist")
 
 from api.base import Chaoxing, Account
-from api.answer import Tiku
+from api.answer import Tiku, normalize_submit_mode
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
 from api.paths import data_dir
@@ -305,20 +305,21 @@ def web_config():
     return jsonify({"status": True, "msg": "保存成功"})
 
 
-def _initial_status(shutdown_on_complete=False, include_homework=False):
+def _initial_status(shutdown_on_complete=False, include_homework=False, homework_submit_mode="save"):
     return {
         "progress": 0, "total": 0,
         "current_course": "", "current_chapter": "", "current_task": "",
         "shutdown_on_complete": bool(shutdown_on_complete),
         "include_homework": bool(include_homework),
+        "homework_submit_mode": normalize_submit_mode(homework_submit_mode),
         "stats": {
             "total_courses": 0, "completed_courses": 0, "failed_courses": 0,
             "skipped_courses": 0, "partial_courses": 0,
             "total_chapters": 0, "completed_chapters": 0, "empty_chapters": 0,
             "failed_chapters": 0, "skipped_chapters": 0,
             "total_tasks": 0, "completed_tasks": 0, "failed_tasks": 0, "skipped_tasks": 0,
-            "total_homeworks": 0, "saved_homeworks": 0, "partial_homeworks": 0,
-            "failed_homeworks": 0, "skipped_homeworks": 0,
+            "total_homeworks": 0, "saved_homeworks": 0, "submitted_homeworks": 0,
+            "partial_homeworks": 0, "failed_homeworks": 0, "skipped_homeworks": 0,
         },
     }
 
@@ -445,6 +446,7 @@ class _StudyProgress:
     def _replace_homework(task, entry, state, fields=None):
         stats = task.status["stats"]
         previous = entry["status"]
+        previous_submitted = bool(entry.get("submitted"))
         for status, field in (
             ("completed", "saved_homeworks"),
             ("partial", "partial_homeworks"),
@@ -455,12 +457,14 @@ class _StudyProgress:
         entry["status"] = state
         if fields:
             entry.update(fields)
+        next_submitted = bool(entry.get("submitted"))
+        stats["submitted_homeworks"] = stats.get("submitted_homeworks", 0) + int(next_submitted) - int(previous_submitted)
 
     def begin_homework_scan(self, course):
         with self.store.edit(self.task_id) as task:
             task.status.update(
                 current_course=course.get("title", ""),
-                current_chapter="扫描独立作业（仅暂存）",
+                current_chapter="扫描独立作业",
             )
 
     def add_homeworks(self, course, homeworks):
@@ -480,6 +484,7 @@ class _StudyProgress:
                     "status": "pending",
                     "deadline": str(hw.get("deadline") or "")[:80],
                     "saved": False,
+                    "submitted": False,
                     "total_questions": 0,
                     "solved_count": 0,
                     "unanswered_numbers": [],
@@ -496,7 +501,7 @@ class _StudyProgress:
         with self.store.edit(self.task_id) as task:
             task.status.update(
                 current_course=course.get("title", ""),
-                current_chapter=f"独立作业（仅暂存）：{hw_name}",
+                current_chapter=f"独立作业：{hw_name}",
             )
             for entry in self._course(task, course).get("homeworks", ()):
                 if entry["id"] == hw_id and entry["status"] == "pending":
@@ -510,6 +515,7 @@ class _StudyProgress:
         state,
         *,
         saved=False,
+        submitted=False,
         total_questions=0,
         solved_count=0,
         unanswered_numbers=None,
@@ -525,6 +531,7 @@ class _StudyProgress:
                     continue
                 self._replace_homework(task, entry, state, {
                     "saved": bool(saved),
+                    "submitted": bool(submitted),
                     "total_questions": int(total_questions or 0),
                     "solved_count": int(solved_count or 0),
                     "unanswered_numbers": list(unanswered_numbers or [])[:80],
@@ -546,7 +553,7 @@ class _StudyProgress:
     def _end_course(task, detail, *, failed, skipped, unconfirmed=False, has_partial=False):
         has_success = (
             any(chapter["has_finished"] or chapter["task_stats"]["completed"] for chapter in detail["chapters"])
-            or any(hw.get("saved") for hw in detail.get("homeworks", ()))
+            or any(hw.get("saved") or hw.get("submitted") for hw in detail.get("homeworks", ()))
         )
         state = "completed"
         if failed or skipped:
@@ -673,8 +680,17 @@ class _StudyProgress:
 
 def _notification_message(store, task_id, outcome, error):
     stats = store.get_status(task_id)["stats"]
-    saved_hw = stats.get("saved_homeworks", 0) + stats.get("partial_homeworks", 0)
-    hw_suffix = f"（已暂存 {saved_hw} 项独立作业，请前往学习通核对后交卷）" if saved_hw > 0 else ""
+    processed_hw = stats.get("saved_homeworks", 0) + stats.get("partial_homeworks", 0)
+    submitted_hw = stats.get("submitted_homeworks", 0)
+    saved_only_hw = max(0, processed_hw - submitted_hw)
+    if submitted_hw > 0 and saved_only_hw > 0:
+        hw_suffix = f"（已提交 {submitted_hw} 项、暂存 {saved_only_hw} 项独立作业）"
+    elif submitted_hw > 0:
+        hw_suffix = f"（已提交 {submitted_hw} 项独立作业）"
+    elif saved_only_hw > 0:
+        hw_suffix = f"（已暂存 {saved_only_hw} 项独立作业，请前往学习通核对后交卷）"
+    else:
+        hw_suffix = ""
     if outcome == "completed":
         return f"超星学习通: 所有课程学习任务已完成{hw_suffix}"
     if outcome == "cancelled":
@@ -691,7 +707,7 @@ def _notification_message(store, task_id, outcome, error):
 
 
 def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
-    """Scan and solve doable standalone homeworks for one course (strictly save-only)."""
+    """Scan and solve doable standalone homeworks governed by unified tiku submit mode."""
     from api.homework import HomeworkService
 
     if cancelled():
@@ -699,16 +715,13 @@ def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
     tiku = getattr(chaoxing, "tiku", None)
     if tiku is None or getattr(tiku, "DISABLE", False):
         logger.warning("课程「{}」跳过独立作业：未启用 AI 答题或外部 OCS 题库", course["title"])
-        progress.skip_homework_scan(course, "未启用 AI 答题或外部 OCS 题库，已跳过独立作业暂存")
+        progress.skip_homework_scan(course, "未启用 AI 答题或外部 OCS 题库，已跳过独立作业处理")
         return
 
-    # 独立作业强制仅暂存：即使章节测验开启了自动提交，此处也绝不允许提交。
-    hw_tiku_config = {
-        **(tiku_config if isinstance(tiku_config, dict) else {}),
-        "submit": "false",
-        "submit_mode": "save",
-        "retry_on_fail": "false",
-    }
+    # 独立作业是否自动提交受「自动提交答题」统一调控（save / review / auto）
+    hw_tiku_config = dict(tiku_config) if isinstance(tiku_config, dict) else {}
+    hw_mode = normalize_submit_mode(hw_tiku_config.get("submit", getattr(tiku, "SUBMIT_MODE", "save")))
+    mode_label = {"auto": "自动提交模式", "review": "人工核验模式", "save": "仅保存模式"}.get(hw_mode, "仅保存模式")
     hw_service = HomeworkService(chaoxing, cancel_check=cancelled, tiku_config=hw_tiku_config)
     progress.begin_homework_scan(course)
     try:
@@ -725,7 +738,7 @@ def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
         logger.info("课程「{}」共检测到 {} 项独立作业，暂无待做项", course["title"], len(scanned))
         return
 
-    logger.info("课程「{}」检测到 {} 项待做独立作业，开始求解并暂存（不自动提交）", course["title"], len(doable))
+    logger.info("课程「{}」检测到 {} 项待做独立作业，开始按{}处理", course["title"], len(doable), mode_label)
     progress.add_homeworks(course, doable)
     for hw in doable:
         if cancelled():
@@ -740,7 +753,7 @@ def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
                 or result.get("unsupported_numbers")
                 or result.get("undecodable_numbers")
             )
-            if not result.get("saved"):
+            if not result.get("saved") and not result.get("submitted"):
                 row_state = "skipped"
             elif has_gaps:
                 row_state = "partial"
@@ -752,6 +765,7 @@ def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
                 hw,
                 row_state,
                 saved=bool(result.get("saved")),
+                submitted=bool(result.get("submitted")),
                 total_questions=int(result.get("total_questions") or 0),
                 solved_count=solved_count,
                 unanswered_numbers=list(result.get("unanswered_numbers") or [])[:80],
@@ -769,6 +783,7 @@ def _run_course_homeworks(chaoxing, course, tiku_config, progress, cancelled):
                 hw,
                 "error",
                 saved=False,
+                submitted=False,
                 message=str(exc),
             )
 
@@ -965,10 +980,6 @@ def _resolve_homework_tiku_config(data):
         if not isinstance(override, dict):
             raise ValueError("tiku_config 必须为对象")
         base_tiku.update(override)
-    # 独立作业强制仅暂存：覆盖任何提交或重做相关参数。
-    base_tiku["submit"] = "false"
-    base_tiku["submit_mode"] = "save"
-    base_tiku["retry_on_fail"] = "false"
     return base_tiku
 
 
@@ -1073,6 +1084,7 @@ def start_study():
             _initial_status(
                 shutdown_on_complete=common_config["shutdown_on_complete"],
                 include_homework=common_config["include_homework"],
+                homework_submit_mode=(configs[0] if configs else {}).get("submit", "save"),
             ),
             {"courses": [], "active_jobs": {}},
             resume_config=resume_config,
@@ -1104,7 +1116,7 @@ def start_homework_list():
 
 @app.route('/api/homework/run', methods=['POST'])
 def start_homework_run():
-    """Solve and save-only selected standalone homeworks (never auto-submits)."""
+    """Solve selected standalone homeworks governed by unified tiku submit settings."""
     try:
         data = _json_body()
         raw_options = data.get("tool_options")
@@ -1114,9 +1126,6 @@ def start_homework_run():
         for key in ("source_task_id", "homework_ids", "resource_ids"):
             if key in data and key not in merged_options:
                 merged_options[key] = data[key]
-        forbidden = {"submit", "auto_submit", "autoSubmit", "pyFlag", "py_flag", "submit_mode", "submitMode"}
-        if (forbidden & set(data)) or (forbidden & set(merged_options)):
-            raise ValueError("独立作业仅支持暂存，不允许自动提交")
         payload = {**data, "task_type": "homework", "tool_options": merged_options}
         return _start_course_tool(payload)
     except (ValueError, InputFormatError) as exc:
@@ -1160,7 +1169,10 @@ def resume_study(task_id):
             claimed = store.resume(
                 task_id,
                 username,
-                _initial_status(include_homework=common_config["include_homework"]),
+                _initial_status(
+                    include_homework=common_config["include_homework"],
+                    homework_submit_mode=(configs[0] if configs else {}).get("submit", "save"),
+                ),
                 {"courses": [], "active_jobs": {}},
             )
             if claimed is not None:
@@ -1403,6 +1415,7 @@ class _ChaoxingAgentBridge:
             _initial_status(
                 shutdown_on_complete=common_config["shutdown_on_complete"],
                 include_homework=common_config["include_homework"],
+                homework_submit_mode=(configs[0] if configs else {}).get("submit", "save"),
             ),
             {"courses": [], "active_jobs": {}},
             resume_config=resume_config,
@@ -1530,7 +1543,10 @@ class _ChaoxingAgentBridge:
         claimed = task_store.resume(
             resolved,
             username,
-            _initial_status(include_homework=common_config["include_homework"]),
+            _initial_status(
+                include_homework=common_config["include_homework"],
+                homework_submit_mode=(configs[0] if configs else {}).get("submit", "save"),
+            ),
             {"courses": [], "active_jobs": {}},
         )
         if claimed is not None:

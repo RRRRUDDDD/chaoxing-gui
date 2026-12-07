@@ -494,14 +494,19 @@ describe('shared App start lifecycle', () => {
 });
 
 describe('standalone homework integrated into auto study', () => {
-  it('removes the standalone homework tab and integrates include_homework inside Auto Study', async () => {
+  it('places include_homework inside 答题设置 above 批改反馈重做与分批答题 without redundant badge', async () => {
     selectionServices();
     const start = vi.fn();
     render(<CourseSelection userInfo={account} onStartStudy={start} />);
     await screen.findByRole('radio', { name: '自动学习' });
-    expect(screen.queryByRole('radio', { name: '独立作业（仅暂存）' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: /独立作业/ })).toBeNull();
+    expect(screen.queryByText(/仅暂存\s*·\s*绝不自动交卷/)).toBeNull();
 
-    const toggle = screen.getByRole('checkbox', { name: /同步处理独立作业（仅暂存）/ });
+    // 同步处理独立作业位于「答题设置」折叠面板内部，且在「批改反馈重做与分批答题」上方
+    fireEvent.click(screen.getByRole('button', { name: /展开答题设置/ }));
+    const toggle = screen.getByRole('checkbox', { name: '同步处理独立作业' });
+    const retryHeading = screen.getByRole('heading', { name: '批改反馈重做与分批答题' });
+    expect(Boolean(toggle.compareDocumentPosition(retryHeading) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
     expect(toggle.checked).toBe(true);
@@ -516,7 +521,7 @@ describe('standalone homework integrated into auto study', () => {
     });
   });
 
-  it('starts /start with include_homework and renders per-course save-only homework results in StudyProgress', async () => {
+  it('starts /start with include_homework and renders per-course homework results in StudyProgress', async () => {
     api.get.mockImplementation(async (url) => {
       if (url === '/config') {
         return ok({
@@ -537,6 +542,7 @@ describe('standalone homework integrated into auto study', () => {
               status: 'partial',
               deadline: '剩余 2 天',
               saved: true,
+              submitted: false,
               total_questions: 5,
               solved_count: 4,
               unsupported_numbers: ['5'],
@@ -552,13 +558,14 @@ describe('standalone homework integrated into auto study', () => {
         return ok({
           status: 'partial',
           include_homework: true,
+          homework_submit_mode: 'save',
           progress: 1,
           total: 1,
           stats: {
             total_courses: 1, completed_courses: 0, partial_courses: 1, failed_courses: 0, skipped_courses: 0,
             total_chapters: 1, completed_chapters: 1, empty_chapters: 0, failed_chapters: 0, skipped_chapters: 0,
             total_tasks: 1, completed_tasks: 1, failed_tasks: 0, skipped_tasks: 0,
-            total_homeworks: 1, saved_homeworks: 0, partial_homeworks: 1, failed_homeworks: 0, skipped_homeworks: 0,
+            total_homeworks: 1, saved_homeworks: 0, submitted_homeworks: 0, partial_homeworks: 1, failed_homeworks: 0, skipped_homeworks: 0,
           },
         });
       }
@@ -574,17 +581,18 @@ describe('standalone homework integrated into auto study', () => {
 
     await sessionStore.rememberLogin('alice');
     render(<App />);
-    const toggle = await screen.findByRole('checkbox', { name: /同步处理独立作业（仅暂存）/ });
+    fireEvent.click(await screen.findByRole('button', { name: /展开答题设置/ }));
+    const toggle = await screen.findByRole('checkbox', { name: '同步处理独立作业' });
     expect(toggle.checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '开始学习' }));
 
     await screen.findByText('study-hw-task');
-    await screen.findByText(/本次已暂存 1 项独立作业，不会自动提交，请前往学习通核对后交卷/);
+    await screen.findByText(/本次已暂存 1 项独立作业，未自动提交，请前往学习通核对后交卷/);
     expect(screen.getAllByText(/独立作业 1 \/ 1/).length).toBeGreaterThanOrEqual(2);
 
     fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
     expect(await screen.findByText(/暂不支持题型（需人工补答）：第 5 题/)).toBeTruthy();
-    expect(screen.getByText(/暂存统计：4 \/ 5 题（已暂存，未交卷）/)).toBeTruthy();
+    expect(screen.getByText(/答题统计：4 \/ 5 题（已暂存，未交卷）/)).toBeTruthy();
 
     const startCall = api.post.mock.calls.find(([url]) => url === '/start');
     expect(startCall).toBeTruthy();

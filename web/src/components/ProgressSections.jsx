@@ -134,7 +134,8 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
           const total = course.chapters?.length || 0;
           const homeworks = Array.isArray(course.homeworks) ? course.homeworks : [];
           const homeworkCount = homeworks.length;
-          const savedHomeworks = homeworks.filter((hw) => hw.saved).length;
+          const savedHomeworks = homeworks.filter((hw) => hw.saved || hw.submitted).length;
+          const hasUnsentSavedHomework = homeworks.some((hw) => hw.saved && !hw.submitted);
           const expandable = total > 0 || homeworkCount > 0;
           return (
             <div key={course.id}>
@@ -216,12 +217,14 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="flex items-center gap-1.5 font-semibold text-ink">
                       <ClipboardEdit className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-                      独立作业（仅暂存）
+                      独立作业
                     </span>
-                    <span className="flex items-center gap-1 text-warning-ink">
-                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      不会自动交卷，请前往学习通核对后提交
-                    </span>
+                    {hasUnsentSavedHomework && (
+                      <span className="flex items-center gap-1 text-warning-ink">
+                        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        存在仅暂存作业，请前往学习通核对后提交
+                      </span>
+                    )}
                   </div>
                   <ul className="divide-y divide-line/70">
                     {homeworks.map((hw, idx) => (
@@ -238,8 +241,8 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
                         </div>
                         {hw.total_questions > 0 && (
                           <p className="text-body tnum">
-                            暂存统计：{hw.solved_count ?? 0} / {hw.total_questions} 题
-                            {hw.saved ? '（已暂存，未交卷）' : '（未暂存）'}
+                            答题统计：{hw.solved_count ?? 0} / {hw.total_questions} 题
+                            {hw.submitted ? '（已提交）' : hw.saved ? '（已暂存，未交卷）' : '（未保存）'}
                           </p>
                         )}
                         {Array.isArray(hw.unsupported_numbers) && hw.unsupported_numbers.length > 0 && (

@@ -37,7 +37,7 @@ TASK_LABELS = {
     "read_time": "阅读时长",
     "download": "课程资源下载",
     "homework_list": "读取独立作业列表",
-    "homework": "独立作业（仅暂存）",
+    "homework": "独立作业",
 }
 MAX_ITEMS = 1000
 MAX_CATALOG_ITEMS = 5000
@@ -353,9 +353,14 @@ def create_service(client, cancel_check, purpose=None):
     return CourseTools(client, cancel_check=cancel_check)
 
 
-def create_homework_service(client, cancel_check, tiku_config=None):
+def create_homework_service(client, cancel_check, tiku_config=None, review_handler=None):
     from api.homework import HomeworkService
-    return HomeworkService(client, cancel_check=cancel_check, tiku_config=tiku_config)
+    return HomeworkService(
+        client,
+        cancel_check=cancel_check,
+        tiku_config=tiku_config,
+        review_handler=review_handler,
+    )
 
 
 def _sanitize_current(task):
@@ -618,7 +623,12 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                             hw_service = create_homework_service(client, cancelled, config.get("tiku_config"))
                             _run_homework_list(task_id, store, config, hw_service, courses, progress, cancelled)
                         elif config["task_type"] == "homework":
-                            hw_service = create_homework_service(client, cancelled, config.get("tiku_config"))
+                            hw_service = create_homework_service(
+                                client,
+                                cancelled,
+                                config.get("tiku_config"),
+                                review_handler=lambda payload: store.wait_for_quiz_review(task_id, payload),
+                            )
                             _run_homework(task_id, store, config, hw_service, courses, progress, cancelled)
                         elif config["task_type"] in {"catalog", "visits"}:
                             _run_courses(task_id, store, config, service, courses, progress, cancelled)
@@ -884,7 +894,7 @@ def _run_homework_list(task_id, store, config, hw_service, courses, progress, ca
                     if not scanned:
                         message = "未检测到独立作业"
                     else:
-                        message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答暂存）"
+                        message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答）"
                 else:
                     prioritized = [e for e in incoming if e.get("doable") is True] + [
                         e for e in incoming if e.get("doable") is not True
@@ -920,7 +930,7 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
     tiku = hw_service.tiku_factory(hw_service.tiku_config)
     try:
         if getattr(tiku, "DISABLE", False):
-            raise RuntimeError("未启用 AI 答题或外部 OCS 题库，请先在设置或 AI 工作台中启用后再执行独立作业暂存")
+            raise RuntimeError("未启用 AI 答题或外部 OCS 题库，请先在答题设置或 AI 工作台中启用后再处理独立作业")
 
         completed = {row["id"] for row in details["tool"]["results"] if row["status"] == "completed"}
         for course in courses:
@@ -977,7 +987,7 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
                         or result.get("unsupported_numbers")
                         or result.get("undecodable_numbers")
                     )
-                    if not result.get("saved"):
+                    if not result.get("saved") and not result.get("submitted"):
                         row_state = "skipped"
                     elif has_gaps:
                         row_state = "partial"
@@ -988,6 +998,7 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
                         "total_questions": int(result.get("total_questions") or 0),
                         "solved_count": solved_count,
                         "saved": bool(result.get("saved")),
+                        "submitted": bool(result.get("submitted")),
                         "unanswered_numbers": list(result.get("unanswered_numbers") or [])[:80],
                         "unsupported_numbers": list(result.get("unsupported_numbers") or [])[:80],
                         "undecodable_numbers": list(result.get("undecodable_numbers") or [])[:80],

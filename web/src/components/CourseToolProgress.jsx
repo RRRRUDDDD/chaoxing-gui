@@ -180,7 +180,7 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
         {(isHomeworkList || isHomeworkTask) && (
           <div role="note" className="mb-4 flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs leading-relaxed text-ink">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning-ink" aria-hidden="true" />
-            <p className="font-medium">仅暂存答案，不会自动提交，请前往学习通核对后交卷。</p>
+            <p className="font-medium">独立作业是否自动提交受「答题设置 → 自动提交答题」统一调控。</p>
           </div>
         )}
         <UnitProgress label="累计进度" completed={tool?.completed_units ?? 0} total={tool?.total_units} unit={tool?.unit} />
@@ -208,7 +208,7 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h2 className="flex items-center gap-2 text-[15px] font-semibold">
               {isHomeworkList ? <ClipboardEdit className="h-4 w-4 text-brand" aria-hidden="true" /> : <FileText className="h-4 w-4 text-brand" aria-hidden="true" />}
-              {isHomeworkList ? '独立作业列表（仅暂存）' : purpose === 'video_time' ? '视频列表' : purpose === 'read_time' ? '阅读列表' : '资源列表'}
+              {isHomeworkList ? '独立作业列表' : purpose === 'video_time' ? '视频列表' : purpose === 'read_time' ? '阅读列表' : '资源列表'}
             </h2>
             <span className="text-xs text-faint tnum">已选 {selected.length} / 共 {resources.length}</span>
           </div>
@@ -223,7 +223,7 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
                     ? '部分课程读取失败且未找到可用作业；详情见执行结果和日志。'
                     : '部分课程读取失败且未找到可用资源；详情见执行结果和日志。'
                 : isHomeworkList
-                  ? '请勾选需要求解并暂存的待做作业；已提交、已过期或未开放的作业已自动禁用。'
+                  ? '请勾选需要处理的待做作业；已提交、已过期或未开放的作业已自动禁用。'
                   : '请勾选需要处理的资源。'
               : ['completed', 'partial'].includes(taskStatus.status)
                 ? (isHomeworkList ? '正在获取最终作业列表…' : '正在获取最终资源列表…')

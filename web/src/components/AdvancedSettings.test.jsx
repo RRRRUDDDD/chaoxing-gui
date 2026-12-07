@@ -97,6 +97,22 @@ it('supports 3-way submit mode (save/review/auto), legacy true/false compatibili
   expect(changed.mock.calls.at(-1)[0].tiku_config.max_retry_attempts).toBe(2);
 });
 
+it('renders include_homework inside 答题设置 above 批改反馈重做与分批答题 without save-only badge', () => {
+  const changed = vi.fn();
+  render(<Harness initial={{ include_homework: false, tiku_config: { ai_enabled: true } }} onSettings={changed} />);
+  fireEvent.click(screen.getByRole('button', { name: /展开答题设置/ }));
+
+  const hwToggle = screen.getByRole('checkbox', { name: '同步处理独立作业' });
+  const retryHeading = screen.getByRole('heading', { name: '批改反馈重做与分批答题' });
+  expect(Boolean(hwToggle.compareDocumentPosition(retryHeading) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  expect(screen.queryByText(/仅暂存\s*·\s*绝不自动交卷/)).toBeNull();
+  expect(screen.getByText(/是否提交受上方「自动提交答题」统一调控/)).toBeTruthy();
+
+  fireEvent.click(hwToggle);
+  expect(hwToggle.checked).toBe(true);
+  expect(changed.mock.calls.at(-1)[0].include_homework).toBe(true);
+});
+
 it('keeps previous submit mode when cancelling auto-submit confirmation', () => {
   vi.useFakeTimers();
   const changed = vi.fn();
