@@ -16,8 +16,9 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from api.answer_check import match_answer, parse_options, split_answers
 from api.logger import logger
 from api.privacy import redact
 from api.question_images import download_image, png_data_url, validate_images
@@ -79,6 +80,7 @@ _TYPE_LABELS = {
     "judgement": "判断题",
     "completion": "填空题",
     "short": "简答题",
+    "translation": "翻译题",
 }
 
 
@@ -135,8 +137,10 @@ def normalize_question_type(raw_type: Any) -> str:
         return "judgement"
     if val in ("completion", "填空题", "填空", "2"):
         return "completion"
-    if val in ("short", "简答题", "简答", "论述题"):
+    if val in ("short", "shortanswer", "简答题", "简答", "论述题", "论述", "计算题", "计算", "4"):
         return "short"
+    if val in ("translation", "翻译题", "翻译"):
+        return "translation"
     return val or "single"
 
 
@@ -182,6 +186,174 @@ def build_answer_messages(
         user_msg["images"] = images
     messages.append(user_msg)
     return messages
+
+
+_DEFAULT_TRUE_LIST = ("正确", "对", "T", "True", "true", "√", "✓")
+_DEFAULT_FALSE_LIST = ("错误", "错", "F", "False", "false", "×", "✗")
+MAX_CORRECTION_RETRIES = 2
+
+
+def _extract_expected_blanks(q_info: Dict[str, Any]) -> Optional[int]:
+    raw_count = q_info.get("blankCount")
+    if isinstance(raw_count, int) and raw_count > 0:
+        return raw_count
+    answer_field = q_info.get("answerField")
+    if isinstance(answer_field, dict) and answer_field:
+        prefix = "answer" + str(q_info.get("id", "")) + "_"
+        keys = [k for k in answer_field if isinstance(k, str) and k.startswith(prefix) and k[len(prefix):].isdigit()]
+        if keys:
+            return len(keys)
+    return None
+
+
+def validate_question_answer(
+    answer: str,
+    q_info: Dict[str, Any],
+    *,
+    qtype: Optional[str] = None,
+    true_list: Tuple[str, ...] = _DEFAULT_TRUE_LIST,
+    false_list: Tuple[str, ...] = _DEFAULT_FALSE_LIST,
+) -> Tuple[bool, str]:
+    """Validate an AI-produced answer against question type, options, and blank count."""
+    cleaned = str(answer or "").strip()
+    if not cleaned:
+        return False, '回答为空，请仅输出一行有效 JSON：{"answer":"答案正文"}'
+
+    norm_type = qtype or normalize_question_type(q_info.get("type") or q_info.get("questionType"))
+    options_text = format_options_block(q_info.get("options"))
+
+    if norm_type in ("single", "multiple"):
+        parsed_opts = parse_options(options_text)
+        if parsed_opts:
+            matched = match_answer(cleaned, {"type": norm_type, "options": options_text}, true_list, false_list)
+            if matched.answer is not None:
+                return True, ""
+            labels = "/".join(label for label, _ in parsed_opts)
+            if norm_type == "single":
+                return (
+                    False,
+                    f"回答无法匹配给定选项 {labels}，请仅输出唯一正确选项的正文（不要带 A./B. 前缀）。",
+                )
+            return (
+                False,
+                f"回答无法匹配给定选项 {labels}，请只输出正确选项正文并用 ### 连接。",
+            )
+        return True, ""
+
+    if norm_type == "judgement":
+        matched = match_answer(cleaned, {"type": "judgement"}, true_list, false_list)
+        if matched.answer is not None:
+            return True, ""
+        return False, "判断题答案只能是「正确」或「错误」，请重新输出。"
+
+    if norm_type == "completion":
+        expected = _extract_expected_blanks(q_info)
+        if expected is not None:
+            if isinstance(q_info.get("answerField"), dict) and q_info.get("answerField"):
+                matched = match_answer(
+                    cleaned,
+                    {
+                        "id": q_info.get("id", ""),
+                        "type": "completion",
+                        "answerField": q_info["answerField"],
+                    },
+                    true_list,
+                    false_list,
+                )
+                if matched.answer is not None:
+                    return True, ""
+            parts = split_answers(cleaned, "completion", expected)
+            if len(parts) != expected:
+                if expected > 1:
+                    return (
+                        False,
+                        f"本题共 {expected} 个空，请用 ### 分隔返回 {expected} 个非空答案。",
+                    )
+                return False, "本题共 1 个空，请返回 1 个非空答案。"
+        else:
+            parts = split_answers(cleaned, "completion")
+            if not parts:
+                return False, "填空题答案不能为空，请返回非空答案。"
+        return True, ""
+
+    return True, ""
+
+
+def _run_validator(
+    validator: Callable[..., Any],
+    answer: str,
+    q_info: Dict[str, Any],
+) -> Tuple[bool, str]:
+    try:
+        res = validator(answer, q_info)
+    except TypeError:
+        res = validator(answer)
+    if isinstance(res, tuple):
+        ok = bool(res[0])
+        reason = str(res[1] or "").strip() if len(res) > 1 else ""
+        return ok, reason
+    if isinstance(res, bool):
+        return res, "" if res else "答案未通过校验，请重新核对后输出。"
+    return bool(res), ""
+
+
+def _call_model_with_correction(
+    platform: Dict[str, Any],
+    model: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    *,
+    q_info: Dict[str, Any],
+    validator: Callable[..., Any],
+    timeout: int,
+    retry_count: int,
+    max_correction_retries: int = MAX_CORRECTION_RETRIES,
+) -> Tuple[ModelCallResult, str, bool, str, int]:
+    """Invoke a model and append up to `max_correction_retries` feedback turns on validation failure.
+
+    Hard errors (HTTP 401/403/quota/network failures raised by `call_model`) propagate immediately
+    without triggering format-correction retries.
+    """
+    conv = list(messages)
+    max_corr = max(0, int(max_correction_retries))
+    last_res: Optional[ModelCallResult] = None
+    last_reason = ""
+
+    for corr_attempt in range(max_corr + 1):
+        res = call_model(
+            platform,
+            model,
+            conv,
+            timeout=timeout,
+            retry_count=retry_count,
+        )
+        last_res = res
+        ans = extract_answer_from_output(res.content)
+        ok, reason = _run_validator(validator, ans, q_info)
+        if ok:
+            return res, ans, True, "", corr_attempt
+
+        last_reason = reason or "答案格式或选项匹配无效"
+        if corr_attempt < max_corr:
+            logger.debug(
+                "AI 答题结果未通过校验，触发第 {}/{} 次纠偏重试 ({}): {}",
+                corr_attempt + 1,
+                max_corr,
+                res.model_name,
+                last_reason,
+            )
+            conv.append({"role": "assistant", "content": res.content or ""})
+            conv.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"上次回答未通过校验：{last_reason}\n"
+                        '请修正后仅输出一行有效 JSON：{"answer":"..."}'
+                    ),
+                }
+            )
+
+    assert last_res is not None
+    return last_res, "", False, f"答案校验失败: {last_reason}", max_corr
 
 
 def get_most_frequent_answer(answers: List[str]) -> str:
@@ -338,6 +510,8 @@ class AIEngine:
         record_log: bool = True,
         request_path: str = "/query",
         request_method: str = "POST",
+        validator: Optional[Callable[..., Any]] = None,
+        max_correction_retries: int = MAX_CORRECTION_RETRIES,
     ) -> Dict[str, Any]:
         started = time.monotonic()
         request_id = uuid.uuid4().hex[:12]
@@ -347,6 +521,7 @@ class AIEngine:
         title = normalize_question_text(title_raw)
         options_text = format_options_block(q_info.get("options"))
         qtype = normalize_question_type(q_info.get("type") or q_info.get("questionType"))
+        answer_validator = validator or (lambda ans, qi: validate_question_answer(ans, qi, qtype=qtype))
 
         req_snapshot = {
             "title": title,
@@ -440,15 +615,17 @@ class AIEngine:
                     title, options_text, qtype, search_context=search_context, images=images
                 )
                 try:
-                    vres = call_model(
+                    vres, answer, valid_ok, valid_err, corr_retries = _call_model_with_correction(
                         v_plat,
                         v_model,
                         messages,
+                        q_info=q_info,
+                        validator=answer_validator,
                         timeout=timeout,
                         retry_count=retry_count,
+                        max_correction_retries=max_correction_retries,
                     )
-                    answer = extract_answer_from_output(vres.content)
-                    if answer:
+                    if valid_ok and answer:
                         elapsed = int((time.monotonic() - started) * 1000)
                         if engine_cfg.get("autoSaveToBank", True):
                             self.db.upsert_cached_answer(
@@ -470,6 +647,7 @@ class AIEngine:
                                 "reasoning": vres.reasoning,
                                 "durationMs": vres.duration_ms,
                                 "success": True,
+                                "correctionRetries": corr_retries,
                             }
                         ]
                         result = {
@@ -499,6 +677,7 @@ class AIEngine:
                                 search_traces=search_traces,
                             )
                         return result
+                    logger.warning("AI 视觉模型回答未通过校验，回退文本模型: {}", valid_err)
                 except Exception as exc:
                     logger.warning("AI 视觉模型直答失败，回退文本模型: {}", redact(exc))
 
@@ -538,20 +717,27 @@ class AIEngine:
         def _invoke_one(pair: Tuple[Dict[str, Any], Dict[str, Any]]) -> Dict[str, Any]:
             plat, mod = pair
             try:
-                res: ModelCallResult = call_model(
-                    plat, mod, base_messages, timeout=timeout, retry_count=per_model_retry
+                res, ans, valid_ok, valid_err, corr_retries = _call_model_with_correction(
+                    plat,
+                    mod,
+                    base_messages,
+                    q_info=q_info,
+                    validator=answer_validator,
+                    timeout=timeout,
+                    retry_count=per_model_retry,
+                    max_correction_retries=max_correction_retries,
                 )
-                ans = extract_answer_from_output(res.content)
                 return {
                     "modelId": res.model_id,
                     "modelName": res.model_name,
                     "platformName": res.platform_name,
                     "raw": res.content,
-                    "answer": ans,
+                    "answer": ans if valid_ok else "",
                     "reasoning": res.reasoning,
                     "durationMs": res.duration_ms,
-                    "success": bool(ans),
-                    "error": "" if ans else "模型返回空答案",
+                    "success": bool(valid_ok and ans),
+                    "error": "" if (valid_ok and ans) else (valid_err or "模型返回空答案"),
+                    "correctionRetries": corr_retries,
                 }
             except Exception as exc:
                 return {
@@ -623,28 +809,32 @@ class AIEngine:
                 + f"\n基础模型回答：\n{combined}\n\n请输出最终复核答案 JSON："
             )
             try:
-                sres = call_model(
+                sres, s_ans, s_ok, s_err, s_corr = _call_model_with_correction(
                     s_plat,
                     s_model,
                     [{"role": "system", "content": _SYSTEM_RULES}, {"role": "user", "content": summary_prompt}],
+                    q_info=q_info,
+                    validator=answer_validator,
                     timeout=timeout,
                     retry_count=1,
+                    max_correction_retries=max_correction_retries,
                 )
-                s_ans = extract_answer_from_output(sres.content)
                 model_responses.append(
                     {
                         "modelId": f"summary:{sres.model_id}",
                         "modelName": f"总结复核: {sres.model_name}",
                         "platformName": sres.platform_name,
                         "raw": sres.content,
-                        "answer": s_ans,
+                        "answer": s_ans if s_ok else "",
                         "reasoning": sres.reasoning,
                         "durationMs": sres.duration_ms,
-                        "success": bool(s_ans),
+                        "success": bool(s_ok and s_ans),
                         "isSummary": True,
+                        "error": "" if (s_ok and s_ans) else s_err,
+                        "correctionRetries": s_corr,
                     }
                 )
-                if s_ans:
+                if s_ok and s_ans:
                     final_answer = s_ans
                     final_model_name = f"{sres.model_name} (总结复核)"
                     final_reasoning = sres.reasoning

@@ -15,6 +15,7 @@ from api.answer_check import check_answer, match_answer
 from api.logger import logger
 from api.ocs_tiku import TikuOcs
 from api.ai.config import VALID_PRIORITIES
+from api.ai.engine import normalize_question_type
 
 
 class TikuHybrid(Tiku):
@@ -87,11 +88,13 @@ class TikuHybrid(Tiku):
     def _save_to_local_bank(self, q_info: Dict[str, Any], answer: str, *, is_ai: bool, model_name: str) -> None:
         if not self._auto_save:
             return
+        raw_type = q_info.get("type") or q_info.get("questionType") or ""
+        norm_type = normalize_question_type(raw_type) if str(raw_type).strip() else ""
         try:
             self._get_engine().db.upsert_cached_answer(
                 question=str(q_info.get("title") or ""),
                 options=q_info.get("options") or "",
-                question_type=str(q_info.get("type") or ""),
+                question_type=norm_type,
                 answer=answer,
                 model_name=model_name,
                 folder_id=self._default_folder_id,

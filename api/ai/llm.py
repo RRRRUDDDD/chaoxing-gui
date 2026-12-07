@@ -9,22 +9,39 @@ with multimodal images, reasoning/thinking fields, retries, and connection testi
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import ipaddress
 import json
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
 from api.logger import logger
 from api.privacy import redact
+from api.ai.rate_limit import (
+    MAX_RATE_LIMIT_RETRIES,
+    ProviderRateLimiter,
+    default_rate_limiters,
+)
 
 
 class ModelCallError(RuntimeError):
-    def __init__(self, message: str, *, status_code: Optional[int] = None, retryable: bool = True) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        retryable: bool = True,
+        retry_after: Optional[str] = None,
+        error_code: Optional[str] = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retryable = retryable
+        self.retry_after = retry_after
+        self.error_code = error_code
 
 
 @dataclass
@@ -112,23 +129,164 @@ def _join_text_parts(value: Any) -> str:
     return "".join(parts)
 
 
-def _format_http_error(resp: requests.Response) -> ModelCallError:
-    status = resp.status_code
+_API_KEY_REDACTED = "[已隐藏 API Key]"
+_UNSAFE_URL_RE = re.compile(r"[\x00-\x20\x7f\\]")
+_MAX_ERROR_SUMMARY_CHARS = 240
+_QUOTA_ERROR_CODES = frozenset({
+    "insufficient_quota",
+    "quota_exceeded",
+    "billing_hard_limit_reached",
+    "insufficient_balance",
+})
+_AUTH_ERROR_CODES = frozenset({
+    "invalid_api_key",
+    "authentication_error",
+    "invalid_x_api_key",
+    "unauthorized",
+})
+_CONTEXT_ERROR_CODES = frozenset({
+    "context_length_exceeded",
+    "string_above_max_length",
+    "max_tokens_exceeded",
+})
+_NOT_FOUND_ERROR_CODES = frozenset({
+    "model_not_found",
+    "not_found_error",
+    "deployment_not_found",
+})
+
+
+def _mask_api_key(text: str, api_key: str) -> str:
+    cleaned = str(text or "")
+    key = str(api_key or "").strip()
+    if key:
+        cleaned = cleaned.replace(key, _API_KEY_REDACTED)
+    return cleaned
+
+
+def _extract_error_fields(body_json: Any, raw_text: str) -> Tuple[str, str, str]:
+    code = ""
+    err_type = ""
     detail = ""
-    try:
-        body = resp.json()
-        err = body.get("error")
+    if isinstance(body_json, dict):
+        err = body_json.get("error")
         if isinstance(err, dict):
-            detail = str(err.get("message") or err)
+            code = str(err.get("code") or "").strip().lower()
+            err_type = str(err.get("type") or "").strip().lower()
+            detail = str(err.get("message") or "").strip()
+            if not detail:
+                try:
+                    detail = json.dumps(err, ensure_ascii=False)
+                except Exception:
+                    detail = str(err)
         elif err:
-            detail = str(err)
-        elif body.get("message"):
-            detail = str(body["message"])
+            detail = str(err).strip()
+        elif body_json.get("message"):
+            detail = str(body_json["message"]).strip()
+            code = str(body_json.get("code") or "").strip().lower()
+            err_type = str(body_json.get("type") or "").strip().lower()
+    if not detail and raw_text:
+        detail = str(raw_text).strip()
+    return code, err_type, detail
+
+
+def _analyze_llm_error(
+    status_code: Optional[int],
+    body_json: Any = None,
+    raw_text: str = "",
+    api_key: str = "",
+) -> Tuple[str, Optional[str], bool]:
+    status = int(status_code) if status_code is not None else 0
+    code, err_type, detail = _extract_error_fields(body_json, raw_text)
+    codes = {c for c in (code, err_type) if c}
+
+    # First strip any echoed API key before running global privacy redaction.
+    safe_detail = redact(_mask_api_key(detail, api_key)).strip()
+    if len(safe_detail) > _MAX_ERROR_SUMMARY_CHARS:
+        safe_detail = safe_detail[:_MAX_ERROR_SUMMARY_CHARS].rstrip() + "..."
+
+    if codes & _QUOTA_ERROR_CODES:
+        hint = "账户额度不足，请检查服务商的额度和账单。"
+        retryable = False
+    elif (codes & _AUTH_ERROR_CODES) or status == 401:
+        hint = "身份验证失败，请检查 API Key 是否正确或已过期。"
+        retryable = False
+    elif codes & _CONTEXT_ERROR_CODES:
+        hint = "请求内容超过模型上下文长度限制，请缩短输入或更换长上下文模型。"
+        retryable = False
+    elif codes & _NOT_FOUND_ERROR_CODES:
+        hint = "未找到请求的模型或接口，请检查模型名称与 Base URL 配置。"
+        retryable = False
+    elif status == 403 or "permission_error" in codes:
+        hint = "服务商拒绝访问，请检查账户权限、API Key 及模型访问权限。"
+        retryable = False
+    elif status == 404:
+        hint = "未找到请求的接口或模型，请检查 Base URL 和模型名称。"
+        retryable = False
+    elif status in (408, 504):
+        hint = "服务处理超时，请稍后重试。"
+        retryable = True
+    elif status == 413:
+        hint = "请求内容过大，请精简题目或图片后重试。"
+        retryable = False
+    elif status == 429 or "rate_limit_error" in codes:
+        hint = "请求受到频率限制，请稍后重试，并检查账户额度和请求频率。"
+        retryable = True
+    elif status in (400, 422) or "invalid_request_error" in codes:
+        hint = "服务商拒绝了请求，请检查模型参数、协议类型和请求内容。"
+        retryable = False
+    elif status == 409:
+        hint = "请求存在冲突，请稍后重试。"
+        retryable = True
+    elif 500 <= status <= 599 or "overloaded_error" in codes or "server_error" in codes:
+        hint = "模型服务暂时无法处理请求，请稍后重试。"
+        retryable = True
+    else:
+        hint = "模型服务返回错误，请检查服务商的错误信息和接口配置。"
+        retryable = False
+
+    prefix = f"HTTP {status}：" if status else "模型请求失败："
+    message = f"{prefix}{hint}" + (f"（详情：{safe_detail}）" if safe_detail else "")
+    return message, (code or err_type or None), retryable
+
+
+def classify_llm_error(
+    status_code: Optional[int],
+    body_json: Any = None,
+    raw_text: str = "",
+    api_key: str = "",
+) -> str:
+    """Classify an upstream LLM HTTP/body error into an actionable Chinese message with API key redaction."""
+    message, _, _ = _analyze_llm_error(status_code, body_json, raw_text, api_key)
+    return message
+
+
+def _format_http_error(resp: requests.Response, *, api_key: str = "") -> ModelCallError:
+    status = resp.status_code
+    body_json: Any = None
+    raw_text = ""
+    try:
+        raw_text = resp.text or ""
     except Exception:
-        detail = (resp.text or "").strip()[:300]
-    retryable = status in (408, 409, 429) or status >= 500
-    msg = f"HTTP {status}" + (f": {detail}" if detail else "")
-    return ModelCallError(msg, status_code=status, retryable=retryable)
+        raw_text = ""
+    try:
+        body_json = resp.json()
+    except Exception:
+        body_json = None
+
+    headers = getattr(resp, "headers", None) or {}
+    retry_after = None
+    if hasattr(headers, "get"):
+        retry_after = headers.get("Retry-After") or headers.get("retry-after")
+
+    msg, error_code, retryable = _analyze_llm_error(status, body_json, raw_text, api_key)
+    return ModelCallError(
+        msg,
+        status_code=status,
+        retryable=retryable,
+        retry_after=str(retry_after).strip() if retry_after is not None else None,
+        error_code=error_code,
+    )
 
 
 def _to_openai_chat_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -387,7 +545,7 @@ def _call_once(
             payload["temperature"] = temp
         resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
         if not resp.ok:
-            raise _format_http_error(resp)
+            raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
         text_parts: List[str] = []
         reasoning_parts: List[str] = []
@@ -431,10 +589,11 @@ def _call_once(
             payload["temperature"] = temp
         resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
         if not resp.ok:
-            raise _format_http_error(resp)
+            raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
         if data.get("error"):
-            raise ModelCallError(f"模型响应错误: {data['error']}", retryable=False)
+            msg, err_code, retryable = _analyze_llm_error(None, data, "", api_key)
+            raise ModelCallError(msg, retryable=retryable, error_code=err_code)
         content = str(data.get("output_text") or "").strip()
         reasoning_parts = []
         if isinstance(data.get("output"), list):
@@ -482,10 +641,11 @@ def _call_once(
             payload["temperature"] = temp
         resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
         if not resp.ok:
-            raise _format_http_error(resp)
+            raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
         if data.get("error"):
-            raise ModelCallError(f"模型响应错误: {data['error']}", retryable=False)
+            msg, err_code, retryable = _analyze_llm_error(None, data, "", api_key)
+            raise ModelCallError(msg, retryable=retryable, error_code=err_code)
         choices = data.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             raise ModelCallError("模型未返回有效 choices", retryable=True)
@@ -534,39 +694,175 @@ def call_model(
     max_tokens: Optional[int] = None,
     tools: Optional[List[Dict[str, Any]]] = None,
     session: Optional[requests.Session] = None,
+    rate_limiter: Optional[ProviderRateLimiter] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> ModelCallResult:
-    max_attempts = max(1, int(retry_count) + 1)
-    last_exc: Optional[Exception] = None
-    for attempt in range(1, max_attempts + 1):
+    limiter = rate_limiter if rate_limiter is not None else default_rate_limiters.get_for_platform(platform)
+    configured_retries = max(0, int(retry_count))
+    max_general_attempts = configured_retries + 1
+    max_rate_limit_retries = MAX_RATE_LIMIT_RETRIES if configured_retries > 0 else 0
+    general_attempt = 0
+    rate_limit_attempt = 0
+
+    while True:
         try:
-            return _call_once(
-                platform,
-                model,
-                messages,
-                timeout=timeout,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                tools=tools,
-                session=session,
-            )
+            with limiter.acquire_slot():
+                limiter.wait_before_request(cancel_check=cancel_check)
+                return _call_once(
+                    platform,
+                    model,
+                    messages,
+                    timeout=timeout,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                    session=session,
+                )
+        except InterruptedError as exc:
+            raise ModelCallError("任务已取消", retryable=False) from exc
         except ModelCallError as exc:
-            last_exc = exc
-            if not exc.retryable or attempt >= max_attempts:
+            if exc.status_code == 429 and exc.retryable:
+                delay = limiter.record_rate_limit(exc.retry_after, attempt=rate_limit_attempt)
+                if rate_limit_attempt >= max_rate_limit_retries:
+                    raise
+                rate_limit_attempt += 1
+                logger.warning(
+                    "AI 模型触发限流 429，将在 {:.2f}s 后重试 ({}/{}) {}",
+                    delay,
+                    rate_limit_attempt,
+                    max_rate_limit_retries,
+                    model.get("displayName"),
+                )
+                continue
+            general_attempt += 1
+            if not exc.retryable or general_attempt >= max_general_attempts:
                 raise
-            logger.warning("AI 模型重试 ({}/{}) {}: {}", attempt, max_attempts, model.get("displayName"), redact(exc))
-            time.sleep(min(2.0, 0.4 * attempt))
+            logger.warning(
+                "AI 模型重试 ({}/{}) {}: {}",
+                general_attempt,
+                max_general_attempts,
+                model.get("displayName"),
+                redact(exc),
+            )
+            time.sleep(min(2.0, 0.4 * general_attempt))
         except requests.Timeout as exc:
-            last_exc = ModelCallError(f"请求超时（{timeout}秒）", retryable=True)
-            if attempt >= max_attempts:
-                raise last_exc from exc
-            time.sleep(min(2.0, 0.4 * attempt))
+            general_attempt += 1
+            err = ModelCallError(f"请求超时（{timeout}秒）", retryable=True)
+            if general_attempt >= max_general_attempts:
+                raise err from exc
+            time.sleep(min(2.0, 0.4 * general_attempt))
         except requests.RequestException as exc:
-            last_exc = ModelCallError(f"网络请求失败: {redact(exc)}", retryable=True)
-            if attempt >= max_attempts:
-                raise last_exc from exc
-            time.sleep(min(2.0, 0.4 * attempt))
-    assert last_exc is not None
-    raise last_exc
+            general_attempt += 1
+            err = ModelCallError(f"网络请求失败: {redact(exc)}", retryable=True)
+            if general_attempt >= max_general_attempts:
+                raise err from exc
+            time.sleep(min(2.0, 0.4 * general_attempt))
+
+
+def validate_ollama_base_url(base_url: str) -> str:
+    """Validate Ollama service base URL against SSRF and malformed URL risks."""
+    if not isinstance(base_url, str):
+        raise ValueError("Ollama 服务地址无效")
+    raw = base_url.strip()
+    if not raw or len(raw) > 2048 or _UNSAFE_URL_RE.search(raw):
+        raise ValueError("Ollama 服务地址格式无效")
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+    except ValueError:
+        raise ValueError("Ollama 服务地址端口无效") from None
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Ollama 服务地址仅支持 http 或 https 协议")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Ollama 服务地址不允许包含认证凭据")
+    if parts.query or parts.fragment:
+        raise ValueError("Ollama 服务地址不允许包含查询参数或锚点")
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("Ollama 服务地址缺少主机名")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_unspecified or ip.is_link_local or ip.is_multicast:
+            raise ValueError("拒绝访问不受信任的网络地址")
+    except ValueError as exc:
+        if str(exc) == "拒绝访问不受信任的网络地址":
+            raise
+    path = (parts.path or "").rstrip("/")
+    if ".." in path.split("/"):
+        raise ValueError("Ollama 服务路径无效")
+    if path and not (
+        path in ("/v1", "/api", "/api/tags")
+        or path.startswith("/api/")
+    ):
+        raise ValueError("Ollama 服务路径不受支持，请使用根地址或 /v1、/api 路径")
+    return urlunsplit((scheme, parts.netloc, path, "", ""))
+
+
+def ollama_tags_url(base_url: str) -> str:
+    """Resolve the Ollama `/api/tags` endpoint from a validated base URL."""
+    canonical = validate_ollama_base_url(base_url)
+    parts = urlsplit(canonical)
+    return urlunsplit((parts.scheme, parts.netloc, "/api/tags", "", ""))
+
+
+def list_ollama_models(
+    base_url: str,
+    *,
+    timeout: int = 5,
+    session: Optional[requests.Session] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch installed models from a local/self-hosted Ollama `/api/tags` endpoint."""
+    endpoint = ollama_tags_url(base_url)
+    http = session or requests
+    try:
+        resp = http.get(endpoint, timeout=timeout, allow_redirects=False)
+    except requests.Timeout as exc:
+        raise ModelCallError(f"连接 Ollama 超时（{timeout}秒），请确认 Ollama 服务已启动", retryable=False) from exc
+    except requests.RequestException as exc:
+        raise ModelCallError(f"无法连接 Ollama 服务: {redact(exc)}", retryable=False) from exc
+
+    if 300 <= resp.status_code < 400:
+        raise ModelCallError("Ollama 服务返回了重定向响应，已拒绝跟随", status_code=resp.status_code, retryable=False)
+    if not resp.ok:
+        raise _format_http_error(resp)
+
+    try:
+        payload = resp.json()
+    except Exception as exc:
+        raise ModelCallError("Ollama 返回的响应不是有效 JSON", retryable=False) from exc
+
+    raw_models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(raw_models, list):
+        raise ModelCallError("Ollama /api/tags 响应缺少 models 字段", retryable=False)
+
+    models: List[Dict[str, Any]] = []
+    seen = set()
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("model") or item.get("name") or "").strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        details = item.get("details") if isinstance(item.get("details"), dict) else {}
+        param_size = str(details.get("parameter_size") or "").strip()
+        display_name = f"{model_id} ({param_size})" if param_size else model_id
+        lower_id = model_id.lower()
+        has_vision = any(tok in lower_id for tok in ("vl", "vision", "llava", "minicpm-v", "moondream", "bakllava"))
+        enable_thinking = any(tok in lower_id for tok in ("deepseek-r1", "qwq", "r1:"))
+        models.append(
+            {
+                "modelId": model_id,
+                "displayName": display_name,
+                "hasVision": has_vision,
+                "enableThinking": enable_thinking,
+                "size": item.get("size"),
+                "modifiedAt": str(item.get("modified_at") or ""),
+                "details": details,
+            }
+        )
+    return models
 
 
 def test_model_connection(
