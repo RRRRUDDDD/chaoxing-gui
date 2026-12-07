@@ -1,91 +1,13 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
-import Label from '../ui/Label';
-import Select from '../ui/Select';
 import { aiApi } from '../../api/aiApi';
-import { ModalDialog, ConfirmDialog, EmptyState, ToggleSwitch } from './aiShared';
-import {
-  Plus, Trash2, Sparkles, BrainCircuit, GitBranch, ZoomIn, ZoomOut,
-  RotateCcw, Loader2, Maximize2, List, Network, Edit3, Check, X, Search,
-  MessageSquare, Link2, Unlink,
-} from 'lucide-react';
-
-const MASTERY_STYLES = [
-  { fill: '#F8FAFC', stroke: '#94A3B8', text: '#334155', badge: 'bg-slate-100 text-slate-600', label: '未学习' },
-  { fill: '#FEF3C7', stroke: '#D97706', text: '#92400E', badge: 'bg-amber-100 text-amber-800', label: '生疏' },
-  { fill: '#DBEAFE', stroke: '#2563EB', text: '#1E40AF', badge: 'bg-blue-100 text-blue-800', label: '熟悉' },
-  { fill: '#DCFCE7', stroke: '#16A34A', text: '#166534', badge: 'bg-emerald-100 text-emerald-800', label: '已掌握' },
-];
-
-const NODE_W = 148;
-const NODE_H = 52;
-const VIEW_W = 900;
-const VIEW_H = 500;
-
-function layoutNodes(nodes) {
-  if (!nodes.length) return { positions: new Map(), bounds: { minX: 0, maxX: VIEW_W, minY: 0, maxY: VIEW_H } };
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const depthMemo = new Map();
-  const getDepth = (node, seen = new Set()) => {
-    if (depthMemo.has(node.id)) return depthMemo.get(node.id);
-    if (!node.parentId || !byId.has(node.parentId) || seen.has(node.id)) {
-      depthMemo.set(node.id, 0);
-      return 0;
-    }
-    seen.add(node.id);
-    const d = getDepth(byId.get(node.parentId), seen) + 1;
-    depthMemo.set(node.id, d);
-    return d;
-  };
-  const layers = new Map();
-  for (const n of nodes) {
-    const d = getDepth(n);
-    if (!layers.has(d)) layers.set(d, []);
-    layers.get(d).push(n);
-  }
-  const positions = new Map();
-  const sortedDepths = [...layers.keys()].sort((a, b) => a - b);
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-
-  sortedDepths.forEach((d, rowIdx) => {
-    const row = layers.get(d);
-    const spacingX = 188;
-    const totalW = (row.length - 1) * spacingX;
-    const startX = VIEW_W / 2 - totalW / 2;
-    row.forEach((n, colIdx) => {
-      const x = startX + colIdx * spacingX;
-      const y = 70 + rowIdx * 124;
-      positions.set(n.id, { x, y });
-      minX = Math.min(minX, x - NODE_W / 2);
-      maxX = Math.max(maxX, x + NODE_W / 2);
-      minY = Math.min(minY, y - NODE_H / 2);
-      maxY = Math.max(maxY, y + NODE_H / 2);
-    });
-  });
-  return { positions, bounds: { minX, maxX, minY, maxY } };
-}
-
-function computeFitTransform(bounds) {
-  const pad = 48;
-  const contentW = Math.max(120, bounds.maxX - bounds.minX);
-  const contentH = Math.max(80, bounds.maxY - bounds.minY);
-  const scaleX = (VIEW_W - pad * 2) / contentW;
-  const scaleY = (VIEW_H - pad * 2) / contentH;
-  const zoom = Math.max(0.42, Math.min(1.15, Number(Math.min(scaleX, scaleY).toFixed(2))));
-  const cx = (bounds.minX + bounds.maxX) / 2;
-  const cy = (bounds.minY + bounds.maxY) / 2;
-  return {
-    zoom,
-    pan: {
-      x: Math.round(VIEW_W / 2 - cx * zoom),
-      y: Math.round(VIEW_H / 2 - cy * zoom),
-    },
-  };
-}
+import { EmptyState } from './aiShared';
+import { BrainCircuit, List, Network, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { MASTERY_STYLES, VIEW_H, VIEW_W, computeFitTransform, layoutNodes } from './study-graph/layout';
+import GraphCanvas from './study-graph/GraphCanvas';
+import FsrsReviewPanel from './study-graph/FsrsReviewPanel';
+import GraphModals, { AddNodeInlineForm, AddSubjectInlineForm } from './study-graph/GraphModals';
 
 export default function StudyGraphTab({
   isActive = true,
@@ -104,10 +26,8 @@ export default function StudyGraphTab({
   const [nodeSearch, setNodeSearch] = useState('');
   const [autoNextDue, setAutoNextDue] = useState(true);
 
-  // Pan & Zoom
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef(null);
 
   // Forms / dialogs
   const [newSubjectName, setNewSubjectName] = useState('');
@@ -115,7 +35,7 @@ export default function StudyGraphTab({
   const [showAddSubject, setShowAddSubject] = useState(false);
 
   const [showGenerate, setShowGenerate] = useState(false);
-  const [genTargetSubjectId, setGenTargetSubjectId] = useState('current'); // 'current' | 'new'
+  const [genTargetSubjectId, setGenTargetSubjectId] = useState('current');
   const [genNewSubjectName, setGenNewSubjectName] = useState('');
   const [genTopic, setGenTopic] = useState('');
   const [genFolderId, setGenFolderId] = useState('');
@@ -123,40 +43,41 @@ export default function StudyGraphTab({
 
   const [showNodeForm, setShowNodeForm] = useState(false);
   const [nodeDraft, setNodeDraft] = useState({ name: '', summary: '', parentId: '' });
-  const [editingNode, setEditingNode] = useState(null);
-  const [edgeTarget, setEdgeTarget] = useState('');
-  const [edgeRelation, setEdgeRelation] = useState('关联');
-
-  // Inline question-node linker
-  const [showLinkPicker, setShowLinkPicker] = useState(false);
-  const [linkQuery, setLinkQuery] = useState('');
-  const [linkCandidates, setLinkCandidates] = useState([]);
-  const [loadingCandidates, setLoadingCandidates] = useState(false);
 
   const [subjectToDelete, setSubjectToDelete] = useState(null);
   const [nodeToDelete, setNodeToDelete] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const [prevIntentTs, setPrevIntentTs] = useState(null);
+  const handledIntentRef = useRef(null);
   const syncedVerRef = useRef(dataVersion);
+  const activeSubjectIdRef = useRef(activeSubjectId);
+  useEffect(() => {
+    activeSubjectIdRef.current = activeSubjectId;
+  }, [activeSubjectId]);
 
   // React to navigation intent from QuestionBank ("生成图谱")
-  if (intent?._ts && intent._ts !== prevIntentTs) {
-    setPrevIntentTs(intent._ts);
-    if (intent.openGenerate) {
-      if (intent.folderId !== undefined && intent.folderId !== null) {
-        setGenFolderId(String(intent.folderId));
+  useEffect(() => {
+    if (!intent?._ts || handledIntentRef.current === intent._ts) return undefined;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || handledIntentRef.current === intent._ts) return;
+      handledIntentRef.current = intent._ts;
+      if (intent.openGenerate) {
+        if (intent.folderId !== undefined && intent.folderId !== null) {
+          setGenFolderId(String(intent.folderId));
+        }
+        if (!activeSubjectIdRef.current) {
+          setGenTargetSubjectId('new');
+          setGenNewSubjectName(intent.folderName || '');
+        } else {
+          setGenTargetSubjectId('current');
+          if (intent.folderName) setGenNewSubjectName(intent.folderName);
+        }
+        setShowGenerate(true);
       }
-      if (!activeSubjectId) {
-        setGenTargetSubjectId('new');
-        setGenNewSubjectName(intent.folderName || '');
-      } else {
-        setGenTargetSubjectId('current');
-        if (intent.folderName) setGenNewSubjectName(intent.folderName);
-      }
-      setShowGenerate(true);
-    }
-  }
+    });
+    return () => { cancelled = true; };
+  }, [intent]);
 
   const loadSubjects = useCallback(async () => {
     const [subRes, foldRes] = await Promise.all([aiApi.listSubjects(), aiApi.listFolders()]);
@@ -193,7 +114,6 @@ export default function StudyGraphTab({
     return () => { cancelled = true; };
   }, []);
 
-  // Refresh folders softly when returning to this tab
   useEffect(() => {
     if (isActive && dataVersion !== syncedVerRef.current) {
       syncedVerRef.current = dataVersion;
@@ -210,23 +130,8 @@ export default function StudyGraphTab({
     return () => { cancelled = true; };
   }, [activeSubjectId]);
 
-  // Search local questions when linker picker is open
-  useEffect(() => {
-    if (!showLinkPicker) return undefined;
-    let cancelled = false;
-    const t = setTimeout(() => {
-      setLoadingCandidates(true);
-      aiApi.listQuestions({ keyword: linkQuery.trim(), page: 1, pageSize: 12 })
-        .then((res) => { if (!cancelled) setLinkCandidates(res.items || []); })
-        .catch(() => {})
-        .finally(() => { if (!cancelled) setLoadingCandidates(false); });
-    }, 200);
-    return () => { cancelled = true; clearTimeout(t); };
-  }, [showLinkPicker, linkQuery]);
-
   const { positions, bounds } = useMemo(() => layoutNodes(graph?.nodes || []), [graph]);
 
-  // Auto-fit when subject changes or graph is populated
   const prevGraphSubject = useRef(null);
   useEffect(() => {
     if (!graph?.nodes?.length) return;
@@ -283,8 +188,6 @@ export default function StudyGraphTab({
 
   const focusNode = useCallback((nodeId) => {
     setSelectedNodeId(nodeId);
-    setEditingNode(null);
-    setShowLinkPicker(false);
     const pos = positions.get(nodeId);
     if (pos) {
       setPan({
@@ -349,7 +252,7 @@ export default function StudyGraphTab({
         folderId: genFolderId === '' ? null : Number(genFolderId),
       });
       setGraph(res.graph);
-      prevGraphSubject.current = null; // trigger auto-fit
+      prevGraphSubject.current = null;
       setShowGenerate(false);
       setGenTopic('');
       setGenNewSubjectName('');
@@ -383,9 +286,8 @@ export default function StudyGraphTab({
     }
   };
 
-  const handleSaveNodeEdit = async (e) => {
-    e.preventDefault();
-    if (!editingNode || !editingNode.name.trim() || !activeSubjectId) return;
+  const handleSaveNodeEdit = async (editingNode) => {
+    if (!editingNode || !editingNode.name.trim() || !activeSubjectId) return false;
     try {
       await aiApi.saveGraphNode({
         id: editingNode.id,
@@ -394,11 +296,12 @@ export default function StudyGraphTab({
         summary: editingNode.summary.trim(),
         parentId: editingNode.parentId ?? null,
       });
-      setEditingNode(null);
       await loadGraph(activeSubjectId);
       onToast?.('知识点已更新', 'success');
+      return true;
     } catch (err) {
       setErrorMsg(err.message);
+      return false;
     }
   };
 
@@ -408,7 +311,6 @@ export default function StudyGraphTab({
       await aiApi.deleteGraphNode(nodeToDelete.id);
       setNodeToDelete(null);
       setSelectedNodeId(null);
-      setEditingNode(null);
       await Promise.all([loadGraph(activeSubjectId), loadSubjects()]);
       onStatsChanged?.();
       onToast?.('知识点已删除', 'success');
@@ -417,20 +319,16 @@ export default function StudyGraphTab({
     }
   };
 
-  const handleAddEdge = async () => {
-    if (!selectedNode || !edgeTarget || !activeSubjectId) return;
+  const handleAddEdge = async (fromId, toId, relation) => {
+    if (!activeSubjectId) return false;
     try {
-      await aiApi.saveGraphEdge({
-        subjectId: activeSubjectId,
-        fromId: selectedNode.id,
-        toId: Number(edgeTarget),
-        relation: edgeRelation.trim() || '关联',
-      });
-      setEdgeTarget('');
+      await aiApi.saveGraphEdge({ subjectId: activeSubjectId, fromId, toId, relation });
       await loadGraph(activeSubjectId);
       onToast?.('知识连边已建立', 'success');
+      return true;
     } catch (err) {
       setErrorMsg(err.message);
+      return false;
     }
   };
 
@@ -471,8 +369,6 @@ export default function StudyGraphTab({
           .sort((a, b) => (a.retention ?? 0) - (b.retention ?? 0))[0];
         if (nextDue) {
           setSelectedNodeId(nextDue.id);
-          setEditingNode(null);
-          setShowLinkPicker(false);
           onToast?.(`已打卡，自动切至下一个待复习节点「${nextDue.name}」`, 'success');
           return;
         }
@@ -482,17 +378,6 @@ export default function StudyGraphTab({
       setErrorMsg(err.message);
     }
   };
-
-  const handleWheel = (e) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.12 : -0.12;
-    setZoom((z) => Math.max(0.35, Math.min(2.2, Number((z + delta).toFixed(2)))));
-  };
-
-  const linkedQuestionIds = useMemo(
-    () => new Set((selectedNode?.questions || []).map((q) => q.id)),
-    [selectedNode]
-  );
 
   return (
     <div className="space-y-4">
@@ -520,26 +405,14 @@ export default function StudyGraphTab({
             </div>
 
             {showAddSubject && (
-              <form onSubmit={handleCreateSubject} className="space-y-2 rounded-xl border border-line bg-canvas p-2.5">
-                <Input
-                  value={newSubjectName}
-                  onChange={(e) => setNewSubjectName(e.target.value)}
-                  placeholder="学科名称（如：高等数学）"
-                  className="h-8 text-xs"
-                  autoFocus
-                  required
-                />
-                <Input
-                  value={newSubjectDesc}
-                  onChange={(e) => setNewSubjectDesc(e.target.value)}
-                  placeholder="简短说明（选填）"
-                  className="h-8 text-xs"
-                />
-                <div className="flex gap-1.5">
-                  <Button type="button" size="sm" variant="outline" className="flex-1" onClick={() => setShowAddSubject(false)}>取消</Button>
-                  <Button type="submit" size="sm" className="flex-1">创建</Button>
-                </div>
-              </form>
+              <AddSubjectInlineForm
+                name={newSubjectName}
+                desc={newSubjectDesc}
+                onNameChange={setNewSubjectName}
+                onDescChange={setNewSubjectDesc}
+                onCancel={() => setShowAddSubject(false)}
+                onSubmit={handleCreateSubject}
+              />
             )}
 
             {subjects.length === 0 ? (
@@ -555,7 +428,7 @@ export default function StudyGraphTab({
                   >
                     <button
                       type="button"
-                      onClick={() => { setActiveSubjectId(s.id); setSelectedNodeId(null); setEditingNode(null); }}
+                      onClick={() => { setActiveSubjectId(s.id); setSelectedNodeId(null); }}
                       className="min-w-0 flex-1 text-left"
                     >
                       <p className="truncate">{s.name}</p>
@@ -574,7 +447,6 @@ export default function StudyGraphTab({
               </div>
             )}
 
-            {/* 图例 */}
             <div className="border-t border-line pt-2.5">
               <p className="mb-1.5 text-[11px] font-medium text-faint">掌握度图例（遗忘曲线实时衰减）</p>
               <div className="grid grid-cols-2 gap-1.5 text-[11px]">
@@ -588,7 +460,6 @@ export default function StudyGraphTab({
             </div>
           </div>
 
-          {/* 优先复习榜单 */}
           {dueNodes.length > 0 && (
             <div className="space-y-2 rounded-2xl border border-line bg-white p-3.5 shadow-card">
               <div className="flex items-center justify-between px-1">
@@ -692,188 +563,31 @@ export default function StudyGraphTab({
               </div>
 
               {showNodeForm && (
-                <form onSubmit={handleSaveNode} className="grid gap-2 rounded-xl border border-line bg-canvas p-3 sm:grid-cols-12">
-                  <Input
-                    className="h-9 text-xs sm:col-span-3"
-                    placeholder="知识点名称"
-                    value={nodeDraft.name}
-                    onChange={(e) => setNodeDraft({ ...nodeDraft, name: e.target.value })}
-                    required
-                  />
-                  <Input
-                    className="h-9 text-xs sm:col-span-4"
-                    placeholder="核心概括（选填）"
-                    value={nodeDraft.summary}
-                    onChange={(e) => setNodeDraft({ ...nodeDraft, summary: e.target.value })}
-                  />
-                  <Select
-                    className="h-9 text-xs sm:col-span-3"
-                    value={nodeDraft.parentId}
-                    onChange={(e) => setNodeDraft({ ...nodeDraft, parentId: e.target.value })}
-                  >
-                    <option value="">无父节点（顶层）</option>
-                    {graph.nodes.map((n) => <option key={n.id} value={n.id}>父：{n.name}</option>)}
-                  </Select>
-                  <Button type="submit" size="sm" className="h-9 sm:col-span-2">保存节点</Button>
-                </form>
+                <AddNodeInlineForm
+                  draft={nodeDraft}
+                  nodes={graph.nodes}
+                  onDraftChange={setNodeDraft}
+                  onSubmit={handleSaveNode}
+                />
               )}
 
-              {/* 画布/列表 + 侧边检查器 */}
               <div className="grid gap-4 xl:grid-cols-12">
                 <div className={selectedNode ? 'xl:col-span-7' : 'xl:col-span-12'}>
                   {viewMode === 'graph' ? (
-                    <div className="relative">
-                      {/* 浮动缩放条 */}
-                      {graph.nodes.length > 0 && (
-                        <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-xl border border-line bg-white/95 p-1 shadow-card backdrop-blur-sm">
-                          <button
-                            type="button"
-                            onClick={() => setZoom((z) => Math.max(0.35, +(z - 0.15).toFixed(2)))}
-                            title="缩小"
-                            className="rounded-lg p-1.5 text-body hover:bg-soft hover:text-ink"
-                          >
-                            <ZoomOut className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="px-1 text-[11px] font-medium text-faint tnum">{Math.round(zoom * 100)}%</span>
-                          <button
-                            type="button"
-                            onClick={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}
-                            title="放大"
-                            className="rounded-lg p-1.5 text-body hover:bg-soft hover:text-ink"
-                          >
-                            <ZoomIn className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleFitView}
-                            title="自适应居中"
-                            className="rounded-lg p-1.5 text-body hover:bg-soft hover:text-ink"
-                          >
-                            <Maximize2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
-                            title="重置视角"
-                            className="rounded-lg p-1.5 text-body hover:bg-soft hover:text-ink"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
-
-                      <div
-                        className="relative h-[480px] w-full cursor-grab select-none overflow-hidden rounded-xl border border-line bg-canvas active:cursor-grabbing"
-                        onWheel={handleWheel}
-                        onMouseDown={(e) => {
-                          dragRef.current = { startX: e.clientX, startY: e.clientY, panX: pan.x, panY: pan.y, moved: false };
-                        }}
-                        onMouseMove={(e) => {
-                          if (!dragRef.current) return;
-                          const dx = e.clientX - dragRef.current.startX;
-                          const dy = e.clientY - dragRef.current.startY;
-                          if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragRef.current.moved = true;
-                          setPan({ x: dragRef.current.panX + dx, y: dragRef.current.panY + dy });
-                        }}
-                        onMouseUp={() => { dragRef.current = null; }}
-                        onMouseLeave={() => { dragRef.current = null; }}
-                      >
-                        {graph.nodes.length === 0 ? (
-                          <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-faint">
-                            <BrainCircuit className="h-8 w-8 text-faint/40" />
-                            <p>暂无知识点，点击右上角「AI 一键生成」或「添加节点」开始构建</p>
-                          </div>
-                        ) : (
-                          <svg className="h-full w-full" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}>
-                            <defs>
-                              <marker id="ai-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
-                              </marker>
-                            </defs>
-                            <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-                              {/* Smooth curved edges */}
-                              {graph.edges.map((edge) => {
-                                const from = positions.get(edge.fromId);
-                                const to = positions.get(edge.toId);
-                                if (!from || !to) return null;
-                                const isRelated = selectedNodeId === edge.fromId || selectedNodeId === edge.toId;
-                                const dy = to.y - from.y;
-                                const startY = from.y + (dy >= 0 ? NODE_H / 2 : -NODE_H / 2);
-                                const endY = to.y + (dy >= 0 ? -NODE_H / 2 - 4 : NODE_H / 2 + 4);
-                                const cy = (startY + endY) / 2;
-                                const d = `M ${from.x} ${startY} C ${from.x} ${cy}, ${to.x} ${cy}, ${to.x} ${endY}`;
-                                const mx = (from.x + to.x) / 2;
-                                const my = cy;
-                                return (
-                                  <g key={edge.id}>
-                                    <path
-                                      d={d}
-                                      fill="none"
-                                      stroke={isRelated ? '#2563EB' : '#CBD5E1'}
-                                      strokeWidth={isRelated ? 2.2 : 1.6}
-                                      markerEnd="url(#ai-arrow)"
-                                    />
-                                    {edge.relation && (
-                                      <g transform={`translate(${mx}, ${my})`}>
-                                        <rect x="-24" y="-9" width="48" height="18" rx="9" fill="#FFFFFF" stroke={isRelated ? '#93C5FD' : '#E2E8F0'} strokeWidth="1" />
-                                        <text y="3.5" textAnchor="middle" fontSize="9.5" fill={isRelated ? '#1D4ED8' : '#64748B'}>
-                                          {edge.relation.slice(0, 5)}
-                                        </text>
-                                      </g>
-                                    )}
-                                  </g>
-                                );
-                              })}
-
-                              {/* Nodes */}
-                              {graph.nodes.map((node) => {
-                                const pos = positions.get(node.id);
-                                if (!pos) return null;
-                                const style = MASTERY_STYLES[node.mastery] || MASTERY_STYLES[0];
-                                const isSelected = selectedNodeId === node.id;
-                                const pct = Math.round((node.retention || 0) * 100);
-                                return (
-                                  <g
-                                    key={node.id}
-                                    transform={`translate(${pos.x}, ${pos.y})`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (dragRef.current?.moved) return;
-                                      setSelectedNodeId(node.id);
-                                      setEditingNode(null);
-                                      setShowLinkPicker(false);
-                                    }}
-                                    className="cursor-pointer"
-                                  >
-                                    <rect
-                                      x={-NODE_W / 2}
-                                      y={-NODE_H / 2}
-                                      width={NODE_W}
-                                      height={NODE_H}
-                                      rx="12"
-                                      fill={style.fill}
-                                      stroke={isSelected ? '#1D4ED8' : style.stroke}
-                                      strokeWidth={isSelected ? 2.6 : 1.4}
-                                    />
-                                    <text y="-4" textAnchor="middle" fontSize="12" fontWeight="600" fill={style.text}>
-                                      {node.name.length > 10 ? `${node.name.slice(0, 9)}…` : node.name}
-                                    </text>
-                                    <text y="13" textAnchor="middle" fontSize="10" fill="#64748B">
-                                      阶段 {node.forgettingStage}/6 · 留存 {pct}%
-                                    </text>
-                                  </g>
-                                );
-                              })}
-                            </g>
-                          </svg>
-                        )}
-                        <span className="pointer-events-none absolute bottom-2.5 left-3 rounded-md bg-white/80 px-2 py-0.5 text-[10px] text-faint">
-                          滚轮缩放 · 拖拽画布 · 点击节点复习、联题与问助教
-                        </span>
-                      </div>
-                    </div>
+                    <GraphCanvas
+                      nodes={graph.nodes}
+                      edges={graph.edges}
+                      positions={positions}
+                      selectedNodeId={selectedNodeId}
+                      zoom={zoom}
+                      pan={pan}
+                      onZoomChange={setZoom}
+                      onPanChange={setPan}
+                      onFitView={handleFitView}
+                      onResetView={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
+                      onSelectNode={setSelectedNodeId}
+                    />
                   ) : (
-                    /* 列表视图 */
                     <div className="space-y-2.5">
                       <div className="relative">
                         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
@@ -896,7 +610,7 @@ export default function StudyGraphTab({
                               <button
                                 key={node.id}
                                 type="button"
-                                onClick={() => { setSelectedNodeId(node.id); setEditingNode(null); setShowLinkPicker(false); }}
+                                onClick={() => setSelectedNodeId(node.id)}
                                 className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs transition ${
                                   active ? 'bg-brand-soft/60' : 'bg-white hover:bg-canvas'
                                 }`}
@@ -921,249 +635,25 @@ export default function StudyGraphTab({
                   )}
                 </div>
 
-                {/* 右侧节点详情与遗忘曲线检查器 */}
                 {selectedNode && (
-                  <div className="flex flex-col space-y-3.5 rounded-xl border border-line bg-canvas/50 p-4 xl:col-span-5">
-                    <div className="flex items-start justify-between gap-2">
-                      {editingNode ? (
-                        <form onSubmit={handleSaveNodeEdit} className="w-full space-y-2">
-                          <Input
-                            value={editingNode.name}
-                            onChange={(e) => setEditingNode({ ...editingNode, name: e.target.value })}
-                            className="h-8 text-xs font-medium"
-                            required
-                          />
-                          <textarea
-                            rows={2}
-                            value={editingNode.summary}
-                            onChange={(e) => setEditingNode({ ...editingNode, summary: e.target.value })}
-                            placeholder="知识点核心概括..."
-                            className="w-full rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs focus:border-brand focus:outline-none"
-                          />
-                          <div className="flex justify-end gap-1.5">
-                            <Button type="button" size="sm" variant="outline" onClick={() => setEditingNode(null)}>取消</Button>
-                            <Button type="submit" size="sm"><Check className="h-3.5 w-3.5" />保存</Button>
-                          </div>
-                        </form>
-                      ) : (
-                        <>
-                          <div className="min-w-0">
-                            <h3 className="text-sm font-semibold text-ink">{selectedNode.name}</h3>
-                            <p className="mt-1 text-xs leading-relaxed text-body">
-                              {selectedNode.summary || '暂无概括，可点击右侧编辑补充核心笔记。'}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onAskTutor?.({
-                                  contextBadge: `知识点 · ${graph.subject.name}`,
-                                  contextTitle: selectedNode.name,
-                                  subjectId: activeSubjectId,
-                                  autoSend: true,
-                                  prompt: `请用通俗易懂的方式帮我复习学科「${graph.subject.name}」的知识点「${selectedNode.name}」${selectedNode.summary ? `（当前笔记：${selectedNode.summary}）` : ''}，总结核心考点、易混概念，并给出一道自测例题。`,
-                                })
-                              }
-                              title="用快捷 AI 助教讲解该知识点"
-                              className="rounded-lg p-1.5 text-brand hover:bg-brand-soft"
-                            >
-                              <MessageSquare className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingNode({ id: selectedNode.id, name: selectedNode.name, summary: selectedNode.summary || '', parentId: selectedNode.parentId })}
-                              title="编辑知识点"
-                              className="rounded-lg p-1.5 text-faint hover:bg-white hover:text-brand"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setNodeToDelete(selectedNode)}
-                              title="删除节点"
-                              className="rounded-lg p-1.5 text-faint hover:bg-white hover:text-danger"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedNodeId(null)}
-                              title="关闭详情面板"
-                              className="rounded-lg p-1.5 text-faint hover:bg-white hover:text-ink"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {/* 遗忘曲线连贯打卡 */}
-                    <div className="space-y-2.5 rounded-xl border border-line bg-white p-3.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-ink tnum">
-                          记忆留存 {Math.round((selectedNode.retention || 0) * 100)}%
-                        </span>
-                        <span className="text-[11px] text-faint tnum">
-                          阶段 {selectedNode.forgettingStage}/6
-                          {selectedNode.nextReviewDue ? ` · 下次 ${selectedNode.nextReviewDue.slice(0, 10)}` : ''}
-                        </span>
-                      </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-soft">
-                        <div
-                          className="h-full rounded-full bg-brand transition-all"
-                          style={{ width: `${Math.max(4, Math.round((selectedNode.retention || 0) * 100))}%` }}
-                        />
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5 pt-1">
-                        <Button size="sm" variant="outline" onClick={() => void handleReviewNode('poor')} className="text-xs">
-                          不会
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => void handleReviewNode('fair')} className="text-xs">
-                          有印象
-                        </Button>
-                        <Button size="sm" onClick={() => void handleReviewNode('good')} className="text-xs">
-                          熟练掌握
-                        </Button>
-                      </div>
-                      {graph.nodes.length > 1 && (
-                        <div className="border-t border-line/70 pt-2">
-                          <ToggleSwitch
-                            id="study-auto-next-due"
-                            checked={autoNextDue}
-                            onChange={setAutoNextDue}
-                            label="打卡后自动跳下一个待复习节点"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 关系连边管理 */}
-                    <div className="space-y-2.5 rounded-xl border border-line bg-white p-3.5 text-xs">
-                      <p className="flex items-center gap-1.5 font-semibold text-ink">
-                        <GitBranch className="h-3.5 w-3.5 text-brand" />
-                        知识关联（{selectedNodeEdges.length}）
-                      </p>
-                      {selectedNodeEdges.length > 0 && (
-                        <div className="space-y-1">
-                          {selectedNodeEdges.map((edge) => (
-                            <div key={edge.id} className="flex items-center justify-between rounded-lg bg-canvas px-2.5 py-1.5">
-                              <span className="truncate text-body">
-                                {edge.fromName} <span className="text-brand">→ {edge.relation || '关联'} →</span> {edge.toName}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteEdge(edge.id)}
-                                title="移除连边"
-                                className="ml-2 shrink-0 text-faint hover:text-danger"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      <div className="grid grid-cols-12 gap-1.5">
-                        <Select value={edgeTarget} onChange={(e) => setEdgeTarget(e.target.value)} className="col-span-6 h-8 text-xs">
-                          <option value="">连接到节点...</option>
-                          {graph.nodes.filter((n) => n.id !== selectedNode.id).map((n) => (
-                            <option key={n.id} value={n.id}>{n.name}</option>
-                          ))}
-                        </Select>
-                        <Input
-                          value={edgeRelation}
-                          onChange={(e) => setEdgeRelation(e.target.value)}
-                          placeholder="关系"
-                          className="col-span-3 h-8 text-xs"
-                        />
-                        <Button size="sm" variant="outline" className="col-span-3 h-8" onClick={handleAddEdge} disabled={!edgeTarget}>
-                          连接
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* 关联题库题目（支持原地搜索关联与解除） */}
-                    <div className="space-y-2 rounded-xl border border-line bg-white p-3.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <p className="flex items-center gap-1.5 font-semibold text-ink">
-                          <Link2 className="h-3.5 w-3.5 text-brand" />
-                          关联题库题目（{selectedNode.questions?.length || 0}）
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setShowLinkPicker((v) => !v)}
-                          className="text-[11px] font-medium text-brand hover:underline"
-                        >
-                          {showLinkPicker ? '收起选词' : '+ 关联题目'}
-                        </button>
-                      </div>
-
-                      {showLinkPicker && (
-                        <div className="space-y-2 rounded-lg border border-line bg-canvas p-2.5">
-                          <div className="relative">
-                            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
-                            <Input
-                              value={linkQuery}
-                              onChange={(e) => setLinkQuery(e.target.value)}
-                              placeholder="搜索本地题库并一键关联..."
-                              className="h-8 bg-white pl-7 text-xs"
-                            />
-                          </div>
-                          {loadingCandidates ? (
-                            <p className="py-2 text-center text-[11px] text-faint">搜索中...</p>
-                          ) : linkCandidates.length === 0 ? (
-                            <p className="py-2 text-center text-[11px] text-faint">暂无匹配题目</p>
-                          ) : (
-                            <div className="max-h-36 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-white">
-                              {linkCandidates.map((q) => {
-                                const linked = linkedQuestionIds.has(q.id);
-                                return (
-                                  <div key={q.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                                    <span className="truncate text-[11px] text-ink">{q.question}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleToggleLinkQuestion(q.id, linked)}
-                                      className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-medium transition ${
-                                        linked
-                                          ? 'bg-success/10 text-success-ink hover:bg-danger/10 hover:text-danger'
-                                          : 'bg-brand-soft text-brand hover:bg-brand hover:text-white'
-                                      }`}
-                                    >
-                                      {linked ? '已关联' : '关联'}
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {selectedNode.questions?.length > 0 ? (
-                        <div className="max-h-40 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-canvas/40">
-                          {selectedNode.questions.map((q) => (
-                            <div key={q.id} className="flex items-start justify-between gap-2 px-3 py-2">
-                              <div className="min-w-0 flex-1">
-                                <p className="font-medium text-ink">{q.question}</p>
-                                <p className="mt-0.5 text-success-ink">答：{q.answer}</p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleLinkQuestion(q.id, true)}
-                                title="取消关联此题"
-                                className="shrink-0 rounded p-1 text-faint hover:bg-white hover:text-danger"
-                              >
-                                <Unlink className="h-3 w-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      ) : !showLinkPicker && (
-                        <p className="text-[11px] text-faint">暂未关联题目，点击右上角「+ 关联题目」可绑定本地原题。</p>
-                      )}
-                    </div>
-                  </div>
+                  <FsrsReviewPanel
+                    key={selectedNode.id}
+                    subjectName={graph.subject.name}
+                    activeSubjectId={activeSubjectId}
+                    allNodes={graph.nodes}
+                    selectedNode={selectedNode}
+                    selectedNodeEdges={selectedNodeEdges}
+                    autoNextDue={autoNextDue}
+                    onAutoNextDueChange={setAutoNextDue}
+                    onAskTutor={onAskTutor}
+                    onSaveNodeEdit={handleSaveNodeEdit}
+                    onRequestDeleteNode={setNodeToDelete}
+                    onClose={() => setSelectedNodeId(null)}
+                    onReviewNode={handleReviewNode}
+                    onAddEdge={handleAddEdge}
+                    onDeleteEdge={handleDeleteEdge}
+                    onToggleLinkQuestion={handleToggleLinkQuestion}
+                  />
                 )}
               </div>
             </div>
@@ -1171,100 +661,28 @@ export default function StudyGraphTab({
         </div>
       </div>
 
-      {/* AI 生成知识图谱弹窗（支持直接新建学科并生成，一步到位） */}
-      <ModalDialog
-        open={showGenerate}
-        onClose={() => setShowGenerate(false)}
-        title="AI 一键生成知识图谱"
-        subtitle="基于课程大纲或本地题库自动抽取核心知识点与依赖关系"
-        maxWidth="max-w-md"
-      >
-        <form onSubmit={handleGenerate} className="space-y-3.5">
-          {activeSubjectId && (
-            <div className="space-y-1">
-              <Label>生成目标学科</Label>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setGenTargetSubjectId('current')}
-                  className={`rounded-lg border px-3 py-2 text-left font-medium transition ${
-                    genTargetSubjectId === 'current'
-                      ? 'border-brand bg-brand-soft text-brand'
-                      : 'border-line bg-white text-body hover:bg-canvas'
-                  }`}
-                >
-                  当前学科：{graph?.subject?.name || ''}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGenTargetSubjectId('new')}
-                  className={`rounded-lg border px-3 py-2 text-left font-medium transition ${
-                    genTargetSubjectId === 'new'
-                      ? 'border-brand bg-brand-soft text-brand'
-                      : 'border-line bg-white text-body hover:bg-canvas'
-                  }`}
-                >
-                  + 新建学科并生成
-                </button>
-              </div>
-            </div>
-          )}
-
-          {(!activeSubjectId || genTargetSubjectId === 'new') && (
-            <div className="space-y-1">
-              <Label>新学科名称</Label>
-              <Input
-                value={genNewSubjectName}
-                onChange={(e) => setGenNewSubjectName(e.target.value)}
-                placeholder="如：计算机网络 / 操作系统"
-                required
-              />
-            </div>
-          )}
-
-          <div className="space-y-1">
-            <Label>聚焦主题或课程章节大纲（选填）</Label>
-            <Input
-              value={genTopic}
-              onChange={(e) => setGenTopic(e.target.value)}
-              placeholder="如：极限与连续、导数应用..."
-            />
-          </div>
-          <div className="space-y-1">
-            <Label>结合本地题库文件夹（自动抽取考点并关联题目）</Label>
-            <Select value={genFolderId} onChange={(e) => setGenFolderId(e.target.value)}>
-              <option value="">不关联特定题库文件夹（纯大纲生成）</option>
-              {folders.map((f) => <option key={f.id} value={f.id}>{f.name} ({f.questionCount} 题)</option>)}
-            </Select>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setShowGenerate(false)}>取消</Button>
-            <Button type="submit" size="sm" disabled={generating}>
-              {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              {generating ? 'AI 生成中...' : '开始生成'}
-            </Button>
-          </div>
-        </form>
-      </ModalDialog>
-
-      <ConfirmDialog
-        open={Boolean(subjectToDelete)}
-        title={`删除学科「${subjectToDelete?.name || ''}」`}
-        description="将同时删除该学科下的所有知识节点与复习记录，此操作不可撤销。"
-        confirmText="确认删除"
-        destructive
-        onCancel={() => setSubjectToDelete(null)}
-        onConfirm={() => void handleConfirmDeleteSubject()}
-      />
-
-      <ConfirmDialog
-        open={Boolean(nodeToDelete)}
-        title={`删除知识点「${nodeToDelete?.name || ''}」`}
-        description="确认删除此知识节点及其关联连边吗？关联的本地题库题目不会被删除。"
-        confirmText="删除节点"
-        destructive
-        onCancel={() => setNodeToDelete(null)}
-        onConfirm={() => void handleConfirmDeleteNode()}
+      <GraphModals
+        showGenerate={showGenerate}
+        onCloseGenerate={() => setShowGenerate(false)}
+        activeSubjectId={activeSubjectId}
+        currentSubjectName={graph?.subject?.name}
+        genTargetSubjectId={genTargetSubjectId}
+        onGenTargetSubjectIdChange={setGenTargetSubjectId}
+        genNewSubjectName={genNewSubjectName}
+        onGenNewSubjectNameChange={setGenNewSubjectName}
+        genTopic={genTopic}
+        onGenTopicChange={setGenTopic}
+        genFolderId={genFolderId}
+        onGenFolderIdChange={setGenFolderId}
+        folders={folders}
+        generating={generating}
+        onSubmitGenerate={handleGenerate}
+        subjectToDelete={subjectToDelete}
+        onCancelDeleteSubject={() => setSubjectToDelete(null)}
+        onConfirmDeleteSubject={handleConfirmDeleteSubject}
+        nodeToDelete={nodeToDelete}
+        onCancelDeleteNode={() => setNodeToDelete(null)}
+        onConfirmDeleteNode={handleConfirmDeleteNode}
       />
     </div>
   );

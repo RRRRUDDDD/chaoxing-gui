@@ -1,49 +1,20 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
-import Label from '../ui/Label';
 import Select from '../ui/Select';
 import { aiApi } from '../../api/aiApi';
 import {
   QUESTION_TYPE_OPTIONS, getQuestionTypeMeta, MasteryDots, ToggleSwitch,
-  CopyButton, ModalDialog, ConfirmDialog, EmptyState,
+  CopyButton, ConfirmDialog, EmptyState,
 } from './aiShared';
 import {
-  Folder, FolderOpen, FolderPlus, Plus, Search, Trash2, Upload, Download,
-  Edit3, AlertTriangle, CheckCircle2, FolderInput, X, Loader2, FileUp,
-  MessageSquare, Database, Check, ClipboardCheck, BrainCircuit, Wrench,
+  Plus, Search, Trash2, Upload, Download, Edit3, AlertTriangle,
+  CheckCircle2, FolderInput, X, Loader2, MessageSquare, Database,
+  Check, ClipboardCheck, BrainCircuit, Wrench,
 } from 'lucide-react';
-
-const emptyForm = (folderId = 0) => ({
-  id: null,
-  question: '',
-  options: '',
-  questionType: 'single',
-  answer: '',
-  explanation: '',
-  folderId,
-  isAi: false,
-  isPendingCorrection: false,
-  difficulty: 0,
-  importance: 0,
-  mastery: 0,
-});
-
-const SAMPLE_JSON = JSON.stringify(
-  [
-    {
-      question: '以下哪个协议属于传输层协议？',
-      options: 'A. HTTP\nB. TCP\nC. IP\nD. ARP',
-      questionType: 'single',
-      answer: 'TCP',
-      explanation: 'TCP 和 UDP 位于 OSI/TCP-IP 模型的传输层。',
-    },
-  ],
-  null,
-  2
-);
-
-const SAMPLE_CSV = 'question,options,questionType,answer\n"以下哪个协议属于传输层协议？","A. HTTP\nB. TCP\nC. IP\nD. ARP",single,TCP';
+import FolderTreeSidebar from './question-bank/FolderTreeSidebar';
+import QuestionEditorModal, { emptyQuestionForm } from './question-bank/QuestionEditorModal';
+import ImportExportModal, { downloadExportedQuestions } from './question-bank/ImportExportModal';
 
 export default function QuestionBankTab({
   isActive = true,
@@ -73,41 +44,39 @@ export default function QuestionBankTab({
   const [inlineFixAnswer, setInlineFixAnswer] = useState('');
   const [inlineFixSaving, setInlineFixSaving] = useState(false);
 
-  // Folder editing
-  const [newFolderName, setNewFolderName] = useState('');
-  const [showNewFolder, setShowNewFolder] = useState(false);
-  const [renamingFolderId, setRenamingFolderId] = useState(null);
-  const [renameText, setRenameText] = useState('');
+  // Modals & confirmations
   const [folderToDelete, setFolderToDelete] = useState(null);
   const [deleteFolderWithQs, setDeleteFolderWithQs] = useState(false);
-
-  // Modals & confirmations
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [importFormat, setImportFormat] = useState('json');
-  const [importContent, setImportContent] = useState('');
   const [importing, setImporting] = useState(false);
   const [moveTargetFolder, setMoveTargetFolder] = useState('0');
   const [idsToDelete, setIdsToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
-  const fileInputRef = useRef(null);
-  const [prevIntentTs, setPrevIntentTs] = useState(intent?._ts || null);
+
+  const handledIntentRef = useRef(intent?._ts || null);
   const syncedVersionRef = useRef(dataVersion);
 
-  // React to navigation intents cleanly without remounting
-  if (intent?._ts && intent._ts !== prevIntentTs) {
-    setPrevIntentTs(intent._ts);
-    if (intent.folderId !== undefined) {
-      setActiveFolderId(intent.folderId);
-      setPage(1);
-    }
-    if (intent.keyword !== undefined) {
-      setKeywordInput(intent.keyword);
-      setKeyword(intent.keyword);
-      setPage(1);
-    }
-  }
+  // React to navigation intents via useEffect + ref (never setState during render)
+  useEffect(() => {
+    if (!intent?._ts || handledIntentRef.current === intent._ts) return undefined;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || handledIntentRef.current === intent._ts) return;
+      handledIntentRef.current = intent._ts;
+      if (intent.folderId !== undefined) {
+        setActiveFolderId(intent.folderId);
+        setPage(1);
+      }
+      if (intent.keyword !== undefined) {
+        setKeywordInput(intent.keyword);
+        setKeyword(intent.keyword);
+        setPage(1);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [intent]);
 
   // Debounce search input
   useEffect(() => {
@@ -179,32 +148,12 @@ export default function QuestionBankTab({
     return () => { cancelled = true; };
   }, [activeFolderId, keyword, typeFilter, sourceFilter, page]);
 
-  // Soft-sync when returning to this tab after other tabs mutated questions/folders
   useEffect(() => {
     if (isActive && dataVersion !== syncedVersionRef.current) {
       syncedVersionRef.current = dataVersion;
       void Promise.all([loadFolders(), loadQuestions()]);
     }
   }, [isActive, dataVersion, loadFolders, loadQuestions]);
-
-  const totalFolderQuestions = useMemo(
-    () => folders.reduce((sum, f) => sum + (Number(f.questionCount) || 0), 0),
-    [folders]
-  );
-
-  const folderTree = useMemo(() => {
-    const map = new Map();
-    folders.forEach((f) => map.set(f.id, { ...f, children: [] }));
-    const roots = [];
-    map.forEach((node) => {
-      if (node.id !== 0 && node.parentId && map.has(node.parentId)) {
-        map.get(node.parentId).children.push(node);
-      } else {
-        roots.push(node);
-      }
-    });
-    return roots;
-  }, [folders]);
 
   const activeFolderLabel = useMemo(() => {
     if (activeFolderId === -1) return '全部题目';
@@ -219,33 +168,29 @@ export default function QuestionBankTab({
     else setSelectedIds(questions.map((q) => q.id));
   };
 
-  const handleCreateFolder = async (e) => {
-    e.preventDefault();
-    if (!newFolderName.trim()) return;
+  const handleCreateFolder = async (name) => {
     try {
       const parentId = activeFolderId > 0 ? activeFolderId : 0;
-      await aiApi.createFolder(newFolderName.trim(), parentId);
-      setNewFolderName('');
-      setShowNewFolder(false);
+      await aiApi.createFolder(name, parentId);
       await loadFolders();
       onStatsChanged?.();
       onToast?.('文件夹已创建', 'success');
+      return true;
     } catch (err) {
       setErrorMsg(err.message);
+      return false;
     }
   };
 
-  const handleRenameFolder = async (e) => {
-    e.preventDefault();
-    if (renamingFolderId == null || !renameText.trim()) return;
+  const handleRenameFolder = async (folderId, name) => {
     try {
-      await aiApi.renameFolder(renamingFolderId, renameText.trim());
-      setRenamingFolderId(null);
-      setRenameText('');
+      await aiApi.renameFolder(folderId, name);
       await Promise.all([loadFolders(), loadQuestions()]);
       onToast?.('文件夹已重命名', 'success');
+      return true;
     } catch (err) {
       setErrorMsg(err.message);
+      return false;
     }
   };
 
@@ -283,11 +228,6 @@ export default function QuestionBankTab({
     } finally {
       setSaving(false);
     }
-  };
-
-  const handleSaveQuestion = async (e) => {
-    e.preventDefault();
-    await saveQuestionPayload(editing);
   };
 
   const handleInlineFixSubmit = async (e, q) => {
@@ -355,38 +295,23 @@ export default function QuestionBankTab({
     }
   };
 
-  const handleImportFile = (file) => {
-    if (!file) return;
-    const lower = file.name.toLowerCase();
-    if (lower.endsWith('.csv')) setImportFormat('csv');
-    else if (lower.endsWith('.json')) setImportFormat('json');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImportContent(reader.result);
-      }
-    };
-    reader.readAsText(file, 'utf-8');
-  };
-
-  const handleImport = async (e) => {
-    e.preventDefault();
-    if (!importContent.trim() || importing) return;
+  const handleImport = async ({ format, content }) => {
     setImporting(true);
     setErrorMsg('');
     try {
       const res = await aiApi.importQuestions({
-        format: importFormat,
-        content: importContent,
+        format,
+        content,
         folderId: activeFolderId >= 0 ? activeFolderId : 0,
       });
       setShowImport(false);
-      setImportContent('');
       await Promise.all([loadFolders(), loadQuestions()]);
       onStatsChanged?.();
       onToast?.(`成功导入 ${res.imported} 题（跳过重复 ${res.skipped} 题）`, 'success');
+      return true;
     } catch (err) {
       setErrorMsg(err.message);
+      return false;
     } finally {
       setImporting(false);
     }
@@ -398,84 +323,11 @@ export default function QuestionBankTab({
         format: fmt,
         folderId: activeFolderId >= 0 ? activeFolderId : null,
       });
-      const blob = new Blob([res.content], {
-        type: fmt === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `ai-questions.${fmt}`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadExportedQuestions(res.content, fmt);
       onToast?.(`已导出 ${res.count} 道题目 (${fmt.toUpperCase()})`, 'success');
     } catch (err) {
       setErrorMsg(err.message);
     }
-  };
-
-  const renderFolderNode = (node, depth = 0) => {
-    const active = activeFolderId === node.id;
-    const isRenaming = renamingFolderId === node.id;
-    return (
-      <div key={node.id}>
-        {isRenaming ? (
-          <form onSubmit={handleRenameFolder} className="flex items-center gap-1 py-1" style={{ paddingLeft: `${8 + depth * 12}px` }}>
-            <Input
-              value={renameText}
-              onChange={(e) => setRenameText(e.target.value)}
-              className="h-7 text-xs"
-              autoFocus
-            />
-            <button type="submit" className="rounded p-1 text-brand hover:bg-brand-soft" title="确认重命名">
-              <Check className="h-3.5 w-3.5" />
-            </button>
-            <button type="button" onClick={() => setRenamingFolderId(null)} className="rounded p-1 text-faint hover:bg-soft" title="取消">
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </form>
-        ) : (
-          <div
-            className={`group flex items-center justify-between rounded-lg px-2.5 py-2 text-xs transition ${
-              active ? 'bg-brand-soft font-medium text-brand' : 'text-body hover:bg-soft hover:text-ink'
-            }`}
-            style={{ paddingLeft: `${10 + depth * 14}px` }}
-          >
-            <button
-              type="button"
-              onClick={() => { setActiveFolderId(node.id); setPage(1); }}
-              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-            >
-              {active ? <FolderOpen className="h-3.5 w-3.5 shrink-0" /> : <Folder className="h-3.5 w-3.5 shrink-0 text-faint" />}
-              <span className="truncate">{node.name}</span>
-            </button>
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] text-faint tnum">{node.questionCount}</span>
-              {node.id !== 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => { setRenamingFolderId(node.id); setRenameText(node.name); }}
-                    title="重命名文件夹"
-                    className="hidden rounded p-0.5 text-faint hover:text-brand group-hover:inline-flex"
-                  >
-                    <Edit3 className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setFolderToDelete(node); setDeleteFolderWithQs(false); }}
-                    title="删除文件夹"
-                    className="hidden rounded p-0.5 text-faint hover:text-danger group-hover:inline-flex"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-        {node.children.map((child) => renderFolderNode(child, depth + 1))}
-      </div>
-    );
   };
 
   return (
@@ -488,71 +340,15 @@ export default function QuestionBankTab({
       )}
 
       <div className="grid gap-4 lg:grid-cols-12">
-        {/* 左侧文件夹树 */}
-        <aside className="h-fit space-y-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-card lg:sticky lg:top-0 lg:col-span-3">
-          <div className="flex items-center justify-between px-1">
-            <h3 className="text-xs font-semibold text-ink">题库目录</h3>
-            <button
-              type="button"
-              onClick={() => setShowNewFolder((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand hover:bg-brand-soft"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-              新建
-            </button>
-          </div>
-
-          {showNewFolder && (
-            <form onSubmit={handleCreateFolder} className="flex gap-1.5 rounded-xl border border-line bg-canvas p-2">
-              <Input
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="输入文件夹名..."
-                className="h-8 text-xs"
-                autoFocus
-              />
-              <Button type="submit" size="sm">添加</Button>
-            </form>
-          )}
-
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => { setActiveFolderId(-1); setPage(1); }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs transition ${
-                activeFolderId === -1 ? 'bg-brand-soft font-medium text-brand' : 'text-body hover:bg-soft hover:text-ink'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <Database className="h-3.5 w-3.5" />
-                全部题目
-              </span>
-              <span className="text-[11px] text-faint tnum">{totalFolderQuestions}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => { setActiveFolderId(-2); setPage(1); }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs transition ${
-                activeFolderId === -2 ? 'bg-warning/15 font-medium text-warning-ink' : 'text-body hover:bg-soft hover:text-ink'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <AlertTriangle className="h-3.5 w-3.5 text-warning-ink" />
-                待修正错题
-              </span>
-              {pendingCount > 0 && (
-                <span className="rounded-full bg-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-warning-ink tnum">
-                  {pendingCount}
-                </span>
-              )}
-            </button>
-
-            <div className="my-2 border-t border-line" />
-            <div className="max-h-[420px] space-y-0.5 overflow-y-auto pr-0.5">
-              {folderTree.map((root) => renderFolderNode(root))}
-            </div>
-          </div>
-        </aside>
+        <FolderTreeSidebar
+          folders={folders}
+          activeFolderId={activeFolderId}
+          pendingCount={pendingCount}
+          onSelectFolder={(fid) => { setActiveFolderId(fid); setPage(1); }}
+          onCreateFolder={handleCreateFolder}
+          onRenameFolder={handleRenameFolder}
+          onRequestDeleteFolder={(node) => { setFolderToDelete(node); setDeleteFolderWithQs(false); }}
+        />
 
         {/* 右侧题目列表 */}
         <div className="space-y-3.5 rounded-2xl border border-line bg-white p-4 shadow-card lg:col-span-9">
@@ -598,7 +394,7 @@ export default function QuestionBankTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button size="sm" onClick={() => setEditing(emptyForm(activeFolderId >= 0 ? activeFolderId : 0))}>
+              <Button size="sm" onClick={() => setEditing(emptyQuestionForm(activeFolderId >= 0 ? activeFolderId : 0))}>
                 <Plus className="h-3.5 w-3.5" />
                 新增题目
               </Button>
@@ -712,7 +508,7 @@ export default function QuestionBankTab({
               description="自动刷课查到的新题会自动沉淀到这里；你也可以手动新增，或通过 JSON / CSV 批量导入现有题库。"
               action={(
                 <div className="flex items-center gap-2">
-                  <Button size="sm" onClick={() => setEditing(emptyForm(activeFolderId >= 0 ? activeFolderId : 0))}>
+                  <Button size="sm" onClick={() => setEditing(emptyQuestionForm(activeFolderId >= 0 ? activeFolderId : 0))}>
                     <Plus className="h-3.5 w-3.5" />
                     新增题目
                   </Button>
@@ -752,7 +548,6 @@ export default function QuestionBankTab({
                       />
 
                       <div className="min-w-0 flex-1 space-y-2">
-                        {/* 元信息条 */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${typeMeta.cls}`}>
@@ -820,10 +615,8 @@ export default function QuestionBankTab({
                           </div>
                         </div>
 
-                        {/* 题干 */}
                         <p className="text-[13px] font-medium leading-relaxed text-ink">{q.question}</p>
 
-                        {/* 选项 */}
                         {optionLines.length > 0 && (
                           <div className="grid gap-1 rounded-lg bg-canvas/70 px-3 py-2 text-xs text-body sm:grid-cols-2">
                             {optionLines.map((ln, idx) => (
@@ -832,7 +625,6 @@ export default function QuestionBankTab({
                           </div>
                         )}
 
-                        {/* 答案 + 待修正原地速改 */}
                         {isInlineFixing ? (
                           <form
                             onSubmit={(e) => void handleInlineFixSubmit(e, q)}
@@ -892,7 +684,6 @@ export default function QuestionBankTab({
             </div>
           )}
 
-          {/* 分页 */}
           {total > 30 && (
             <div className="flex items-center justify-between border-t border-line pt-3 text-xs text-faint">
               <span className="tnum">共 {total} 题 · 第 {page} / {Math.ceil(total / 30)} 页</span>
@@ -905,199 +696,23 @@ export default function QuestionBankTab({
         </div>
       </div>
 
-      {/* 新增/编辑题目弹窗 */}
-      <ModalDialog
-        open={Boolean(editing)}
+      <QuestionEditorModal
+        editing={editing}
+        folders={folders}
+        saving={saving}
+        onChange={setEditing}
         onClose={() => setEditing(null)}
-        title={editing?.id ? '编辑题目' : '新增题目'}
-        subtitle="多选题或多个填空答案请使用 ### 分隔"
-      >
-        {editing && (
-          <form onSubmit={handleSaveQuestion} className="space-y-3.5">
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1">
-                <Label>所属文件夹</Label>
-                <Select
-                  value={editing.folderId}
-                  onChange={(e) => setEditing({ ...editing, folderId: Number(e.target.value) })}
-                  className="h-9 text-xs"
-                >
-                  {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label>题型</Label>
-                <Select
-                  value={editing.questionType}
-                  onChange={(e) => setEditing({ ...editing, questionType: e.target.value })}
-                  className="h-9 text-xs"
-                >
-                  {QUESTION_TYPE_OPTIONS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label>掌握程度</Label>
-                <Select
-                  value={String(editing.mastery ?? 0)}
-                  onChange={(e) => setEditing({ ...editing, mastery: Number(e.target.value) })}
-                  className="h-9 text-xs"
-                >
-                  <option value="0">0 · 未学习</option>
-                  <option value="1">1 · 生疏</option>
-                  <option value="2">2 · 熟悉</option>
-                  <option value="3">3 · 已掌握</option>
-                </Select>
-              </div>
-            </div>
+        onSave={saveQuestionPayload}
+      />
 
-            <div className="space-y-1">
-              <Label>题干</Label>
-              <textarea
-                rows={3}
-                required
-                placeholder="输入题目题干..."
-                value={editing.question}
-                onChange={(e) => setEditing({ ...editing, question: e.target.value })}
-                className="w-full rounded-lg border border-line px-3 py-2 text-sm text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label>选项（每行一个，选择题填写）</Label>
-              <textarea
-                rows={3}
-                placeholder={'A. 选项一\nB. 选项二'}
-                value={editing.options}
-                onChange={(e) => setEditing({ ...editing, options: e.target.value })}
-                className="w-full rounded-lg border border-line px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label>标准答案</Label>
-              <Input
-                required
-                placeholder="输入标准答案..."
-                value={editing.answer}
-                onChange={(e) => setEditing({ ...editing, answer: e.target.value })}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label>题目解析（选填）</Label>
-              <textarea
-                rows={2}
-                placeholder="记录解题思路或考点提示..."
-                value={editing.explanation}
-                onChange={(e) => setEditing({ ...editing, explanation: e.target.value })}
-                className="w-full rounded-lg border border-line px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-              <ToggleSwitch
-                id="edit-q-pending"
-                checked={Boolean(editing.isPendingCorrection)}
-                onChange={(v) => setEditing({ ...editing, isPendingCorrection: v })}
-                label="标记为待修正"
-                description="待修正题目不会命中本地缓存"
-              />
-              <div className="flex gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setEditing(null)}>取消</Button>
-                {editing.id && editing.isPendingCorrection && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={saving}
-                    onClick={() => void saveQuestionPayload({ ...editing, isPendingCorrection: false })}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    保存并解除待修正
-                  </Button>
-                )}
-                <Button type="submit" size="sm" variant={editing.id && editing.isPendingCorrection ? 'outline' : 'default'} disabled={saving}>
-                  {saving ? '保存中...' : '保存题目'}
-                </Button>
-              </div>
-            </div>
-          </form>
-        )}
-      </ModalDialog>
-
-      {/* 导入弹窗（支持选择本地文件 + 粘贴） */}
-      <ModalDialog
+      <ImportExportModal
         open={showImport}
+        targetFolderLabel={activeFolderId >= 0 ? activeFolderLabel : '默认文件夹'}
+        importing={importing}
         onClose={() => setShowImport(false)}
-        title="批量导入题目"
-        subtitle={`将导入到：${activeFolderId >= 0 ? activeFolderLabel : '默认文件夹'}`}
-        maxWidth="max-w-lg"
-      >
-        <form onSubmit={handleImport} className="space-y-3.5">
-          <div className="flex items-end justify-between gap-3">
-            <div className="flex-1 space-y-1">
-              <Label>数据格式</Label>
-              <Select value={importFormat} onChange={(e) => setImportFormat(e.target.value)} className="h-9 text-xs">
-                <option value="json">JSON 数组（question / answer / options / questionType）</option>
-                <option value="csv">CSV 表格（表头含 question,answer,options,questionType）</option>
-              </Select>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setImportContent(importFormat === 'json' ? SAMPLE_JSON : SAMPLE_CSV)}
-            >
-              填入示例
-            </Button>
-          </div>
+        onImport={handleImport}
+      />
 
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              handleImportFile(e.dataTransfer?.files?.[0]);
-            }}
-            className="flex items-center justify-between rounded-xl border border-dashed border-line bg-canvas px-4 py-3 text-xs"
-          >
-            <div className="flex items-center gap-2 text-body">
-              <FileUp className="h-4 w-4 text-brand" />
-              <span>拖拽 .json / .csv 文件到此处，或选择本地文件</span>
-            </div>
-            <Button type="button" size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
-              选择文件
-            </Button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,.csv,application/json,text/csv"
-              className="hidden"
-              onChange={(e) => {
-                handleImportFile(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-          </div>
-
-          <textarea
-            rows={8}
-            required
-            placeholder={importFormat === 'json' ? SAMPLE_JSON : SAMPLE_CSV}
-            value={importContent}
-            onChange={(e) => setImportContent(e.target.value)}
-            className="w-full rounded-xl border border-line p-3 font-mono text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
-          />
-
-          <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="outline" size="sm" onClick={() => setShowImport(false)}>取消</Button>
-            <Button type="submit" size="sm" disabled={importing || !importContent.trim()}>
-              {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-              {importing ? '导入中...' : '开始导入'}
-            </Button>
-          </div>
-        </form>
-      </ModalDialog>
-
-      {/* 删除题目确认 */}
       <ConfirmDialog
         open={Boolean(idsToDelete?.length)}
         title="确认删除题目"
@@ -1109,7 +724,6 @@ export default function QuestionBankTab({
         onConfirm={() => void handleConfirmDeleteQuestions()}
       />
 
-      {/* 删除文件夹确认 */}
       <ConfirmDialog
         open={Boolean(folderToDelete)}
         title={`删除文件夹「${folderToDelete?.name || ''}」`}
