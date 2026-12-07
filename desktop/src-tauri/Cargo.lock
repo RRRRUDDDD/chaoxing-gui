@@ -464,6 +464,7 @@ name = "chaoxing-desktop"
 version = "1.4.0"
 dependencies = [
  "getrandom 0.2.17",
+ "native-tls",
  "rfd",
  "serde",
  "serde_json",

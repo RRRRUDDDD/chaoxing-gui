@@ -389,12 +389,15 @@ pub struct UpdateInfo {
     pub release_page_url: String,
 }
 
-fn updater_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn updater_agent() -> Result<ureq::Agent, String> {
+    let tls_connector = native_tls::TlsConnector::new()
+        .map_err(|e| format!("初始化 TLS 后端失败: {e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls_connector))
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(30))
         .user_agent(&format!("chaoxing-gui/{CURRENT_VERSION}"))
-        .build()
+        .build())
 }
 
 fn read_bounded_string(mut reader: impl Read, max_bytes: usize) -> Result<String, String> {
@@ -490,7 +493,7 @@ fn fetch_latest_from_endpoint<F>(
 where
     F: FnMut(&str),
 {
-    let agent = updater_agent();
+    let agent = updater_agent()?;
     let response = agent
         .get(endpoint)
         .set("Accept", "application/vnd.github+json")
@@ -652,7 +655,7 @@ where
     let _ = std::fs::remove_file(&part_path);
     let _ = std::fs::remove_file(&final_path);
 
-    let agent = updater_agent();
+    let agent = updater_agent()?;
     let resp = agent
         .get(download_url)
         .call()
@@ -1487,6 +1490,35 @@ mod tests {
         assert_eq!(resolve_update_endpoint(), GITHUB_API_LATEST);
         if let Some(value) = prev {
             std::env::set_var(UPDATE_ENDPOINT_ENV, value);
+        }
+    }
+
+    #[test]
+    fn updater_agent_configures_https_tls_backend() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind dummy https listener");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"not-a-tls-server\r\n");
+            }
+        });
+
+        let agent = updater_agent().expect("updater_agent should initialize native-tls");
+        let err = agent
+            .get(&format!("https://127.0.0.1:{port}/"))
+            .call()
+            .expect_err("non-TLS server must fail TLS handshake");
+        let _ = handle.join();
+
+        match err {
+            ureq::Error::Transport(transport) => {
+                assert_ne!(
+                    transport.kind(),
+                    ureq::ErrorKind::UnknownScheme,
+                    "HTTPS must use configured TLS backend instead of NoTlsConfig: {transport}"
+                );
+            }
+            other => panic!("expected TLS transport error, got {other:?}"),
         }
     }
 }
