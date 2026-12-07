@@ -390,8 +390,8 @@ pub struct UpdateInfo {
 }
 
 fn updater_agent() -> Result<ureq::Agent, String> {
-    let tls_connector = native_tls::TlsConnector::new()
-        .map_err(|e| format!("初始化 TLS 后端失败: {e}"))?;
+    let tls_connector =
+        native_tls::TlsConnector::new().map_err(|e| format!("初始化 TLS 后端失败: {e}"))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls_connector))
         .timeout_connect(Duration::from_secs(15))
