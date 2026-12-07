@@ -245,5 +245,181 @@ class TestAnswerValidationAndCorrectionRetry(unittest.TestCase):
         self.assertIn("正确", msg2)
 
 
+class TestBatchAnsweringAndDynamicPrompt(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db = AIDB(os.path.join(self.tmpdir.name, "ai.db"))
+        self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-test-batch"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["platforms"][1]["apiKey"] = "sk-test-vision"
+        cfg["selectedVisionModel"] = "openai/gpt-4o"
+        cfg["engine"]["enabled"] = True
+        cfg["engine"]["autoSaveToBank"] = True
+        self.cfg.save(cfg)
+        self.engine = AIEngine(self.db, self.cfg)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_dynamic_system_prompt_only_includes_present_question_types(self):
+        from api.ai.engine import build_batch_system_prompt
+
+        single_only = build_batch_system_prompt(["single", "single"])
+        self.assertIn("【单选题规则】", single_only)
+        self.assertNotIn("【多选题规则】", single_only)
+        self.assertNotIn("【判断题规则】", single_only)
+        self.assertNotIn("【填空题规则】", single_only)
+        self.assertNotIn("【简答题规则】", single_only)
+
+        mixed = build_batch_system_prompt(["multiple", "4", "judgement", "multiple"])
+        self.assertIn("【多选题规则】", mixed)
+        self.assertIn("【判断题规则】", mixed)
+        self.assertIn("【简答题规则】", mixed)
+        self.assertNotIn("【单选题规则】", mixed)
+        self.assertEqual(mixed.count("【多选题规则】"), 1)
+
+    def test_material_aware_batching_sends_shared_material_once_and_separates_different_materials(self):
+        import json
+
+        captured_calls = []
+
+        def fake_call(platform, model, messages, **kwargs):
+            captured_calls.append((platform["id"], model["id"], list(messages)))
+            payload = json.loads(messages[1]["content"])
+            answers = []
+            for q in payload["questions"]:
+                if q["type"] == "单选题":
+                    answers.append({"id": q["id"], "answer": "甲"})
+                else:
+                    answers.append({"id": q["id"], "answer": "正确"})
+            return ModelCallResult(content=json.dumps(answers, ensure_ascii=False), model_name="DeepSeek")
+
+        questions = [
+            {"id": "1", "title": "材料A问题1", "type": "single", "options": "A. 甲\nB. 乙", "material": "这是共享阅读材料A"},
+            {"id": "2", "title": "材料A问题2", "type": "single", "options": "A. 甲\nB. 乙", "passage": "这是共享阅读材料A"},
+            {"id": "3", "title": "材料B问题1", "type": "judgement", "options": "", "shared_material": "这是阅读材料B"},
+            {"id": "4", "title": "无材料题1", "type": "judgement", "options": ""},
+        ]
+
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            results = self.engine.answer_questions_batch(questions, batch_size=5, allow_local=False)
+
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(r["ok"] and r["source"] == "ai_batch" for r in results))
+        # 3 batches: [1,2] (material A), [3] (material B), [4] (no material)
+        self.assertEqual(len(captured_calls), 3)
+
+        # First batch: material A appears once in payload, only single rule in system prompt
+        sys0, user0 = captured_calls[0][2][0]["content"], captured_calls[0][2][1]["content"]
+        self.assertIn("【单选题规则】", sys0)
+        self.assertNotIn("【判断题规则】", sys0)
+        self.assertEqual(user0.count("这是共享阅读材料A"), 1)
+        self.assertEqual([q["id"] for q in json.loads(user0)["questions"]], ["1", "2"])
+
+        # Second batch: material B, only judgement rule
+        sys1, user1 = captured_calls[1][2][0]["content"], captured_calls[1][2][1]["content"]
+        self.assertIn("【判断题规则】", sys1)
+        self.assertNotIn("【单选题规则】", sys1)
+        self.assertIn("这是阅读材料B", user1)
+
+        # Third batch: no material key
+        user2_json = json.loads(captured_calls[2][2][1]["content"])
+        self.assertNotIn("material", user2_json)
+
+        # Auto-saved to local SQLite
+        self.assertEqual(self.db.list_questions()["total"], 4)
+
+    def test_image_questions_route_to_single_vision_pipeline_while_text_questions_batch(self):
+        import json
+
+        batch_calls = 0
+        vision_calls = 0
+
+        def fake_call(platform, model, messages, **kwargs):
+            nonlocal batch_calls, vision_calls
+            if model["id"] == "openai/gpt-4o":
+                vision_calls += 1
+                return ModelCallResult(content='{"answer":"图答案"}', model_name="GPT-4o")
+            batch_calls += 1
+            payload = json.loads(messages[1]["content"])
+            return ModelCallResult(
+                content=json.dumps([{"id": q["id"], "answer": "正确"} for q in payload["questions"]], ensure_ascii=False),
+                model_name="DeepSeek",
+            )
+
+        questions = [
+            {"id": "t1", "title": "纯文本题1", "type": "judgement", "options": ""},
+            {
+                "id": "img1",
+                "title": "看图作答",
+                "type": "short",
+                "options": "",
+                "images": ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="],
+            },
+            {"id": "t2", "title": "纯文本题2", "type": "judgement", "options": ""},
+        ]
+
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            results = self.engine.answer_questions_batch(questions, batch_size=5, allow_local=False)
+
+        self.assertEqual(batch_calls, 1)
+        self.assertEqual(vision_calls, 1)
+        self.assertEqual(results[0]["source"], "ai_batch")
+        self.assertEqual(results[1]["source"], "ai_vision")
+        self.assertEqual(results[1]["answer"], "图答案")
+        self.assertEqual(results[2]["source"], "ai_batch")
+
+    def test_batch_retries_up_to_two_times_and_succeeds_on_correction(self):
+        seen = []
+        responses = iter([
+            ModelCallResult(content='[{"id":"1","answer":"正确"}]', model_name="DeepSeek"),  # missing id=2
+            ModelCallResult(content='[{"id":"1","answer":"正确"},{"id":"2","answer":"不知道"}]', model_name="DeepSeek"),  # invalid judgement
+            ModelCallResult(content='[{"id":"1","answer":"正确"},{"id":"2","answer":"错误"}]', model_name="DeepSeek"),  # valid!
+        ])
+
+        def fake_call(platform, model, messages, **kwargs):
+            seen.append(list(messages))
+            return next(responses)
+
+        questions = [
+            {"id": "1", "title": "题1", "type": "judgement"},
+            {"id": "2", "title": "题2", "type": "judgement"},
+        ]
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            results = self.engine.answer_questions_batch(questions, batch_size=5, allow_local=False)
+
+        self.assertEqual(len(seen), 3)
+        self.assertIn("缺少题号：2", seen[1][-1]["content"])
+        self.assertIn("题号 2 校验失败", seen[2][-1]["content"])
+        self.assertEqual([r["answer"] for r in results], ["正确", "错误"])
+        self.assertTrue(all(r["source"] == "ai_batch" for r in results))
+
+    def test_failed_batch_falls_back_to_single_question_pipeline(self):
+        batch_attempts = 0
+        single_calls = 0
+
+        def fake_call(platform, model, messages, **kwargs):
+            nonlocal batch_attempts, single_calls
+            if "JSON 数组" in messages[0]["content"]:
+                batch_attempts += 1
+                return ModelCallResult(content="not valid json at all", model_name="DeepSeek")
+            single_calls += 1
+            return ModelCallResult(content='{"answer":"正确"}', model_name="DeepSeek")
+
+        questions = [
+            {"id": "1", "title": "降级题1", "type": "judgement"},
+            {"id": "2", "title": "降级题2", "type": "judgement"},
+        ]
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            results = self.engine.answer_questions_batch(questions, batch_size=5, allow_local=False)
+
+        # 1 initial + 2 retries = 3 batch calls, then 2 single-question fallback calls
+        self.assertEqual(batch_attempts, 3)
+        self.assertEqual(single_calls, 2)
+        self.assertTrue(all(r["ok"] and r["answer"] == "正确" and r["source"] == "ai" for r in results))
+
+
 if __name__ == "__main__":
     unittest.main()

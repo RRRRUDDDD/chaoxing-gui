@@ -1171,15 +1171,59 @@ def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
         if name not in answer_field:
             answer_field[name] = input_tag.attrs.get("value", "")
 
+    material_text = _extract_shared_material(div_tag, font_decoder)
+
     return {
         "id": question_id,
         "title": q_title,
         "options": q_options,
         "type": q_type,
         "answerField": answer_field,
+        **({"material": material_text} if material_text else {}),
         **({"_image_context": {"title": raw_title, "options": "\n".join(raw_options), "urls": image_urls}}
            if image_urls else {}),
     }
+
+
+def _extract_shared_material(div_tag, font_decoder=None) -> str:
+    """提取共享阅读/材料题干（若当前子题归属于阅读理解或材料容器）。"""
+    if not div_tag:
+        return ""
+    direct_attr = str(div_tag.attrs.get("data-material") or "").strip()
+    if direct_attr:
+        return font_decoder.decode(direct_attr) if font_decoder else direct_attr
+
+    parent = div_tag.parent
+    while parent is not None and getattr(parent, "name", None) not in (None, "form", "body", "html", "[document]"):
+        classes = " ".join(parent.get("class") or ()).lower()
+        is_material_container = any(
+            token in classes for token in ("readcomprehension", "reading", "material", "passage", "timu", "questionli")
+        )
+        if is_material_container:
+            # Look for a material/stem element owned by the ancestor container (not inside div_tag)
+            for selector in (
+                ".reading_tit",
+                ".read_title",
+                ".material_content",
+                ".material",
+                ".passage",
+                ".Zy_TItle",
+                ".mark_name",
+            ):
+                candidate = parent.select_one(selector)
+                if candidate is None or candidate is div_tag or div_tag in candidate.parents:
+                    continue
+                if candidate in div_tag.descendants:
+                    continue
+                # Ensure candidate is not inside a sibling singleQuesId
+                sibling_q = candidate.find_parent("div", class_="singleQuesId")
+                if sibling_q is not None and sibling_q is not parent:
+                    continue
+                text = _extract_title(candidate, font_decoder).strip()
+                if text:
+                    return text
+        parent = parent.parent
+    return ""
 
 
 def _get_question_type(type_code: str) -> str:

@@ -88,6 +88,31 @@ class TestDecodeLatexFormulas(unittest.TestCase):
     def test_shortanswer_question_type_code(self):
         self.assertEqual(decode._get_question_type("4"), "shortanswer")
 
+    def test_decode_extracts_shared_reading_material_for_subquestions(self):
+        html = """
+        <form>
+            <div class="readComprehensionQues">
+                <div class="reading_tit">阅读材料：人工智能的发展经历了三次浪潮。</div>
+                <div class="singleQuesId" data="201">
+                    <div class="TiMu" data="0"></div>
+                    <div class="Zy_TItle">人工智能经历了多少次浪潮？</div>
+                    <ul>
+                        <li aria-label="A. 三次选择"></li>
+                        <li aria-label="B. 五次选择"></li>
+                    </ul>
+                </div>
+                <div class="singleQuesId" data="202">
+                    <div class="TiMu" data="3"></div>
+                    <div class="Zy_TItle">本文讨论的是人工智能。</div>
+                </div>
+            </div>
+        </form>
+        """
+        parsed = decode.decode_questions_info(html)
+        self.assertEqual(len(parsed["questions"]), 2)
+        self.assertEqual(parsed["questions"][0]["material"], "阅读材料：人工智能的发展经历了三次浪潮。")
+        self.assertEqual(parsed["questions"][1]["material"], "阅读材料：人工智能的发展经历了三次浪潮。")
+
 
 if __name__ == "__main__":
     unittest.main()

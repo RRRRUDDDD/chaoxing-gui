@@ -393,6 +393,7 @@ def default_config() -> Dict[str, Any]:
             "enableVisionForImages": True,
             "modelTimeout": 45,
             "modelRetryCount": 2,
+            "batchSize": 5,
             "localServerEnabled": False,
             "localServerPort": 3005,
             "localServerToken": "",
@@ -599,6 +600,10 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
     except (TypeError, ValueError):
         retry_count = 2
     try:
+        batch_size = max(1, min(20, int(engine_raw.get("batchSize", 5))))
+    except (TypeError, ValueError):
+        batch_size = 5
+    try:
         server_port = max(1024, min(65535, int(engine_raw.get("localServerPort", 3005))))
     except (TypeError, ValueError):
         server_port = 3005
@@ -612,6 +617,7 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
         "enableVisionForImages": engine_raw.get("enableVisionForImages", True) is not False,
         "modelTimeout": model_timeout,
         "modelRetryCount": retry_count,
+        "batchSize": batch_size,
         "localServerEnabled": bool(engine_raw.get("localServerEnabled", False)),
         "localServerPort": server_port,
         "localServerToken": str(engine_raw.get("localServerToken") or "").strip(),

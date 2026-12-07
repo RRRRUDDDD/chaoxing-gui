@@ -24,7 +24,7 @@ from api.privacy import redact
 from api.question_images import download_image, png_data_url, validate_images
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB, normalize_question_text
-from api.ai.llm import ModelCallResult, call_model
+from api.ai.llm import ModelCallError, ModelCallResult, call_model
 from api.ai.search import perform_web_search
 
 _IMG_SRC_RE = re.compile(r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>', re.IGNORECASE)
@@ -82,6 +82,239 @@ _TYPE_LABELS = {
     "short": "简答题",
     "translation": "翻译题",
 }
+
+_BATCH_COMMON_PROMPT = (
+    "你是专业答题助手。根据提供的共享阅读材料（如有）与题目数组作答，只输出一个 JSON 数组，不要 Markdown 代码块或任何额外解释。\n"
+    '输出格式：[{"id":"题号","answer":"答案正文"}]\n'
+    "要求：\n"
+    "- 每题必须恰好返回一个对象，按输入顺序输出，id 与输入完全一致，严禁遗漏、重复或改写 id。\n"
+    "- 如存在 material 字段，表示本批题目共享该阅读材料，请结合材料作答，不要为材料本身生成答案。\n"
+    "- 如题目含 constraint 字段，必须严格遵守其中的排除或超集约束。\n"
+    "- [公式: ...] 为还原后的 LaTeX 公式。\n"
+    "以下仅包含本批实际出现的题型规则："
+)
+
+_BATCH_TYPE_RULES: Tuple[Tuple[str, str], ...] = (
+    ("single", "【单选题规则】answer 必须是唯一正确选项的正文（去掉 A./B. 前缀），禁止只写字母或带字母前缀。"),
+    ("multiple", "【多选题规则】answer 必须由多个正确选项的正文以 ### 连接组成（去掉字母前缀），不得遗漏或多选。"),
+    ("judgement", "【判断题规则】answer 只能是「正确」或「错误」。"),
+    ("completion", "【填空题规则】按空顺序作答，多空用 ### 连接；如给出 blank_count，答案空数必须与 blank_count 严格一致。"),
+    ("short", "【简答题规则】直接给出准确、凝练的核心要点答案。"),
+    ("translation", "【翻译题规则】直接给出忠实通顺的目标语言译文。"),
+)
+
+
+def build_batch_system_prompt(qtypes: List[str]) -> str:
+    """Assemble batch system prompt dynamically including only rules for question types present."""
+    present = {normalize_question_type(t) for t in qtypes}
+    sections = [_BATCH_COMMON_PROMPT]
+    for kind, rule in _BATCH_TYPE_RULES:
+        if kind in present:
+            sections.append(rule)
+    return "\n\n".join(sections)
+
+
+def extract_question_material(q_info: Dict[str, Any]) -> str:
+    """Extract shared reading/passage material from compatible question fields."""
+    if not isinstance(q_info, dict):
+        return ""
+    for key in ("material", "passage", "shared_material", "sharedMaterial", "passages"):
+        val = q_info.get(key)
+        if not val:
+            continue
+        if isinstance(val, str):
+            text = val.strip()
+            if text:
+                return text
+        elif isinstance(val, dict):
+            parts = [str(val.get(k) or "").strip() for k in ("title", "text", "content")]
+            text = "\n".join(p for p in parts if p)
+            if text:
+                return text
+        elif isinstance(val, list):
+            parts = []
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    sub = "\n".join(str(item.get(k) or "").strip() for k in ("title", "text", "content") if str(item.get(k) or "").strip())
+                    if sub:
+                        parts.append(sub)
+            text = "\n\n".join(parts)
+            if text:
+                return text
+    return ""
+
+
+def _question_has_images(q_info: Dict[str, Any]) -> bool:
+    if not isinstance(q_info, dict):
+        return False
+    raw_images = q_info.get("images")
+    if isinstance(raw_images, list) and any(isinstance(x, str) and x.startswith("data:image/") for x in raw_images):
+        return True
+    ctx = q_info.get("_image_context")
+    if isinstance(ctx, dict) and isinstance(ctx.get("urls"), list) and any(str(u).strip() for u in ctx["urls"]):
+        return True
+    for field_val in (q_info.get("title"), format_options_block(q_info.get("options"))):
+        if isinstance(field_val, str) and "<img" in field_val.lower():
+            return True
+    return False
+
+
+def group_questions_for_batch(items: List[Dict[str, Any]], batch_size: int = 5) -> List[Dict[str, Any]]:
+    """Group consecutive questions sharing the same material into size-bounded batches."""
+    size = max(1, int(batch_size or 5))
+    if not items:
+        return []
+
+    def _material_key(entry: Dict[str, Any]) -> Tuple[str, str]:
+        mat = str(entry.get("material") or "").strip()
+        norm = re.sub(r"\s+", " ", mat)
+        return norm, mat
+
+    batches: List[Dict[str, Any]] = []
+    current_key: Optional[str] = None
+    current_mat = ""
+    current_group: List[Dict[str, Any]] = []
+
+    def _flush() -> None:
+        if not current_group:
+            return
+        for start in range(0, len(current_group), size):
+            batches.append(
+                {
+                    "material": current_mat,
+                    "items": current_group[start : start + size],
+                }
+            )
+
+    for entry in items:
+        norm_key, raw_mat = _material_key(entry)
+        if current_group and norm_key != current_key:
+            _flush()
+            current_group = []
+        current_key = norm_key
+        current_mat = raw_mat
+        current_group.append(entry)
+    _flush()
+    return batches
+
+
+def extract_retry_constraint(q_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = q_info.get("_retry_constraint") or q_info.get("retry_constraint")
+    return raw if isinstance(raw, dict) and raw else None
+
+
+def format_retry_constraint_hint(constraint: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(constraint, dict) or not constraint:
+        return ""
+    lines: List[str] = []
+    custom_hint = str(constraint.get("hint") or "").strip()
+    if custom_hint:
+        lines.append(custom_hint)
+    superset_of = str(constraint.get("superset_of") or "").strip().upper()
+    if superset_of and not custom_hint:
+        lines.append(f"上次选择 {superset_of} 为半对（少选），答案必须严格包含 {superset_of} 且增加其他正确选项。")
+    exclude = constraint.get("exclude")
+    if isinstance(exclude, (list, tuple, set)) and exclude and not custom_hint:
+        excluded_str = "、".join(str(x) for x in exclude if str(x).strip())
+        if excluded_str:
+            lines.append(f"以下答案已判错，严禁再次选择：{excluded_str}")
+    return "\n".join(lines)
+
+
+def _normalize_canonical_code(value: str, norm_type: str) -> str:
+    val = str(value or "").strip()
+    if norm_type == "multiple":
+        letters = sorted({ch for ch in val.upper() if "A" <= ch <= "Z"})
+        return "".join(letters)
+    if norm_type == "single":
+        letters = [ch for ch in val.upper() if "A" <= ch <= "Z"]
+        return letters[0] if letters else val.upper()
+    if norm_type == "judgement":
+        low = val.lower()
+        if low in ("true", "正确", "对", "t", "√", "✓", "a"):
+            return "true"
+        if low in ("false", "错误", "错", "f", "×", "✗", "b"):
+            return "false"
+        return low
+    return val
+
+
+def _check_retry_constraint(matched_answer: str, q_info: Dict[str, Any], norm_type: str) -> Tuple[bool, str]:
+    constraint = extract_retry_constraint(q_info)
+    if not constraint or norm_type not in ("single", "multiple", "judgement"):
+        return True, ""
+    code = _normalize_canonical_code(matched_answer, norm_type)
+    exclude = constraint.get("exclude")
+    if isinstance(exclude, (list, tuple, set)):
+        excluded_codes = {_normalize_canonical_code(str(item), norm_type) for item in exclude if str(item).strip()}
+        if code and code in excluded_codes:
+            return False, f"答案 {code} 属于已判错选项，严禁再次选择，请重新选择其他有效选项。"
+    superset_of = str(constraint.get("superset_of") or "").strip().upper()
+    if superset_of and norm_type == "multiple":
+        req_set = {ch for ch in superset_of if "A" <= ch <= "Z"}
+        got_set = {ch for ch in code if "A" <= ch <= "Z"}
+        if req_set and not (req_set < got_set):
+            return False, f"本题上次选择 {''.join(sorted(req_set))} 为半对（少选），答案必须严格包含这些选项并补充更多正确选项。"
+    return True, ""
+
+
+def extract_batch_answers_from_output(raw: str) -> Tuple[Optional[List[Dict[str, str]]], str]:
+    """Parse a JSON array of {id, answer} objects from LLM batch output."""
+    text = strip_markdown_code_block(raw)
+    if not text:
+        return None, "模型返回内容为空"
+
+    parsed: Any = None
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        start_arr = text.find("[")
+        end_arr = text.rfind("]")
+        start_obj = text.find("{")
+        end_obj = text.rfind("}")
+        candidates: List[str] = []
+        if 0 <= start_arr < end_arr:
+            candidates.append(text[start_arr : end_arr + 1])
+        if 0 <= start_obj < end_obj:
+            candidates.append(text[start_obj : end_obj + 1])
+        for cand in candidates:
+            try:
+                parsed = json.loads(cand)
+                break
+            except Exception:
+                continue
+
+    if isinstance(parsed, dict):
+        for key in ("answers", "results", "data", "items"):
+            if isinstance(parsed.get(key), list):
+                parsed = parsed[key]
+                break
+
+    if not isinstance(parsed, list):
+        return None, '返回内容不是合法 JSON 数组，请仅输出 [{"id":"...","answer":"..."}]'
+
+    out: List[Dict[str, str]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            return None, "返回数组元素必须为包含 id 与 answer 的 JSON 对象"
+        raw_id = item.get("id")
+        if raw_id is None:
+            raw_id = item.get("index")
+        if raw_id is None or not str(raw_id).strip():
+            return None, "返回数组存在缺少 id 的元素"
+        ans = item.get("answer")
+        if ans is None:
+            ans = item.get("content")
+        if isinstance(ans, list):
+            ans_str = "###".join(str(x).strip() for x in ans if str(x).strip())
+        elif ans is not None:
+            ans_str = str(ans).strip()
+        else:
+            ans_str = ""
+        out.append({"id": str(raw_id).strip(), "answer": ans_str})
+    return out, ""
 
 
 def strip_markdown_code_block(text: str) -> str:
@@ -154,11 +387,24 @@ def format_options_block(options: Any) -> str:
     return "\n".join(lines)
 
 
-def build_question_prompt(title: str, options_text: str, qtype: str, *, has_images: bool = False) -> str:
+def build_question_prompt(
+    title: str,
+    options_text: str,
+    qtype: str,
+    *,
+    has_images: bool = False,
+    material: str = "",
+    constraint_hint: str = "",
+) -> str:
     label = _TYPE_LABELS.get(qtype, "通用题")
-    parts = [f"【题目类型：{label}】", "【题目】", title.strip()]
+    parts = [f"【题目类型：{label}】"]
+    if material.strip():
+        parts.extend(["【阅读材料】", material.strip()])
+    parts.extend(["【题目】", title.strip()])
     if options_text.strip():
         parts.extend(["【选项】", options_text.strip()])
+    if constraint_hint.strip():
+        parts.extend(["【重做约束】", constraint_hint.strip()])
     if has_images:
         parts.append("（注意：本题包含图片，请仔细识别附带图片中的公式、图表或文字后再作答。）")
     parts.append('\n请作答，并在最后输出答案 JSON：{"answer":"..."}')
@@ -172,13 +418,22 @@ def build_answer_messages(
     *,
     search_context: str = "",
     images: Optional[List[str]] = None,
+    material: str = "",
+    constraint_hint: str = "",
 ) -> List[Dict[str, Any]]:
     shots = _FEW_SHOTS.get(qtype) or [_FEW_SHOTS["single"][0], _FEW_SHOTS["judgement"][0]]
     messages: List[Dict[str, Any]] = [{"role": "system", "content": _SYSTEM_RULES}]
     for user_ex, asst_ex in shots:
         messages.append({"role": "user", "content": user_ex})
         messages.append({"role": "assistant", "content": asst_ex})
-    prompt = build_question_prompt(title, options_text, qtype, has_images=bool(images))
+    prompt = build_question_prompt(
+        title,
+        options_text,
+        qtype,
+        has_images=bool(images),
+        material=material,
+        constraint_hint=constraint_hint,
+    )
     if search_context:
         prompt = f"{search_context}\n\n{prompt}"
     user_msg: Dict[str, Any] = {"role": "user", "content": prompt}
@@ -227,7 +482,7 @@ def validate_question_answer(
         if parsed_opts:
             matched = match_answer(cleaned, {"type": norm_type, "options": options_text}, true_list, false_list)
             if matched.answer is not None:
-                return True, ""
+                return _check_retry_constraint(matched.answer, q_info, norm_type)
             labels = "/".join(label for label, _ in parsed_opts)
             if norm_type == "single":
                 return (
@@ -243,7 +498,7 @@ def validate_question_answer(
     if norm_type == "judgement":
         matched = match_answer(cleaned, {"type": "judgement"}, true_list, false_list)
         if matched.answer is not None:
-            return True, ""
+            return _check_retry_constraint(matched.answer, q_info, norm_type)
         return False, "判断题答案只能是「正确」或「错误」，请重新输出。"
 
     if norm_type == "completion":
@@ -512,15 +767,19 @@ class AIEngine:
         request_method: str = "POST",
         validator: Optional[Callable[..., Any]] = None,
         max_correction_retries: int = MAX_CORRECTION_RETRIES,
+        auto_save: Optional[bool] = None,
     ) -> Dict[str, Any]:
         started = time.monotonic()
         request_id = uuid.uuid4().hex[:12]
         cfg = self.config_store.load()
         engine_cfg = cfg["engine"]
+        should_auto_save = bool(engine_cfg.get("autoSaveToBank", True)) if auto_save is None else bool(auto_save)
         title_raw = str(q_info.get("title") or q_info.get("question") or "").strip()
         title = normalize_question_text(title_raw)
         options_text = format_options_block(q_info.get("options"))
         qtype = normalize_question_type(q_info.get("type") or q_info.get("questionType"))
+        material_text = extract_question_material(q_info)
+        constraint_hint = format_retry_constraint_hint(extract_retry_constraint(q_info))
         answer_validator = validator or (lambda ans, qi: validate_question_answer(ans, qi, qtype=qtype))
 
         req_snapshot = {
@@ -612,7 +871,13 @@ class AIEngine:
             if vision_pair:
                 v_plat, v_model = vision_pair
                 messages = build_answer_messages(
-                    title, options_text, qtype, search_context=search_context, images=images
+                    title,
+                    options_text,
+                    qtype,
+                    search_context=search_context,
+                    images=images,
+                    material=material_text,
+                    constraint_hint=constraint_hint,
                 )
                 try:
                     vres, answer, valid_ok, valid_err, corr_retries = _call_model_with_correction(
@@ -627,7 +892,7 @@ class AIEngine:
                     )
                     if valid_ok and answer:
                         elapsed = int((time.monotonic() - started) * 1000)
-                        if engine_cfg.get("autoSaveToBank", True):
+                        if should_auto_save:
                             self.db.upsert_cached_answer(
                                 question=title,
                                 options=options_text,
@@ -711,7 +976,14 @@ class AIEngine:
                 "durationMs": elapsed,
             }
 
-        base_messages = build_answer_messages(title, options_text, qtype, search_context=search_context)
+        base_messages = build_answer_messages(
+            title,
+            options_text,
+            qtype,
+            search_context=search_context,
+            material=material_text,
+            constraint_hint=constraint_hint,
+        )
         per_model_retry = retry_count if len(base_models) == 1 else min(1, retry_count)
 
         def _invoke_one(pair: Tuple[Dict[str, Any], Dict[str, Any]]) -> Dict[str, Any]:
@@ -868,7 +1140,7 @@ class AIEngine:
                 )
 
         # 7. Auto-save answer into local SQLite question bank
-        if final_answer and engine_cfg.get("autoSaveToBank", True):
+        if final_answer and should_auto_save:
             try:
                 self.db.upsert_cached_answer(
                     question=title,
@@ -910,3 +1182,390 @@ class AIEngine:
                 search_traces=search_traces,
             )
         return result
+
+    def _solve_text_batch(
+        self,
+        batch: Dict[str, Any],
+        platform: Dict[str, Any],
+        model: Dict[str, Any],
+        *,
+        timeout: int,
+        retry_count: int,
+        max_batch_retries: int,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Tuple[Optional[Dict[str, str]], Optional[ModelCallResult], str]:
+        """Call the model once for a pure-text batch, retrying up to `max_batch_retries` on validation errors."""
+        items = batch["items"]
+        material = batch.get("material") or ""
+        system_prompt = build_batch_system_prompt([item["qtype"] for item in items])
+
+        # Build deterministic unique ids within this batch
+        used_ids = set()
+        batch_id_map: Dict[str, Dict[str, Any]] = {}
+        payload_questions: List[Dict[str, Any]] = []
+        expected_ids: List[str] = []
+
+        for idx, item in enumerate(items):
+            raw_id = str(item["q_info"].get("id") or "").strip()
+            bid = raw_id if (raw_id and raw_id not in used_ids) else f"q{idx + 1}"
+            used_ids.add(bid)
+            expected_ids.append(bid)
+            batch_id_map[bid] = item
+
+            q_entry: Dict[str, Any] = {
+                "id": bid,
+                "type": _TYPE_LABELS.get(item["qtype"], "通用题"),
+                "title": item["title"],
+            }
+            if item["options_text"]:
+                q_entry["options"] = item["options_text"].splitlines()
+            if item["qtype"] == "completion":
+                blanks = _extract_expected_blanks(item["q_info"])
+                if blanks:
+                    q_entry["blank_count"] = blanks
+            constraint_hint = format_retry_constraint_hint(extract_retry_constraint(item["q_info"]))
+            if constraint_hint:
+                q_entry["constraint"] = constraint_hint
+            payload_questions.append(q_entry)
+
+        user_payload: Dict[str, Any] = {}
+        if material:
+            user_payload["material"] = material
+        user_payload["questions"] = payload_questions
+
+        conv: List[Dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ]
+
+        max_retries = max(0, int(max_batch_retries))
+        last_reason = ""
+        last_res: Optional[ModelCallResult] = None
+
+        for attempt in range(max_retries + 1):
+            if callable(cancel_check) and cancel_check():
+                return None, last_res, "任务已取消"
+            try:
+                res = call_model(
+                    platform,
+                    model,
+                    conv,
+                    timeout=timeout,
+                    retry_count=retry_count,
+                )
+            except ModelCallError as exc:
+                return None, last_res, redact(exc)
+            except Exception as exc:
+                return None, last_res, redact(exc)
+
+            last_res = res
+            parsed_items, parse_err = extract_batch_answers_from_output(res.content)
+            errors: List[str] = []
+            answers_by_id: Dict[str, str] = {}
+
+            if parse_err or parsed_items is None:
+                errors.append(parse_err or "返回内容解析失败")
+            else:
+                seen = set()
+                for row in parsed_items:
+                    rid = row["id"]
+                    if rid not in batch_id_map:
+                        errors.append(f"包含未知题号 id={rid}")
+                        continue
+                    if rid in seen:
+                        errors.append(f"题号 id={rid} 重复返回")
+                        continue
+                    seen.add(rid)
+                    item = batch_id_map[rid]
+                    ok, reason = validate_question_answer(
+                        row["answer"], item["q_info"], qtype=item["qtype"]
+                    )
+                    if not ok:
+                        errors.append(f"题号 {rid} 校验失败：{reason}")
+                    else:
+                        answers_by_id[rid] = row["answer"]
+
+                missing = [eid for eid in expected_ids if eid not in seen]
+                if missing:
+                    errors.append(f"缺少题号：{', '.join(missing)}")
+
+            if not errors and len(answers_by_id) == len(expected_ids):
+                # Map batch id back to original item index key
+                resolved = {str(batch_id_map[bid]["index"]): answers_by_id[bid] for bid in expected_ids}
+                return resolved, res, ""
+
+            last_reason = "；".join(errors)
+            if attempt < max_retries:
+                logger.debug(
+                    "AI 批量答题批次未通过校验，触发第 {}/{} 次重试 ({}): {}",
+                    attempt + 1,
+                    max_retries,
+                    res.model_name,
+                    last_reason,
+                )
+                conv.append({"role": "assistant", "content": res.content or ""})
+                conv.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"上次批量回答未通过校验：{last_reason}\n"
+                            '请修正并重新输出完整的 JSON 数组：[{"id":"...","answer":"..."}]，必须覆盖本批全部题号。'
+                        ),
+                    }
+                )
+
+        return None, last_res, f"批量答案校验失败: {last_reason}"
+
+    def answer_questions_batch(
+        self,
+        questions: List[Dict[str, Any]],
+        *,
+        batch_size: Optional[int] = None,
+        allow_local: bool = True,
+        allow_ai: bool = True,
+        record_log: bool = True,
+        request_path: str = "/chaoxing/study/batch",
+        request_method: str = "INTERNAL",
+        cancel_check: Optional[Callable[[], bool]] = None,
+        auto_save: Optional[bool] = None,
+        max_batch_retries: int = MAX_CORRECTION_RETRIES,
+    ) -> List[Dict[str, Any]]:
+        """Answer a list of questions with material-aware batching and automatic single-question fallback."""
+        if not questions:
+            return []
+
+        cfg = self.config_store.load()
+        engine_cfg = cfg["engine"]
+        should_auto_save = bool(engine_cfg.get("autoSaveToBank", True)) if auto_save is None else bool(auto_save)
+        resolved_batch_size = max(
+            1,
+            min(20, int(batch_size if batch_size is not None else engine_cfg.get("batchSize", 5))),
+        )
+        timeout = int(engine_cfg.get("modelTimeout", 45))
+        retry_count = int(engine_cfg.get("modelRetryCount", 2))
+        enable_vision = bool(engine_cfg.get("enableVisionForImages", True))
+
+        results: List[Optional[Dict[str, Any]]] = [None] * len(questions)
+        pending_image: List[Dict[str, Any]] = []
+        pending_text: List[Dict[str, Any]] = []
+
+        def _cancelled() -> bool:
+            return bool(callable(cancel_check) and cancel_check())
+
+        # 1. Local SQLite lookup and partition image vs pure-text questions
+        for idx, q_info in enumerate(questions):
+            if _cancelled():
+                results[idx] = {
+                    "ok": False,
+                    "id": str(q_info.get("id") or ""),
+                    "answer": "",
+                    "source": "cancelled",
+                    "error": "任务已取消",
+                    "durationMs": 0,
+                }
+                continue
+
+            title = normalize_question_text(str(q_info.get("title") or q_info.get("question") or "").strip())
+            options_text = format_options_block(q_info.get("options"))
+            qtype = normalize_question_type(q_info.get("type") or q_info.get("questionType"))
+
+            if not title:
+                results[idx] = {
+                    "ok": False,
+                    "id": str(q_info.get("id") or ""),
+                    "answer": "",
+                    "source": "error",
+                    "error": "题目内容为空",
+                    "durationMs": 0,
+                }
+                continue
+
+            if allow_local:
+                started = time.monotonic()
+                matched, local_status = self.lookup_local(
+                    {"title": title, "options": options_text, "type": qtype},
+                    cfg=cfg,
+                    allow_same_check=allow_ai,
+                )
+                if matched and matched.get("answer"):
+                    elapsed = int((time.monotonic() - started) * 1000)
+                    results[idx] = {
+                        "ok": True,
+                        "id": str(q_info.get("id") or ""),
+                        "requestId": uuid.uuid4().hex[:12],
+                        "answer": matched["answer"],
+                        "source": "local_same" if local_status == "same_hit" else "local",
+                        "localSearch": local_status,
+                        "matchedQuestionId": matched["id"],
+                        "modelName": matched.get("modelName") or "本地题库",
+                        "durationMs": elapsed,
+                    }
+                    continue
+
+            if not allow_ai:
+                results[idx] = {
+                    "ok": False,
+                    "id": str(q_info.get("id") or ""),
+                    "answer": "",
+                    "source": "miss",
+                    "localSearch": "miss",
+                    "error": "本地题库未命中",
+                    "durationMs": 0,
+                }
+                continue
+
+            entry = {
+                "index": idx,
+                "q_info": q_info,
+                "title": title,
+                "options_text": options_text,
+                "qtype": qtype,
+                "material": extract_question_material(q_info),
+            }
+            if enable_vision and _question_has_images(q_info):
+                pending_image.append(entry)
+            else:
+                pending_text.append(entry)
+
+        # 2. Image questions stay on single-question vision pipeline
+        for entry in pending_image:
+            if _cancelled():
+                results[entry["index"]] = {
+                    "ok": False,
+                    "id": str(entry["q_info"].get("id") or ""),
+                    "answer": "",
+                    "source": "cancelled",
+                    "error": "任务已取消",
+                    "durationMs": 0,
+                }
+                continue
+            res = self.answer_question(
+                entry["q_info"],
+                allow_local=False,
+                allow_ai=True,
+                record_log=record_log,
+                request_path=request_path,
+                request_method=request_method,
+                auto_save=should_auto_save,
+            )
+            res.setdefault("id", str(entry["q_info"].get("id") or ""))
+            results[entry["index"]] = res
+
+        # 3. Material-aware batching for pure-text questions
+        if pending_text:
+            base_models = self.config_store.resolve_text_models(cfg)
+            if not base_models:
+                err = "未选择任何答题模型，请先在 AI 模型设置中配置 API Key 并勾选模型"
+                for entry in pending_text:
+                    results[entry["index"]] = {
+                        "ok": False,
+                        "id": str(entry["q_info"].get("id") or ""),
+                        "answer": "",
+                        "source": "error",
+                        "error": err,
+                        "durationMs": 0,
+                    }
+            else:
+                primary_plat, primary_model = base_models[0]
+                batches = group_questions_for_batch(pending_text, batch_size=resolved_batch_size)
+                for batch in batches:
+                    if _cancelled():
+                        for entry in batch["items"]:
+                            results[entry["index"]] = {
+                                "ok": False,
+                                "id": str(entry["q_info"].get("id") or ""),
+                                "answer": "",
+                                "source": "cancelled",
+                                "error": "任务已取消",
+                                "durationMs": 0,
+                            }
+                        continue
+
+                    started = time.monotonic()
+                    batch_answers, batch_res, batch_err = self._solve_text_batch(
+                        batch,
+                        primary_plat,
+                        primary_model,
+                        timeout=timeout,
+                        retry_count=retry_count,
+                        max_batch_retries=max_batch_retries,
+                        cancel_check=cancel_check,
+                    )
+                    elapsed = int((time.monotonic() - started) * 1000)
+
+                    if batch_answers is not None:
+                        model_name = (batch_res.model_name if batch_res else primary_model["displayName"]) or primary_model["displayName"]
+                        batch_req_id = uuid.uuid4().hex[:12]
+                        for entry in batch["items"]:
+                            idx = entry["index"]
+                            ans = batch_answers[str(idx)]
+                            if should_auto_save:
+                                try:
+                                    self.db.upsert_cached_answer(
+                                        question=entry["title"],
+                                        options=entry["options_text"],
+                                        question_type=entry["qtype"],
+                                        answer=ans,
+                                        model_name=model_name,
+                                        folder_id=int(engine_cfg.get("defaultFolderId", 0)),
+                                        is_ai=True,
+                                    )
+                                except Exception as exc:
+                                    logger.warning("AI 批量答题写入本地题库失败: {}", exc)
+                            results[idx] = {
+                                "ok": True,
+                                "id": str(entry["q_info"].get("id") or ""),
+                                "requestId": batch_req_id,
+                                "answer": ans,
+                                "source": "ai_batch",
+                                "localSearch": "miss",
+                                "modelName": model_name,
+                                "durationMs": elapsed,
+                            }
+                        if record_log:
+                            self.db.record_request_log(
+                                request_id=batch_req_id,
+                                method=request_method,
+                                path=request_path,
+                                status=200,
+                                response_time_ms=elapsed,
+                                request_body={"batchSize": len(batch["items"]), "hasMaterial": bool(batch.get("material"))},
+                                response_body={"count": len(batch_answers), "source": "ai_batch"},
+                                local_search="miss",
+                                model_name=model_name,
+                            )
+                        continue
+
+                    # Batch failed after retries: automatically fall back to single-question pipeline
+                    logger.warning(
+                        "AI 批量答题批次失败（{}），自动降级为单题作答（共 {} 题）",
+                        batch_err,
+                        len(batch["items"]),
+                    )
+                    for entry in batch["items"]:
+                        if _cancelled():
+                            results[entry["index"]] = {
+                                "ok": False,
+                                "id": str(entry["q_info"].get("id") or ""),
+                                "answer": "",
+                                "source": "cancelled",
+                                "error": "任务已取消",
+                                "durationMs": 0,
+                            }
+                            continue
+                        single_res = self.answer_question(
+                            entry["q_info"],
+                            allow_local=False,
+                            allow_ai=True,
+                            record_log=record_log,
+                            request_path=request_path,
+                            request_method=request_method,
+                            auto_save=should_auto_save,
+                        )
+                        single_res.setdefault("id", str(entry["q_info"].get("id") or ""))
+                        results[entry["index"]] = single_res
+
+        return [
+            r if r is not None else {"ok": False, "id": str(questions[i].get("id") or ""), "answer": "", "source": "error", "error": "未获得结果", "durationMs": 0}
+            for i, r in enumerate(results)
+        ]
