@@ -262,9 +262,13 @@ def _save_config(cfg_store, server, params: Dict[str, Any], chaoxing_bridge=None
     desired_running = bool(saved["engine"].get("localServerEnabled", False))
     desired_port = int(saved["engine"].get("localServerPort", 3005))
     cur = server.status()
-    if desired_running and (not cur["running"] or cur["port"] != desired_port):
-        server.start(desired_port)
-    elif not desired_running and cur["running"]:
+    if desired_running:
+        if hasattr(server, "ensure_token"):
+            server.ensure_token()
+        if not cur["running"] or cur["port"] != desired_port:
+            server.start(desired_port)
+        saved = cfg_store.load()
+    elif cur["running"]:
         server.stop()
     return {
         "config": saved,
@@ -280,9 +284,13 @@ def _toggle_server(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     if port is not None:
         patch["localServerPort"] = int(port)
     if "token" in params:
-        patch["localServerToken"] = str(params.get("token") or "")
+        token_val = str(params.get("token") or "").strip()
+        if token_val or not enable:
+            patch["localServerToken"] = token_val
     saved = cfg_store.update({"engine": patch})
     if enable:
+        if hasattr(server, "ensure_token"):
+            server.ensure_token()
         status = server.start(saved["engine"]["localServerPort"])
         if not status["running"]:
             cfg_store.update({"engine": {"localServerEnabled": False}})

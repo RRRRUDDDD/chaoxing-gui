@@ -4,9 +4,12 @@ Compatible with OCS 网课助手 AnswererWrapper JSON configurations.
 """
 from __future__ import annotations
 
+import hmac
 import json
+import secrets
 import threading
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from flask import Flask, jsonify, request
 from werkzeug.serving import make_server
@@ -15,6 +18,33 @@ from api.logger import logger
 from api.privacy import redact
 from api.ai.config import AIConfigStore
 from api.ai.engine import AIEngine
+
+
+def is_trusted_ocs_origin(origin: str) -> bool:
+    """Return True only for Chaoxing HTTPS origins and localhost origins."""
+    raw = (origin or "").strip()
+    if not raw or raw.lower() == "null":
+        return False
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path != "" or parsed.params or parsed.query or parsed.fragment:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if host in ("127.0.0.1", "localhost"):
+        return True
+    if parsed.scheme == "https" and (
+        host == "chaoxing.com"
+        or host.endswith(".chaoxing.com")
+        or host == "xuexi365.com"
+        or host.endswith(".xuexi365.com")
+    ):
+        return True
+    return False
 
 
 class LocalOcsServer:
@@ -28,37 +58,59 @@ class LocalOcsServer:
         self._running = False
         self._last_error: str = ""
 
+    def ensure_token(self) -> str:
+        """Ensure a high-entropy local OCS server token exists and is persisted."""
+        with self._lock:
+            cfg = self._config_store.load()
+            token = str(cfg["engine"].get("localServerToken") or "").strip()
+            if not token:
+                token = secrets.token_urlsafe(24)
+                self._config_store.update({"engine": {"localServerToken": token}})
+                logger.info("已为 AI 本地 OCS 服务自动生成并持久化随机访问 Token")
+            return token
+
     def _build_app(self) -> Flask:
         srv_app = Flask("ai_ocs_local_server")
 
         @srv_app.after_request
         def _add_cors(resp):
-            resp.headers["Access-Control-Allow-Origin"] = "*"
-            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-            resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-AI-Token"
+            origin = request.headers.get("Origin", "").strip()
+            if origin and is_trusted_ocs_origin(origin):
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Vary"] = "Origin"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-AI-Token"
             return resp
+
+        def _handle_preflight():
+            origin = request.headers.get("Origin", "").strip()
+            if origin and not is_trusted_ocs_origin(origin):
+                return jsonify({"code": 0, "msg": "禁止跨域访问"}), 403
+            return ("", 204)
 
         def _check_token() -> bool:
             cfg = self._config_store.load()
             expected = str(cfg["engine"].get("localServerToken") or "").strip()
             if not expected:
-                return True
+                return False
             auth = request.headers.get("Authorization", "").strip()
             if auth.lower().startswith("bearer "):
                 auth = auth[7:].strip()
             token = auth or request.headers.get("X-AI-Token", "").strip() or request.args.get("token", "").strip()
-            return token == expected
+            if not token:
+                return False
+            return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
         @srv_app.route("/health", methods=["GET", "OPTIONS"])
         def health():
             if request.method == "OPTIONS":
-                return ("", 204)
+                return _handle_preflight()
             return jsonify({"status": "ok", "service": "ai-local-ocs"})
 
         @srv_app.route("/query", methods=["GET", "POST", "OPTIONS"])
         def query():
             if request.method == "OPTIONS":
-                return ("", 204)
+                return _handle_preflight()
             if not _check_token():
                 return jsonify({"code": 0, "msg": "认证失败：Token 无效"}), 401
             if request.method == "POST":
@@ -106,6 +158,7 @@ class LocalOcsServer:
 
     def start(self, port: Optional[int] = None) -> Dict[str, Any]:
         with self._lock:
+            self.ensure_token()
             cfg = self._config_store.load()
             target_port = int(port or cfg["engine"].get("localServerPort") or 3005)
             target_port = max(1024, min(65535, target_port))
