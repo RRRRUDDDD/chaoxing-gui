@@ -194,14 +194,20 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
     spd = coerce_float(args.get("speed"))
     jobs_val = coerce_int(args.get("jobs"))
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
-    started = ctx.chaoxing_bridge.start_study(
-        creds,
-        course_ids=resolved_ids,
-        speed=spd,
-        jobs=jobs_val,
-        notopen_action=args.get("notopen_action"),
-        shutdown_on_complete=bool(shutdown_val) if shutdown_val is not None else False,
-    )
+    include_hw_val = coerce_bool(args.get("include_homework"))
+    force_vt_val = coerce_bool(args.get("force_video_time"))
+    start_kwargs: Dict[str, Any] = {
+        "course_ids": resolved_ids,
+        "speed": spd,
+        "jobs": jobs_val,
+        "notopen_action": args.get("notopen_action"),
+        "shutdown_on_complete": bool(shutdown_val) if shutdown_val is not None else False,
+    }
+    if include_hw_val is not None:
+        start_kwargs["include_homework"] = include_hw_val
+    if force_vt_val is not None:
+        start_kwargs["force_video_time"] = force_vt_val
+    started = ctx.chaoxing_bridge.start_study(creds, **start_kwargs)
     effects.append({
         "type": "task_started",
         "taskId": started["task_id"],
@@ -215,6 +221,8 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
         "courses": resolved_meta,
         "speed": started.get("speed"),
         "jobs": started.get("jobs"),
+        "includeHomework": started.get("include_homework", include_hw_val),
+        "forceVideoTime": started.get("force_video_time", force_vt_val),
     }, effects
 
 
@@ -225,18 +233,40 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
         return {"ok": False, "error": err}, effects
 
     task_type = str(args.get("task_type") or "").strip()
-    if task_type not in ("visits", "catalog", "read_time"):
-        return {"ok": False, "error": "不支持的课程工具类型，仅支持 visits / catalog / read_time"}, effects
+    valid_types = ("visits", "catalog", "read_time", "homework_list", "homework", "video_time", "download")
+    if task_type not in valid_types:
+        return {
+            "ok": False,
+            "error": f"不支持的课程工具类型，仅支持 {' / '.join(valid_types)}",
+        }, effects
 
-    tool_options: Dict[str, Any] = {}
-    resolved_ids: List[str] = []
-    if task_type == "visits":
+    def _resolve_ids_arg() -> Tuple[List[str], Optional[str]]:
         raw_ids = args.get("course_ids") or []
         if isinstance(raw_ids, str):
             raw_ids = [raw_ids]
-        resolved_ids, _, r_err = _resolve_course_refs(
+        ids, _, r_err = _resolve_course_refs(
             raw_ids, creds, ctx.chaoxing_bridge, ctx.course_cache, cache_lock=ctx.cache_lock
         )
+        return ids, r_err
+
+    def _extract_source_and_resources() -> Tuple[str, List[str], Optional[str]]:
+        src = str(args.get("source_task_id") or "").strip()
+        if not src:
+            return "", [], "请先调用 chaoxing_get_task_resources 获取 source_task_id 与资源/作业 ID"
+        raw_res = args.get("resource_ids") if args.get("resource_ids") is not None else args.get("homework_ids")
+        if isinstance(raw_res, str):
+            raw_res = [raw_res]
+        res_ids = [str(x).strip() for x in (raw_res or []) if str(x).strip()] if isinstance(raw_res, list) else []
+        if not res_ids:
+            return "", [], "请提供至少一个 resource_ids（资源或作业 ID）"
+        return src, res_ids, None
+
+    tool_options: Dict[str, Any] = {}
+    resolved_ids: List[str] = []
+    tiku_override: Optional[Dict[str, Any]] = None
+
+    if task_type == "visits":
+        resolved_ids, r_err = _resolve_ids_arg()
         if r_err:
             return {"ok": False, "error": r_err}, effects
         tool_options = {
@@ -244,34 +274,80 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
             "interval": coerce_float(args.get("interval"), 30.0) or 30.0,
         }
     elif task_type == "catalog":
-        raw_ids = args.get("course_ids") or []
-        if isinstance(raw_ids, str):
-            raw_ids = [raw_ids]
-        resolved_ids, _, r_err = _resolve_course_refs(
-            raw_ids, creds, ctx.chaoxing_bridge, ctx.course_cache, cache_lock=ctx.cache_lock
-        )
+        resolved_ids, r_err = _resolve_ids_arg()
         if r_err:
             return {"ok": False, "error": r_err}, effects
         tool_options = {"purpose": str(args.get("purpose") or "download")}
-    elif task_type == "read_time":
-        urls = args.get("urls") or []
-        if isinstance(urls, str):
-            urls = [urls]
-        if not isinstance(urls, list) or not urls:
-            return {"ok": False, "error": "read_time 模式请提供至少一条章节链接 urls"}, effects
+    elif task_type == "homework_list":
+        resolved_ids, r_err = _resolve_ids_arg()
+        if r_err:
+            return {"ok": False, "error": r_err}, effects
+        tool_options = {}
+    elif task_type == "homework":
+        resolved_ids, r_err = _resolve_ids_arg()
+        if r_err:
+            return {"ok": False, "error": r_err}, effects
+        src, res_ids, s_err = _extract_source_and_resources()
+        if s_err:
+            return {"ok": False, "error": s_err}, effects
+        tool_options = {"source_task_id": src, "homework_ids": res_ids}
+        submit_mode = str(args.get("submit_mode") or "").strip().lower()
+        if submit_mode in ("save", "submit"):
+            tiku_override = {"submit": submit_mode}
+    elif task_type == "video_time":
+        resolved_ids, r_err = _resolve_ids_arg()
+        if r_err:
+            return {"ok": False, "error": r_err}, effects
+        src, res_ids, s_err = _extract_source_and_resources()
+        if s_err:
+            return {"ok": False, "error": s_err}, effects
         tool_options = {
-            "urls": [str(u).strip() for u in urls if str(u).strip()],
+            "source_task_id": src,
+            "resource_ids": res_ids,
             "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
         }
+    elif task_type == "download":
+        resolved_ids, r_err = _resolve_ids_arg()
+        if r_err:
+            return {"ok": False, "error": r_err}, effects
+        src, res_ids, s_err = _extract_source_and_resources()
+        if s_err:
+            return {"ok": False, "error": s_err}, effects
+        tool_options = {"source_task_id": src, "resource_ids": res_ids}
+        if args.get("download_dir"):
+            tool_options["download_dir"] = str(args["download_dir"]).strip()
+    elif task_type == "read_time":
+        urls = args.get("urls")
+        if isinstance(urls, str):
+            urls = [urls]
+        if isinstance(urls, list) and any(str(u).strip() for u in urls):
+            tool_options = {
+                "urls": [str(u).strip() for u in urls if str(u).strip()],
+                "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
+            }
+        else:
+            resolved_ids, r_err = _resolve_ids_arg()
+            if r_err:
+                return {"ok": False, "error": "read_time 模式请提供章节链接 urls，或提供 course_ids + source_task_id + resource_ids"}, effects
+            src, res_ids, s_err = _extract_source_and_resources()
+            if s_err:
+                return {"ok": False, "error": s_err}, effects
+            tool_options = {
+                "source_task_id": src,
+                "resource_ids": res_ids,
+                "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
+            }
 
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
-    started = ctx.chaoxing_bridge.start_course_tool(
-        creds,
-        task_type=task_type,
-        course_ids=resolved_ids,
-        tool_options=tool_options,
-        shutdown_on_complete=bool(shutdown_val) if shutdown_val is not None else False,
-    )
+    call_kwargs: Dict[str, Any] = {
+        "task_type": task_type,
+        "course_ids": resolved_ids,
+        "tool_options": tool_options,
+        "shutdown_on_complete": bool(shutdown_val) if shutdown_val is not None else False,
+    }
+    if tiku_override is not None:
+        call_kwargs["tiku_config"] = tiku_override
+    started = ctx.chaoxing_bridge.start_course_tool(creds, **call_kwargs)
     effects.append({
         "type": "task_started",
         "taskId": started["task_id"],
@@ -282,6 +358,32 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
         "taskId": started["task_id"],
         "taskType": task_type,
         "status": "running",
+    }, effects
+
+
+def _handle_get_task_resources(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    effects: List[Dict[str, Any]] = []
+    creds, err = _require_bridge_and_creds(ctx)
+    if err or creds is None:
+        return {"ok": False, "error": err}, effects
+    if not hasattr(ctx.chaoxing_bridge, "get_task_resources"):
+        return {"ok": False, "error": "当前桥接服务不支持读取任务资源清单"}, effects
+
+    tid = str(args.get("task_id") or creds.get("activeTaskId") or "").strip() or None
+    limit = max(1, min(100, coerce_int(args.get("limit"), 30) or 30))
+    only_actionable = bool(coerce_bool(args.get("only_actionable")))
+    data = ctx.chaoxing_bridge.get_task_resources(creds["username"], task_id=tid, limit=limit)
+    resources = list(data.get("resources") or [])
+    if only_actionable:
+        resources = [
+            item for item in resources
+            if item.get("doable") or item.get("watchable") or item.get("downloadable") or item.get("readable")
+        ]
+    return {
+        "ok": True,
+        **data,
+        "resources": resources,
+        "returnedCount": len(resources),
     }, effects
 
 
@@ -364,6 +466,7 @@ def _handle_get_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[s
             "autoSaveToBank": ai_cfg["engine"]["autoSaveToBank"],
             "enableSameQuestionCheck": ai_cfg["engine"]["enableSameQuestionCheck"],
             "enableVisionForImages": ai_cfg["engine"]["enableVisionForImages"],
+            "batchSize": ai_cfg["engine"]["batchSize"],
             "searchEnabled": ai_cfg["search"]["enabled"],
             "searchProvider": ai_cfg["search"]["provider"],
             "selectedTextModels": ai_cfg["selectedTextModels"],
@@ -391,6 +494,12 @@ def _handle_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dic
         web_patch["jobs"] = jobs
     if "notopen_action" in args and args["notopen_action"] in ("retry", "continue"):
         web_patch["notopen_action"] = args["notopen_action"]
+    include_hw = coerce_bool(args.get("include_homework"))
+    if include_hw is not None:
+        web_patch["include_homework"] = include_hw
+    force_vt = coerce_bool(args.get("force_video_time"))
+    if force_vt is not None:
+        web_patch["force_video_time"] = force_vt
 
     ai_patch: Dict[str, Any] = {}
     engine_patch: Dict[str, Any] = {}
@@ -402,6 +511,17 @@ def _handle_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dic
     auto_save = coerce_bool(args.get("auto_save_to_bank"))
     if auto_save is not None:
         engine_patch["autoSaveToBank"] = auto_save
+    same_q_check = coerce_bool(args.get("enable_same_question_check"))
+    if same_q_check is not None:
+        engine_patch["enableSameQuestionCheck"] = same_q_check
+    vision_for_images = coerce_bool(args.get("enable_vision_for_images"))
+    if vision_for_images is not None:
+        engine_patch["enableVisionForImages"] = vision_for_images
+    if "batch_size" in args and args["batch_size"] is not None:
+        bs = coerce_int(args["batch_size"])
+        if bs is None or not (1 <= bs <= 20):
+            return {"ok": False, "error": "批量查题大小必须在 1 到 20 之间"}, effects
+        engine_patch["batchSize"] = bs
     if engine_patch:
         ai_patch["engine"] = engine_patch
     search_enabled = coerce_bool(args.get("search_enabled"))
@@ -421,6 +541,72 @@ def _handle_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dic
         "chaoxingDefaults": updated_web,
         "aiEngine": updated_ai["engine"] if updated_ai else None,
     }, effects
+
+
+def _approval_start_study(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
+    del ctx
+    raw_ids = args.get("course_ids")
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    course_list = [str(c).strip() for c in (raw_ids or []) if str(c).strip()] if isinstance(raw_ids, list) else []
+    shutdown = bool(coerce_bool(args.get("shutdown_on_complete")))
+    include_hw = coerce_bool(args.get("include_homework"))
+    force_vt = coerce_bool(args.get("force_video_time"))
+    speed = coerce_float(args.get("speed"))
+    jobs = coerce_int(args.get("jobs"))
+    details = [
+        f"目标课程：{'、'.join(course_list[:5]) or '未指定'}" + (f" 等 {len(course_list)} 门" if len(course_list) > 5 else ""),
+    ]
+    if speed is not None:
+        details.append(f"播放倍速：{speed}x")
+    if jobs is not None:
+        details.append(f"并发数：{jobs}")
+    if include_hw:
+        details.append("同时自动完成独立作业：是")
+    if force_vt:
+        details.append("强制补足视频时长：是")
+    if shutdown:
+        details.append("高危提示：任务完成后将自动关闭电脑")
+    return {
+        "title": "启动学习通自动刷课（含自动关机）" if shutdown else "启动学习通自动刷课",
+        "risk": "high" if (shutdown or include_hw) else "medium",
+        "details": details,
+    }
+
+
+def _approval_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
+    del ctx
+    task_type = str(args.get("task_type") or "").strip()
+    shutdown = bool(coerce_bool(args.get("shutdown_on_complete")))
+    if task_type != "homework" and not shutdown:
+        return None
+    raw_ids = args.get("course_ids")
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    course_list = [str(c).strip() for c in (raw_ids or []) if str(c).strip()] if isinstance(raw_ids, list) else []
+    details = [f"工具类型：{task_type}"]
+    if course_list:
+        details.append(f"目标课程：{'、'.join(course_list[:5])}")
+    if task_type == "homework":
+        submit_mode = str(args.get("submit_mode") or "save").strip()
+        mode_text = "自动交卷（submit）" if submit_mode == "submit" else "仅暂存草稿（save）"
+        details.append(f"提交模式：{mode_text}")
+    if shutdown:
+        details.append("高危提示：任务完成后将自动关闭电脑")
+    return {
+        "title": "执行独立作业自动答题" if task_type == "homework" else f"启动课程工具（{task_type} · 含自动关机）",
+        "risk": "high",
+        "details": details,
+    }
+
+
+def _approval_stop_task(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
+    tid = str(args.get("task_id") or (ctx.chaoxing_ctx or {}).get("activeTaskId") or "当前活动任务").strip()
+    return {
+        "title": "停止正在运行的学习通任务",
+        "risk": "high",
+        "details": [f"目标任务：{tid}", "停止后当前进行中的章节与计时将中断。"],
+    }
 
 
 def _summarize_course_chapters(result: Dict[str, Any]) -> str:
@@ -502,28 +688,42 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                         "type": "boolean",
                         "description": "任务全部完成后是否自动关机，默认 false（仅当用户明确要求自动关机时设为 true）。",
                     },
+                    "include_homework": {
+                        "type": "boolean",
+                        "description": "是否同时自动完成课程中的独立作业，默认沿用已保存配置。",
+                    },
+                    "force_video_time": {
+                        "type": "boolean",
+                        "description": "是否强制补足视频学习时长，默认沿用已保存配置。",
+                    },
                 },
                 "required": ["course_ids"],
             },
             handler=_handle_start_study,
+            risk_level="confirm",
+            approval_formatter=_approval_start_study,
             summarizer=lambda r: f"已启动刷课任务（{len(r.get('courseIds') or [])} 门课，{r.get('speed')}x）",
         ),
         ToolSpec(
             name="chaoxing_start_course_tool",
             label="启动学习通课程工具",
-            description="启动学习通课程辅助工具任务：visits（刷课程学习次数）、catalog（读取课程视频/阅读/下载资源清单）、read_time（按章节链接累计阅读时长）。",
+            description=(
+                "启动学习通课程辅助工具任务：visits（刷学习次数）、catalog（扫描课程视频/阅读/下载资源清单）、"
+                "homework_list（扫描独立作业列表）、homework（基于 homework_list 结果自动完成独立作业，高危需确认）、"
+                "video_time（基于 catalog 结果补视频观看时长）、read_time（累计阅读时长）、download（基于 catalog 结果批量下载课件）。"
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "task_type": {
                         "type": "string",
-                        "enum": ["visits", "catalog", "read_time"],
-                        "description": "工具类型：visits / catalog / read_time。",
+                        "enum": ["visits", "catalog", "read_time", "homework_list", "homework", "video_time", "download"],
+                        "description": "工具类型：visits / catalog / read_time / homework_list / homework / video_time / download。",
                     },
                     "course_ids": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "课程 ID 或名称列表（visits / catalog 必填）。",
+                        "description": "课程 ID 或名称列表（除纯 urls 的 read_time 外均必填）。",
                     },
                     "count": {
                         "type": "integer",
@@ -538,6 +738,24 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                         "enum": ["video_time", "read_time", "download"],
                         "description": "catalog 模式：要读取的资源类型。",
                     },
+                    "source_task_id": {
+                        "type": "string",
+                        "description": "homework / video_time / download / 按资源 read_time 必填：已完成 catalog 或 homework_list 任务的 taskId。",
+                    },
+                    "resource_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "从 chaoxing_get_task_resources 获取的目标资源或作业 ID 列表。",
+                    },
+                    "submit_mode": {
+                        "type": "string",
+                        "enum": ["save", "submit"],
+                        "description": "homework 模式提交策略：save（暂存草稿，默认）或 submit（直接交卷，仅用户明确要求时使用）。",
+                    },
+                    "download_dir": {
+                        "type": "string",
+                        "description": "download 模式可选自定义绝对保存目录路径。",
+                    },
                     "urls": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -545,17 +763,46 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                     },
                     "minutes": {
                         "type": "number",
-                        "description": "read_time 模式：每个链接目标阅读分钟数（0.1-1440，默认 30）。",
+                        "description": "read_time / video_time 模式：每项的目标分钟数（0.1-1440，默认 30）。",
                     },
                     "shutdown_on_complete": {
                         "type": "boolean",
-                        "description": "完成后是否自动关机（catalog 不生效）。",
+                        "description": "完成后是否自动关机（catalog / homework_list 不生效）。",
                     },
                 },
                 "required": ["task_type"],
             },
             handler=_handle_start_course_tool,
+            risk_level="confirm",
+            approval_formatter=_approval_start_course_tool,
             summarizer=lambda r: f"已启动课程工具任务（{r.get('taskType')}）",
+        ),
+        ToolSpec(
+            name="chaoxing_get_task_resources",
+            label="读取扫描出的资源与作业清单",
+            description="读取已完成的 catalog 或 homework_list 任务扫描出的课件/视频/独立作业清单（含 id、title、status、deadline、doable/watchable/downloadable），供后续 homework/video_time/download 使用。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "catalog 或 homework_list 任务 ID；不填则自动查询最近任务。",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "返回条数上限（默认 30，最多 100）。",
+                    },
+                    "only_actionable": {
+                        "type": "boolean",
+                        "description": "是否仅返回当前可操作项（doable/watchable/downloadable/readable），默认 false。",
+                    },
+                },
+                "required": [],
+            },
+            handler=_handle_get_task_resources,
+            read_only=True,
+            risk_level="read",
+            summarizer=lambda r: f"读取到 {r.get('returnedCount', 0)}/{r.get('totalCount', 0)} 项资源/作业",
         ),
         ToolSpec(
             name="chaoxing_get_task_status",
@@ -594,6 +841,8 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                 "required": [],
             },
             handler=_handle_stop_task,
+            risk_level="confirm",
+            approval_formatter=_approval_stop_task,
             summarizer=lambda r: f"停止请求已提交（{r.get('state')}）",
         ),
         ToolSpec(
@@ -653,6 +902,8 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                     "speed": {"type": "number", "description": "默认视频倍速（1.0-2.0）"},
                     "jobs": {"type": "integer", "description": "默认并发数（1-8）"},
                     "notopen_action": {"type": "string", "enum": ["retry", "continue"]},
+                    "include_homework": {"type": "boolean", "description": "默认刷课时是否同时自动完成独立作业"},
+                    "force_video_time": {"type": "boolean", "description": "默认刷课时是否强制补足视频学习时长"},
                     "ai_enabled": {"type": "boolean", "description": "刷课时是否启用 AI 题库协同"},
                     "ai_priority": {
                         "type": "string",
@@ -660,6 +911,9 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                         "description": "查题优先级：local_ocs_ai / local_ai_ocs / local_ai_only / ocs_only",
                     },
                     "auto_save_to_bank": {"type": "boolean", "description": "新查到的答案是否自动入库"},
+                    "enable_same_question_check": {"type": "boolean", "description": "是否开启 AI 同题语义判重"},
+                    "enable_vision_for_images": {"type": "boolean", "description": "含图片题目时是否自动调用视觉模型"},
+                    "batch_size": {"type": "integer", "description": "批量并发查题大小（1-20）"},
                     "search_enabled": {"type": "boolean", "description": "是否启用联网搜题增强"},
                 },
                 "required": [],

@@ -127,29 +127,87 @@ class ChaoxingAgentBridge:
             "speed": common_config["speed"],
             "jobs": common_config["jobs"],
             "notopen_action": common_config["notopen_action"],
+            "include_homework": bool(common_config.get("include_homework", False)),
+            "force_video_time": bool(common_config.get("force_video_time", False)),
         }
 
-    def start_course_tool(self, creds, *, task_type, course_ids, tool_options, shutdown_on_complete=False):
+    def start_course_tool(
+        self,
+        creds,
+        *,
+        task_type,
+        course_ids,
+        tool_options,
+        shutdown_on_complete=False,
+        tiku_config=None,
+    ):
+        opts = dict(tool_options or {})
         payload = {
             "username": creds["username"],
             "password": creds.get("password", ""),
             "use_cookies": bool(creds.get("use_cookies", True)),
             "task_type": task_type,
             "course_list": list(course_ids or []),
-            "tool_options": dict(tool_options or {}),
+            "tool_options": opts,
             "shutdown_on_complete": bool(shutdown_on_complete),
         }
+        if isinstance(tiku_config, dict) and tiku_config:
+            payload["tiku_config"] = dict(tiku_config)
         config = web_tasks.build_tool_config(payload, load_web_config_fn=self._get_load_web_config())
+        load_catalog = bool(opts.get("source_task_id"))
         try:
             task_id = web_tasks.start_course_tool_task(
                 self._get_task_store(),
                 config,
                 launch_tool=self._get_launch_tool(),
-                load_catalog=False,
+                load_catalog=load_catalog,
             )
         except web_tasks.TaskLaunchError as exc:
             raise exc.cause
         return {"task_id": task_id, "task_type": config["task_type"]}
+
+    def get_task_resources(self, username, task_id=None, limit=30):
+        store = self._get_task_store()
+        resolved = self._resolve_task_id(username, task_id)
+        if not resolved:
+            raise ValueError("未找到对应的资源或作业扫描任务")
+        status = store.get_status(resolved) or {}
+        details = store.get_details(resolved) or {}
+        tool = details.get("tool") if isinstance(details.get("tool"), dict) else {}
+        raw_resources = tool.get("resources") if isinstance(tool.get("resources"), list) else []
+        cap = max(1, min(100, int(limit or 30)))
+        slim = []
+        for item in raw_resources[:cap]:
+            if not isinstance(item, dict):
+                continue
+            entry = {
+                "id": str(item.get("id") or ""),
+                "courseId": str(item.get("course_id") or ""),
+                "courseTitle": str(item.get("course_title") or ""),
+                "title": str(item.get("title") or item.get("name") or ""),
+            }
+            if item.get("chapter_title"):
+                entry["chapterTitle"] = str(item["chapter_title"])
+            if item.get("kind"):
+                entry["kind"] = str(item["kind"])
+            if item.get("status") is not None:
+                entry["status"] = str(item["status"])
+            if item.get("deadline") is not None:
+                entry["deadline"] = str(item["deadline"])
+            if item.get("duration") is not None:
+                entry["duration"] = item["duration"]
+            for flag in ("doable", "watchable", "readable", "downloadable", "expired", "submitted", "not_started"):
+                if flag in item:
+                    entry[flag] = bool(item[flag])
+            slim.append(entry)
+        return {
+            "taskId": resolved,
+            "taskType": status.get("task_type") or "study",
+            "taskStatus": status.get("status") or "unknown",
+            "purpose": tool.get("purpose") or "",
+            "totalCount": len(raw_resources),
+            "resources": slim,
+        }
 
     def _resolve_task_id(self, username, task_id=None):
         store = self._get_task_store()
@@ -253,6 +311,8 @@ class ChaoxingAgentBridge:
             "jobs": settings.get("jobs", 1),
             "notopen_action": settings.get("notopen_action", "retry"),
             "shutdown_on_complete": bool(settings.get("shutdown_on_complete", False)),
+            "include_homework": bool(settings.get("include_homework", False)),
+            "force_video_time": bool(settings.get("force_video_time", False)),
             "selectedCourseIds": selected,
         }
 
@@ -263,6 +323,9 @@ class ChaoxingAgentBridge:
             for key in ("speed", "jobs", "notopen_action"):
                 if key in patch:
                     settings[key] = patch[key]
+            for key in ("include_homework", "force_video_time"):
+                if key in patch:
+                    settings[key] = bool(patch[key])
             stored["settings"] = settings
             self._get_save_web_config()(stored)
         return self.get_web_settings()

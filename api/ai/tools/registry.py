@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import threading
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB
@@ -23,10 +23,13 @@ class ToolContext:
     chaoxing_ctx: Optional[Dict[str, Any]] = None
     course_cache: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     cache_lock: Optional[threading.Lock] = None
+    current_images: List[str] = field(default_factory=list)
 
 
 ToolHandler = Callable[[Dict[str, Any], ToolContext], Tuple[Dict[str, Any], List[Dict[str, Any]]]]
 ToolSummarizer = Callable[[Dict[str, Any]], str]
+ToolRiskLevel = Literal["read", "write", "confirm"]
+ToolApprovalFormatter = Callable[[Dict[str, Any], ToolContext], Optional[Dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,8 @@ class ToolSpec:
     read_only: bool = False
     summarizer: Optional[ToolSummarizer] = None
     requires_search: bool = False
+    risk_level: ToolRiskLevel = "write"
+    approval_formatter: Optional[ToolApprovalFormatter] = None
 
     def to_openai_schema(self) -> Dict[str, Any]:
         return {
@@ -146,6 +151,42 @@ class ToolRegistry:
         if spec is not None and spec.summarizer is not None:
             return spec.summarizer(result)
         return "执行成功"
+
+    def check_approval(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        ctx: ToolContext,
+        *,
+        auto_approve_low_risk: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Return a human-readable approval request dict if this tool call requires confirmation."""
+        spec = self._specs.get(name)
+        if spec is None or spec.read_only:
+            return None
+        args = arguments if isinstance(arguments, dict) else {}
+        summary: Optional[Dict[str, Any]] = None
+        if spec.approval_formatter is not None:
+            summary = spec.approval_formatter(args, ctx)
+        elif spec.risk_level == "confirm":
+            summary = {
+                "title": spec.label,
+                "risk": "high",
+                "details": [],
+            }
+        if not summary:
+            return None
+        risk = str(summary.get("risk") or "high").lower()
+        if auto_approve_low_risk and risk == "medium":
+            return None
+        return {
+            "toolName": name,
+            "label": spec.label,
+            "risk": risk,
+            "title": str(summary.get("title") or spec.label),
+            "details": list(summary.get("details") or []),
+            "arguments": sanitize_args_for_trace(args),
+        }
 
     def execute(
         self,

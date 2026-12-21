@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import inspect
 import json
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB
@@ -32,6 +33,110 @@ class AgentRunCancelled(RuntimeError):
 
 
 _DEFAULT_REGISTRY: Optional[ToolRegistry] = None
+_NATIVE_TOOL_UNSUPPORTED: Set[Tuple[str, str]] = set()
+_NATIVE_TOOL_UNSUPPORTED_LOCK = threading.Lock()
+_LEGACY_NO_NATIVE_TOOL_PREFIXES = ("o1-preview", "o1-mini")
+
+
+def clear_native_tool_capability_cache() -> None:
+    """Clear in-process remembered native-tool fallback entries."""
+    with _NATIVE_TOOL_UNSUPPORTED_LOCK:
+        _NATIVE_TOOL_UNSUPPORTED.clear()
+
+
+def _is_known_no_native_tool_model(model_id_lower: str) -> bool:
+    return any(
+        model_id_lower == prefix or model_id_lower.startswith(f"{prefix}-")
+        for prefix in _LEGACY_NO_NATIVE_TOOL_PREFIXES
+    )
+
+
+def _native_capability_key(platform: Dict[str, Any], model: Dict[str, Any]) -> Tuple[str, str]:
+    pid = str(platform.get("id") or platform.get("baseUrl") or "").strip().lower()
+    mid = str(model.get("modelId") or model.get("id") or "").strip().lower()
+    return (pid, mid)
+
+
+def _safe_usage_int(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        parsed = int(value)
+        return parsed if parsed > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def merge_usage(acc: Optional[Dict[str, int]], usage: Any) -> Dict[str, int]:
+    """Normalize and accumulate token usage across OpenAI Chat, Responses, and Anthropic schemas."""
+    prompt = _safe_usage_int((acc or {}).get("promptTokens"))
+    completion = _safe_usage_int((acc or {}).get("completionTokens"))
+    total = _safe_usage_int((acc or {}).get("totalTokens"))
+    if isinstance(usage, dict) and usage:
+        step_prompt = (
+            _safe_usage_int(usage.get("promptTokens"))
+            or _safe_usage_int(usage.get("prompt_tokens"))
+            or _safe_usage_int(usage.get("input_tokens"))
+        )
+        step_completion = (
+            _safe_usage_int(usage.get("completionTokens"))
+            or _safe_usage_int(usage.get("completion_tokens"))
+            or _safe_usage_int(usage.get("output_tokens"))
+        )
+        step_total = (
+            _safe_usage_int(usage.get("totalTokens"))
+            or _safe_usage_int(usage.get("total_tokens"))
+            or (step_prompt + step_completion)
+        )
+        if step_total == 0 and (step_prompt or step_completion):
+            step_total = step_prompt + step_completion
+        prompt += step_prompt
+        completion += step_completion
+        total += step_total
+    if prompt == 0 and completion == 0 and total == 0:
+        return {}
+    if total == 0:
+        total = prompt + completion
+    return {
+        "promptTokens": prompt,
+        "completionTokens": completion,
+        "totalTokens": total,
+    }
+
+
+def _caller_accepts_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+    if fn is call_model:
+        return True
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
+
+
+def _invoke_llm(
+    llm_caller: Callable[..., ModelCallResult],
+    platform: Dict[str, Any],
+    model: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    *,
+    timeout: int,
+    retry_count: int = 1,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    on_delta: Optional[Callable[[str, str], None]] = None,
+) -> ModelCallResult:
+    kwargs: Dict[str, Any] = {"timeout": timeout, "retry_count": retry_count}
+    if tools is not None:
+        kwargs["tools"] = tools
+    if cancel_check is not None and _caller_accepts_kwarg(llm_caller, "cancel_check"):
+        kwargs["cancel_check"] = cancel_check
+    if on_delta is not None and _caller_accepts_kwarg(llm_caller, "on_delta"):
+        kwargs["on_delta"] = on_delta
+    return llm_caller(platform, model, messages, **kwargs)
 
 
 def create_default_registry() -> ToolRegistry:
@@ -156,6 +261,9 @@ def run_agent_loop(
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
     registry: Optional[ToolRegistry] = None,
+    approval_gate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    auto_approve_low_risk: bool = False,
+    current_images: Optional[List[str]] = None,
 ) -> Tuple[ModelCallResult, List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run an agentic multi-step tool loop.
 
@@ -177,6 +285,7 @@ def run_agent_loop(
     failed_call_counts: Dict[str, int] = {}
     reasoning_parts: List[str] = []
     total_duration_ms = 0
+    accumulated_usage: Dict[str, int] = {}
 
     tool_ctx = ToolContext(
         db=db,
@@ -186,6 +295,7 @@ def run_agent_loop(
         chaoxing_ctx=chaoxing_ctx,
         course_cache=course_cache,
         cache_lock=cache_lock,
+        current_images=list(current_images or []),
     )
 
     def _emit(evt: Dict[str, Any]) -> None:
@@ -200,15 +310,18 @@ def run_agent_loop(
             _emit({"type": "cancelled"})
             raise AgentRunCancelled("已取消本次 Agent 执行")
 
+    cancel_check_fn = cancel_event.is_set if cancel_event is not None else None
     runtime_model_low = str(model.get("modelId") or "").lower()
-    # Reasoning models that commonly disallow native OpenAI tools
-    use_react_fallback = (
-        "reasoner" in runtime_model_low
-        or "deepseek-r1" in runtime_model_low
-        or runtime_model_low.startswith(("o1-", "o1"))
-        or runtime_model_low.startswith("qwq")
-    )
+    native_cap_key = _native_capability_key(platform, model)
+    with _NATIVE_TOOL_UNSUPPORTED_LOCK:
+        remembered_unsupported = native_cap_key in _NATIVE_TOOL_UNSUPPORTED
+    use_react_fallback = _is_known_no_native_tool_model(runtime_model_low) or remembered_unsupported
     react_injected = False
+
+    def _remember_native_unsupported() -> None:
+        if native_cap_key[0] or native_cap_key[1]:
+            with _NATIVE_TOOL_UNSUPPORTED_LOCK:
+                _NATIVE_TOOL_UNSUPPORTED.add(native_cap_key)
 
     def _ensure_react_prompt() -> None:
         nonlocal react_injected
@@ -222,6 +335,32 @@ def run_agent_loop(
             }
         else:
             working_messages.insert(0, {"role": "system", "content": _react_tools_prompt(tools)})
+
+    def _call_llm_step(*, step_num: int, step_tools: Optional[List[Dict[str, Any]]] = None) -> ModelCallResult:
+        def _handle_delta(kind: str, chunk: str) -> None:
+            if kind == "reasoning":
+                _emit({"type": "reasoning_delta", "delta": chunk, "step": step_num})
+            elif kind == "text":
+                _emit({"type": "text_delta", "delta": chunk, "step": step_num})
+
+        delta_cb = _handle_delta if on_event is not None else None
+        try:
+            return _invoke_llm(
+                llm_caller,
+                platform,
+                model,
+                working_messages,
+                timeout=timeout,
+                retry_count=1,
+                tools=step_tools,
+                cancel_check=cancel_check_fn,
+                on_delta=delta_cb,
+            )
+        except ModelCallError:
+            if cancel_event is not None and cancel_event.is_set():
+                _emit({"type": "cancelled"})
+                raise AgentRunCancelled("已取消本次 Agent 执行") from None
+            raise
 
     def _run_one_tool(tc: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
         t_name = tc["name"]
@@ -237,24 +376,67 @@ def run_agent_loop(
         })
 
         t_started = time.monotonic()
-        if t_name in read_only_tools and call_key in readonly_result_cache:
+        cached_res: Optional[Dict[str, Any]] = None
+        repeated_failure = False
+        with cache_lock:
+            if t_name in read_only_tools and call_key in readonly_result_cache:
+                cached_res = dict(readonly_result_cache[call_key])
+            elif failed_call_counts.get(call_key, 0) >= 2:
+                repeated_failure = True
+
+        if cached_res is not None:
             t_res = {
-                **readonly_result_cache[call_key],
+                **cached_res,
                 "_note": "该只读查询本轮已执行过，直接复用缓存结果，请基于已有结果继续推理或回复用户。",
             }
             t_effects: List[Dict[str, Any]] = []
-        elif failed_call_counts.get(call_key, 0) >= 2:
+        elif repeated_failure:
             t_res = {
                 "ok": False,
                 "error": "该工具调用已连续失败多次，请勿重复相同参数重试，直接向用户说明失败原因或改换方案。",
             }
             t_effects = []
         else:
-            t_res, t_effects = active_registry.execute(t_name, t_args, tool_ctx)
-            if t_res.get("ok") and t_name in read_only_tools:
-                readonly_result_cache[call_key] = dict(t_res)
-            elif not t_res.get("ok"):
-                failed_call_counts[call_key] = failed_call_counts.get(call_key, 0) + 1
+            approval_summary = (
+                active_registry.check_approval(
+                    t_name,
+                    t_args,
+                    tool_ctx,
+                    auto_approve_low_risk=auto_approve_low_risk,
+                )
+                if approval_gate is not None
+                else None
+            )
+            if approval_summary is not None:
+                approved = bool(approval_gate(approval_summary))
+                _check_cancelled()
+                if not approved:
+                    t_res = {
+                        "ok": False,
+                        "rejected": True,
+                        "error": "用户拒绝了该操作，请勿重试，直接说明已取消。",
+                    }
+                    t_effects = []
+                else:
+                    t_res, t_effects = active_registry.execute(t_name, t_args, tool_ctx)
+                    with cache_lock:
+                        if t_res.get("ok"):
+                            if t_name in read_only_tools:
+                                readonly_result_cache[call_key] = dict(t_res)
+                            else:
+                                readonly_result_cache.clear()
+                        else:
+                            failed_call_counts[call_key] = failed_call_counts.get(call_key, 0) + 1
+            else:
+                t_res, t_effects = active_registry.execute(t_name, t_args, tool_ctx)
+                with cache_lock:
+                    if t_res.get("ok"):
+                        if t_name in read_only_tools:
+                            readonly_result_cache[call_key] = dict(t_res)
+                        else:
+                            readonly_result_cache.clear()
+                    else:
+                        failed_call_counts[call_key] = failed_call_counts.get(call_key, 0) + 1
 
         t_ms = int((time.monotonic() - t_started) * 1000)
         serialized = json.dumps(t_res, ensure_ascii=False)
@@ -268,6 +450,8 @@ def run_agent_loop(
             "durationMs": t_ms,
             "resultPreview": serialized[:1500],
         }
+        if t_res.get("rejected"):
+            trace_item["rejected"] = True
         _emit({"type": "tool_done", "trace": trace_item})
         return t_res, t_effects, trace_item
 
@@ -275,54 +459,40 @@ def run_agent_loop(
 
     for step_idx in range(MAX_AGENT_STEPS):
         _check_cancelled()
-        _emit({"type": "step_start", "step": step_idx + 1, "maxSteps": MAX_AGENT_STEPS})
+        step_num = step_idx + 1
+        _emit({"type": "step_start", "step": step_num, "maxSteps": MAX_AGENT_STEPS})
 
         if use_react_fallback:
             _ensure_react_prompt()
-            res = llm_caller(
-                platform,
-                model,
-                working_messages,
-                timeout=timeout,
-                retry_count=1,
-            )
-            calls = extract_react_tool_calls(res.content)
+            res = _call_llm_step(step_num=step_num)
+            calls = extract_react_tool_calls(res.content) or list(res.tool_calls or [])
         else:
             try:
-                res = llm_caller(
-                    platform,
-                    model,
-                    working_messages,
-                    timeout=timeout,
-                    retry_count=1,
-                    tools=tools,
-                )
+                res = _call_llm_step(step_num=step_num, step_tools=tools)
                 calls = list(res.tool_calls or [])
                 # Hybrid safety net: some proxies return HTTP 200 without native tool_calls but emit <tool_call> tags
                 if not calls and ("<tool_call>" in (res.content or "").lower() or "```tool_call" in (res.content or "").lower()):
                     parsed_tags = extract_react_tool_calls(res.content)
                     if parsed_tags:
                         use_react_fallback = True
+                        _remember_native_unsupported()
                         calls = parsed_tags
             except ModelCallError as exc:
                 if _should_fallback_to_react(exc):
                     logger.info("模型 {} 不支持原生 tool calling，自动切换 ReAct 工具模式: {}", model.get("displayName"), exc)
                     use_react_fallback = True
+                    _remember_native_unsupported()
                     _ensure_react_prompt()
-                    res = llm_caller(
-                        platform,
-                        model,
-                        working_messages,
-                        timeout=timeout,
-                        retry_count=1,
-                    )
-                    calls = extract_react_tool_calls(res.content)
+                    _emit({"type": "stream_reset", "step": step_num})
+                    res = _call_llm_step(step_num=step_num)
+                    calls = extract_react_tool_calls(res.content) or list(res.tool_calls or [])
                 else:
                     raise
 
         _check_cancelled()
         last_res = res
         total_duration_ms += res.duration_ms
+        accumulated_usage = merge_usage(accumulated_usage, res.usage)
         if res.reasoning:
             reasoning_parts.append(res.reasoning)
 
@@ -338,11 +508,14 @@ def run_agent_loop(
                     model_name=res.model_name,
                     platform_name=res.platform_name,
                     duration_ms=total_duration_ms,
-                    usage=res.usage,
+                    usage=accumulated_usage,
                 ),
                 tool_trace,
                 ui_effects,
             )
+
+        # Intermediate tool-calling turn: clear streamed step text so it doesn't pollute the final answer stream
+        _emit({"type": "stream_reset", "step": step_num})
 
         batch = calls[:MAX_TOOLS_PER_STEP]
         can_parallel = len(batch) > 1 and all(tc["name"] in read_only_tools for tc in batch)
@@ -402,14 +575,10 @@ def run_agent_loop(
     else:
         working_messages.append({"role": "user", "content": cap_instruction})
 
-    final_res = llm_caller(
-        platform,
-        model,
-        working_messages,
-        timeout=timeout,
-        retry_count=1,
-    )
+    final_res = _call_llm_step(step_num=MAX_AGENT_STEPS)
+    _check_cancelled()
     total_duration_ms += final_res.duration_ms
+    accumulated_usage = merge_usage(accumulated_usage, final_res.usage)
     if final_res.reasoning:
         reasoning_parts.append(final_res.reasoning)
     final_text = strip_react_tool_tags(final_res.content) if use_react_fallback else final_res.content
@@ -423,7 +592,7 @@ def run_agent_loop(
             model_name=final_res.model_name or (last_res.model_name if last_res else ""),
             platform_name=final_res.platform_name or (last_res.platform_name if last_res else ""),
             duration_ms=total_duration_ms,
-            usage=final_res.usage,
+            usage=accumulated_usage,
         ),
         tool_trace,
         ui_effects,
