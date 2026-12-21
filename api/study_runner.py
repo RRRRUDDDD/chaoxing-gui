@@ -246,12 +246,12 @@ def _skip_unfinished_jobs(point):
 def _cancel_chapter(point):
     """Keep proven completions and mark the remaining work as skipped."""
     point.pop("_error", None)
-    if point.get("has_finished", False):
-        _chapter_counts(point, ChapterResult.SUCCESS)
-        return ChapterResult.SUCCESS
     if point.get("_job_results"):
         _skip_unfinished_jobs(point)
         return ChapterResult.SKIPPED if point["_task_stats"]["skipped"] else ChapterResult.SUCCESS
+    if point.get("has_finished", False):
+        _chapter_counts(point, ChapterResult.SUCCESS)
+        return ChapterResult.SUCCESS
     point.pop("_task_stats", None)
     _chapter_counts(point, ChapterResult.SKIPPED)
     return ChapterResult.SKIPPED
@@ -512,14 +512,12 @@ def process_chapter(
         except Exception as exc:
             logger.debug("调用章节开始回调失败: {}", exc)
 
-    if point.get("has_finished", False):
-        _chapter_counts(point, ChapterResult.SUCCESS)
-        return ChapterResult.SUCCESS
-
     # Stop before spending a request on a chapter that will not be studied.
     if stopped():
         return _cancel_chapter(point)
 
+    # 注意: 不依赖章节列表的 has_finished 标记直接跳过（它只表示"访问过"，不代表作业已提交）。
+    # decode_course_card 会过滤掉 isPassed 的任务，因此 jobs 为空才是"真正完成"的可靠信号。
     chaoxing.rate_limiter.limit_rate(random_time=True, random_min=0, random_max=0.2)
     if stopped():
         return _cancel_chapter(point)
@@ -528,6 +526,11 @@ def process_chapter(
         return _cancel_chapter(point)
     if job_info.get("notOpen", False):
         return ChapterResult.NOT_OPEN
+
+    if point.get("has_finished", False) and not jobs and not job_info.get("passed_jobs") and not point.get("_job_results"):
+        logger.info("章节：{} 已完成所有任务点", point["title"])
+        _chapter_counts(point, ChapterResult.SUCCESS)
+        return ChapterResult.SUCCESS
 
     outcomes = point.setdefault("_job_results", {})
     # The upstream parser filters passed attachments. Keep their identities so

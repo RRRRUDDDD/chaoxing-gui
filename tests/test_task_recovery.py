@@ -243,11 +243,13 @@ class TaskRecoveryApiTests(unittest.TestCase):
         self.patch("app.Notification")
         verify = self.patch("api.study_runner.verify_course", return_value={"status": "confirmed", "reason": "offline fixture"})
         self.launch.side_effect = web._run_study_task
-        self.assertEqual(self.resume(task_id).status_code, 200)
+        with patch("api.study_runner.process_job") as run_job:
+            self.assertEqual(self.resume(task_id).status_code, 200)
         verify.assert_called_once()
         chaoxing.get_course_point.assert_called_once_with("course-1", "class", "cpi")
-        chaoxing.get_job_list.assert_called_once()
-        self.assertEqual(chaoxing.get_job_list.call_args.args[1]["id"], "pending")
+        checked_ids = {call.args[1]["id"] for call in chaoxing.get_job_list.call_args_list}
+        self.assertEqual(checked_ids, {"finished", "pending"})
+        run_job.assert_not_called()
         self.assertEqual(self.store.get_status(task_id)["status"], "completed")
         self.assertEqual(self.store.get_status(task_id)["stats"]["completed_chapters"], 2)
         chaoxing.close.assert_called_once()
