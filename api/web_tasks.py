@@ -628,6 +628,7 @@ def run_study_task(
                             video_progress_callback=progress.video_progress,
                             cancel_check=cancelled,
                             quiz_review_handler=lambda payload: store.wait_for_quiz_review(task_id, payload),
+                            face_verify_handler=lambda payload: store.wait_for_face_verify(task_id, payload),
                         )
                         chaoxing = study_runner.init_chaoxing(common_config, tiku_config)
                         if cancelled():
@@ -1093,3 +1094,17 @@ def parse_quiz_review_decision(data: dict) -> tuple[str, dict]:
         "saveCorrections": save_corrections,
     }
     return username.strip(), decision
+
+
+def parse_face_verify_action(data: dict) -> tuple[str, str, str | None]:
+    username = data.get("username")
+    if not isinstance(username, str) or not username.strip():
+        raise ValueError("处理人脸验证需要当前账号")
+    action = data.get("action")
+    if not isinstance(action, str) or action.strip().lower() not in ("skip",):
+        raise ValueError("action 必须为 skip")
+    verify_id = data.get("verify_id")
+    if verify_id is not None and not isinstance(verify_id, str):
+        raise ValueError("verify_id 格式错误")
+    normalized_id = verify_id.strip() if isinstance(verify_id, str) and verify_id.strip() else None
+    return username.strip(), action.strip().lower(), normalized_id

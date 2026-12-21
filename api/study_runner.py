@@ -22,6 +22,7 @@ from api.exceptions import InputFormatError
 from api.live import Live
 from api.live_process import LiveProcessor
 from api.logger import logger
+from api.privacy import redact
 from api.verification import verify_course
 
 
@@ -97,6 +98,9 @@ def process_job(
     speed: float,
     progress_callback=None,
     cancel_check=None,
+    *,
+    point: dict | None = None,
+    face_verify_handler=None,
 ) -> StudyResult:
     """处理单个任务点"""
     if _is_cancelled(cancel_check):
@@ -113,6 +117,65 @@ def process_job(
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
         if video_result == StudyResult.FORBIDDEN:
+            if callable(face_verify_handler):
+                target_point = point or {
+                    "id": job_info.get("knowledgeid", ""),
+                    "title": job_info.get("chapter_title", ""),
+                }
+                challenge = None
+                try:
+                    challenge = chaoxing.get_face_qr(
+                        course, target_point, job, cancel_check=cancel_check
+                    )
+                except Exception as exc:
+                    logger.warning("获取人脸验证二维码失败: {}", redact(exc))
+                if _is_cancelled(cancel_check):
+                    return StudyResult.SKIPPED
+                if challenge is not None:
+                    chapter_title, qr_payload, session = challenge
+                    qr_raw = qr_payload.get("qr_base64", "")
+                    qr_data_uri = (
+                        qr_raw
+                        if isinstance(qr_raw, str) and qr_raw.startswith("data:")
+                        else f"data:image/png;base64,{qr_raw}"
+                    )
+                    verify_payload = {
+                        "course_id": str(course.get("courseId", "")),
+                        "course_name": course.get("title", ""),
+                        "chapter_id": str(target_point.get("id", "")),
+                        "chapter_name": chapter_title or target_point.get("title", ""),
+                        "job_id": str(job.get("jobid", "")),
+                        "job_name": job.get("name", ""),
+                        "qr_base64": qr_raw,
+                        "qr_data_uri": qr_data_uri,
+                        "status_tokens": qr_payload.get("status_tokens") or {},
+                        "session": session,
+                    }
+                    try:
+                        outcome = face_verify_handler(verify_payload)
+                    except Exception as exc:
+                        logger.warning("人脸验证流程异常: {}", redact(exc))
+                        outcome = {"status": "failed"}
+                    if _is_cancelled(cancel_check):
+                        return StudyResult.SKIPPED
+                    status = (
+                        "verified"
+                        if outcome is True
+                        else (outcome.get("status") if isinstance(outcome, dict) else "failed")
+                    )
+                    if status == "verified":
+                        logger.info("人脸验证已通过，正在重试视频任务: {}", job.get("name") or job.get("jobid"))
+                        video_result = chaoxing.study_video(
+                            course, job, job_info, _speed=speed, _type="Video",
+                            progress_callback=progress_callback,
+                            cancel_check=cancel_check,
+                        )
+                        if _is_cancelled(cancel_check):
+                            return StudyResult.SKIPPED
+                        return video_result
+                    if status in {"skipped", "cancelled"}:
+                        logger.warning("人脸验证已跳过/取消，跳过视频任务: {}", job.get("name") or job.get("jobid"))
+                        return StudyResult.SKIPPED
             return video_result
         if video_result.is_failure():
             logger.warning("当前任务非视频任务, 正在尝试音频任务解码")
@@ -683,6 +746,7 @@ def process_chapter(
     _record_job_counts(point)
 
     video_progress_callback = config.get("video_progress_callback")
+    face_verify_handler = config.get("face_verify_handler")
 
     def run_job(job):
         # Queued jobs must not start after the user asked to stop.
@@ -700,6 +764,8 @@ def process_chapter(
                 chaoxing, course, job, effective_job_info, speed,
                 progress_callback=video_progress_callback,
                 cancel_check=cancel_check,
+                point=point,
+                face_verify_handler=face_verify_handler,
             )
             return result if isinstance(result, StudyResult) else StudyResult.ERROR
 

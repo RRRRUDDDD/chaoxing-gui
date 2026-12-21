@@ -500,6 +500,21 @@ def create_app(
             logger.error(f"提交人工核验决策失败: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
+    @flask_app.route("/api/task/<task_id>/face-verify", methods=["POST"])
+    def resolve_task_face_verify(task_id):
+        """Skip an active face verification prompt for a suspended video job."""
+        try:
+            username, action, verify_id = web_tasks.parse_face_verify_action(_json_body())
+            result = task_store.resolve_face_verify(task_id, username, action, verify_id)
+            return jsonify({"status": True, "data": result})
+        except TaskNotFound:
+            return jsonify({"status": False, "msg": "任务不存在或已过期"}), 404
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error(f"处理人脸验证操作失败: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
     @flask_app.route("/api/task/<task_id>", methods=["GET"])
     def get_task_status(task_id):
         try:

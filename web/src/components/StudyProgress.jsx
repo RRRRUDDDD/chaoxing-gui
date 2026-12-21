@@ -9,10 +9,11 @@ import { courseToolLabels } from './CourseToolSettings';
 import { ScheduledShutdownBanner, ShutdownStatusText } from './ShutdownBanner';
 import { ActiveVideoJobs, CourseDetailsList } from './ProgressSections';
 import QuizReviewDrawer from './QuizReviewDrawer';
+import FaceVerifyModal from './FaceVerifyModal';
 import {
   Loader2, ArrowLeft, CheckCircle2, AlertCircle, AlertTriangle,
   Play, Clock, ChevronDown, MonitorPlay,
-  StopCircle, Power, Bot, ClipboardCheck,
+  StopCircle, Power, Bot, ClipboardCheck, ScanFace,
 } from 'lucide-react';
 import api from '../api/axios';
 import { isTerminalStatus, startTaskPolling } from '../lib/taskPolling';
@@ -71,6 +72,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   const [minimizedReviewId, setMinimizedReviewId] = useState(null);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewError, setReviewError] = useState('');
+  const [minimizedFaceVerifyId, setMinimizedFaceVerifyId] = useState(null);
+  const [skippingFaceVerify, setSkippingFaceVerify] = useState(false);
+  const [faceVerifyError, setFaceVerifyError] = useState('');
   const stopConfirmTimer = useRef(null);
   const cancelShutdownController = useRef(null);
   const actionGeneration = useRef(0);
@@ -165,6 +169,9 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
 
     switch (taskStatus.status) {
       case 'running':
+        if (taskStatus.pending_face_verify && !stopPending) {
+          return { text: '等待人脸验证', cls: 'text-warning-ink', icon: ScanFace };
+        }
         if (taskStatus.pending_quiz_review && !stopPending) {
           return { text: '等待核验', cls: 'text-warning-ink', icon: ClipboardCheck };
         }
@@ -213,6 +220,46 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   const shutdownArmed = !missing && !terminal && taskStatus?.shutdown_on_complete === true && !shutdownCancelled;
   const pendingQuizReview = !preview && !missing && !terminal ? (taskStatus?.pending_quiz_review || null) : null;
   const reviewDrawerOpen = !!pendingQuizReview && minimizedReviewId !== (pendingQuizReview.review_id || 'pending');
+  const pendingFaceVerify = !preview && !missing && !terminal ? (taskStatus?.pending_face_verify || null) : null;
+  const faceVerifyModalOpen = !!pendingFaceVerify && minimizedFaceVerifyId !== (pendingFaceVerify.verify_id || 'pending');
+
+  const handleSkipFaceVerify = useCallback(async () => {
+    if (!pendingFaceVerify || skippingFaceVerify || !taskId) return;
+    const generation = actionGeneration.current;
+    setSkippingFaceVerify(true);
+    setFaceVerifyError('');
+    try {
+      const response = await api.post(`/task/${encodeURIComponent(taskId)}/face-verify`, {
+        username: username || '',
+        action: 'skip',
+        verify_id: pendingFaceVerify.verify_id || undefined,
+      });
+      if (generation !== actionGeneration.current) return;
+      if (!response.data?.status) {
+        throw new Error(response.data?.msg || '跳过人脸验证失败，请重试');
+      }
+      setMinimizedFaceVerifyId(null);
+      setTaskStatus((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        delete next.pending_face_verify;
+        callbacks.current.onStatus?.(next);
+        return next;
+      });
+    } catch (error) {
+      if (generation !== actionGeneration.current) return;
+      if (error?.response?.status === 404) {
+        setMissing(true);
+        callbacks.current.onMissing?.();
+        return;
+      }
+      setFaceVerifyError(error?.response?.data?.msg || error?.message || '跳过人脸验证失败，请重试');
+    } finally {
+      if (generation === actionGeneration.current) {
+        setSkippingFaceVerify(false);
+      }
+    }
+  }, [pendingFaceVerify, skippingFaceVerify, taskId, username]);
 
   const handleQuizReviewDecision = useCallback(async ({ action, editedAnswers, saveCorrections }) => {
     if (!pendingQuizReview || submittingReview || !taskId) return;
@@ -391,6 +438,30 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
         )}
         {stopPending && taskStatus?.status === 'running' && (
           <p role="status" className="mb-5 rounded-xl bg-brand-soft px-5 py-4 text-sm text-body">已请求停止，正在结束进行中的任务点…</p>
+        )}
+        {pendingFaceVerify && (
+          <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/35 bg-warning/10 px-5 py-3.5 animate-fade-in">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <ScanFace className="mt-0.5 h-4.5 w-4.5 shrink-0 text-warning-ink" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-ink">视频播放需要人脸识别验证</p>
+                <p className="mt-0.5 text-xs text-body">
+                  {pendingFaceVerify.course_name}
+                  {pendingFaceVerify.chapter_name ? ` · ${pendingFaceVerify.chapter_name}` : ''}
+                  {pendingFaceVerify.job_name ? ` · ${pendingFaceVerify.job_name}` : ''}
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => {
+                setFaceVerifyError('');
+                setMinimizedFaceVerifyId(null);
+              }}
+            >
+              查看验证二维码
+            </Button>
+          </div>
         )}
         {pendingQuizReview && (
           <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/35 bg-warning/10 px-5 py-3.5 animate-fade-in">
@@ -699,6 +770,16 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
           error={reviewError}
           onSubmitDecision={handleQuizReviewDecision}
           onMinimize={() => setMinimizedReviewId(pendingQuizReview.review_id || 'pending')}
+        />
+      )}
+      {faceVerifyModalOpen && (
+        <FaceVerifyModal
+          key={pendingFaceVerify.verify_id || 'pending'}
+          challenge={pendingFaceVerify}
+          skipping={skippingFaceVerify}
+          error={faceVerifyError}
+          onSkip={handleSkipFaceVerify}
+          onMinimize={() => setMinimizedFaceVerifyId(pendingFaceVerify.verify_id || 'pending')}
         />
       )}
     </div>

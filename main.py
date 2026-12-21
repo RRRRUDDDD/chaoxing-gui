@@ -1,11 +1,17 @@
 # -*- coding: utf-8 -*-
 import argparse
+import base64
 import configparser
+import os
 import sys
+import tempfile
+import threading
+import time
 import traceback
 from typing import Any
 
 from api.exceptions import InputFormatError, LoginError
+from api.faceqr import poll_face_status
 from api.logger import logger, set_console_level
 from api.notification import Notification
 from api.privacy import redact
@@ -164,6 +170,53 @@ def init_config():
     return build_config_from_args(args)
 
 
+_CLI_FACE_LOCK = threading.Lock()
+
+
+def wait_for_face_verification(
+    payload: dict,
+    *,
+    cancel_check=None,
+    poll_interval: float = 3.0,
+) -> dict:
+    """CLI 人脸识别扫码验证处理器：写入临时 PNG 文件、打印路径、每 3s 轮询并清理。"""
+    raw_b64 = payload.get("qr_base64") or ""
+    if isinstance(raw_b64, str) and "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    image = base64.b64decode(raw_b64, validate=True)
+    chapter = payload.get("chapter_name") or "未知章节"
+    session = payload.get("session")
+    status_tokens = payload.get("status_tokens") or {}
+
+    with _CLI_FACE_LOCK:
+        qr_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="chaoxing_face_qr_", suffix=".png", delete=False
+            ) as qr_file:
+                qr_path = qr_file.name
+                qr_file.write(image)
+            print(f"章节「{chapter}」需要人脸验证。请使用登录对应账号的学习通 App 扫描二维码文件: {qr_path}")
+            while True:
+                if callable(cancel_check) and cancel_check():
+                    return {"status": "cancelled"}
+                state = poll_face_status(session, status_tokens)
+                if state.get("failed"):
+                    err = redact(state.get("error") or f"人脸验证状态查询失败 (status={state.get('status')})")
+                    logger.warning("{}", err)
+                    return {"status": "failed", "error": err}
+                if state.get("done"):
+                    print("人脸验证已通过，正在继续学习任务...")
+                    return {"status": "verified"}
+                time.sleep(poll_interval)
+        finally:
+            if qr_path is not None:
+                try:
+                    os.unlink(qr_path)
+                except FileNotFoundError:
+                    pass
+
+
 def main():
     """主程序入口"""
     chaoxing = None
@@ -175,6 +228,7 @@ def main():
         # 强制播放按照配置文件调节
         common_config["speed"] = min(2.0, max(1.0, common_config.get("speed", 1.0)))
         common_config["notopen_action"] = common_config.get("notopen_action", "retry")
+        common_config.setdefault("face_verify_handler", wait_for_face_verification)
 
         # 初始化超星实例
         chaoxing = init_chaoxing(common_config, tiku_config)

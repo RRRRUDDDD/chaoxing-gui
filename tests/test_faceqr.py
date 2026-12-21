@@ -1,9 +1,13 @@
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlparse
 
 import requests
 
+import app as web_app
+import main
 from api import privacy
 from api.base import Chaoxing, StudyResult
 from api.faceqr import (
@@ -16,7 +20,8 @@ from api.faceqr import (
     produce_face_qr,
 )
 from api.session import HTTP_TIMEOUT
-from api.study_runner import process_job
+from api.study_runner import ChapterResult, process_chapter, process_job
+from api.task_state import TaskNotFound, TaskStore
 
 
 class FaceQrParserTests(unittest.TestCase):
@@ -305,6 +310,251 @@ class ChaoxingFaceQrTests(unittest.TestCase):
         self.assertIs(result, StudyResult.FORBIDDEN)
         self.assertTrue(result.is_failure())
         chaoxing.study_video.assert_called_once()
+
+
+class FaceVerifyRunnerAndCliTests(unittest.TestCase):
+    def test_process_job_retries_video_once_after_face_verify_success(self):
+        chaoxing = Mock()
+        chaoxing.study_video.side_effect = [StudyResult.FORBIDDEN, StudyResult.SUCCESS]
+        session = object()
+        chaoxing.get_face_qr.return_value = (
+            "第一章",
+            {"qr_base64": "cG5n", "status_tokens": {"uuid": "u-1234", "enc": "e-1234"}},
+            session,
+        )
+        seen_payloads = []
+
+        def handler(payload):
+            seen_payloads.append(payload)
+            return {"status": "verified"}
+
+        result = process_job(
+            chaoxing,
+            {"courseId": "c1", "title": "测试课"},
+            {"type": "video", "jobid": "job-1", "name": "视频1"},
+            {},
+            1.0,
+            point={"id": "p1", "title": "第一章"},
+            face_verify_handler=handler,
+        )
+        self.assertEqual(result, StudyResult.SUCCESS)
+        self.assertEqual(chaoxing.study_video.call_count, 2)
+        self.assertEqual(len(seen_payloads), 1)
+        self.assertEqual(seen_payloads[0]["chapter_name"], "第一章")
+        self.assertEqual(seen_payloads[0]["qr_data_uri"], "data:image/png;base64,cG5n")
+        self.assertIs(seen_payloads[0]["session"], session)
+
+    def test_process_chapter_skips_video_when_face_verify_skipped(self):
+        chaoxing = Mock(session_manager=None)
+        chaoxing.rate_limiter = Mock()
+        chaoxing.get_job_list.return_value = ([{"type": "video", "jobid": "j1", "name": "v1"}], {})
+        chaoxing.study_video.return_value = StudyResult.FORBIDDEN
+        chaoxing.get_face_qr.return_value = (
+            "第一章",
+            {"qr_base64": "cG5n", "status_tokens": {"uuid": "u1"}},
+            object(),
+        )
+        result = process_chapter(
+            chaoxing,
+            {"courseId": "c1", "title": "测试课"},
+            {"id": "p1", "title": "第一章", "has_finished": False},
+            1.0,
+            {"face_verify_handler": lambda _payload: {"status": "skipped"}},
+        )
+        self.assertEqual(result, ChapterResult.SKIPPED)
+        chaoxing.study_video.assert_called_once()
+
+    def test_cli_wait_for_face_verification_writes_polls_and_cleans_file(self):
+        with patch("main.poll_face_status", side_effect=[{"done": False, "failed": False}, {"done": True, "failed": False}]) as poll, \
+             patch("main.time.sleep") as sleep, \
+             patch("main.tempfile.NamedTemporaryFile") as named_file, \
+             patch("main.os.unlink") as unlink, \
+             patch("builtins.print") as output:
+            handle = Mock()
+            handle.name = "face_qr_tmp.png"
+            named_file.return_value.__enter__.return_value = handle
+            named_file.return_value.__exit__.return_value = False
+
+            result = main.wait_for_face_verification(
+                {
+                    "chapter_name": "第一章",
+                    "qr_base64": "data:image/png;base64,cG5n",
+                    "status_tokens": {"uuid": "u-1"},
+                    "session": object(),
+                }
+            )
+        self.assertEqual(result, {"status": "verified"})
+        self.assertEqual(poll.call_count, 2)
+        handle.write.assert_called_once_with(b"png")
+        sleep.assert_called_once_with(3.0)
+        unlink.assert_called_once_with("face_qr_tmp.png")
+        self.assertTrue(any("face_qr_tmp.png" in str(call) for call in output.call_args_list))
+
+    def test_cli_wait_for_face_verification_cleans_file_on_cancel_and_interrupt(self):
+        with patch("main.poll_face_status") as poll, \
+             patch("main.tempfile.NamedTemporaryFile") as named_file, \
+             patch("main.os.unlink") as unlink, \
+             patch("builtins.print"):
+            handle = Mock()
+            handle.name = "cancel_qr.png"
+            named_file.return_value.__enter__.return_value = handle
+            named_file.return_value.__exit__.return_value = False
+            result = main.wait_for_face_verification(
+                {"chapter_name": "第一章", "qr_base64": "cG5n", "status_tokens": {}, "session": object()},
+                cancel_check=lambda: True,
+            )
+        self.assertEqual(result, {"status": "cancelled"})
+        poll.assert_not_called()
+        unlink.assert_called_once_with("cancel_qr.png")
+
+        with patch("main.poll_face_status", return_value={"done": False, "failed": False}), \
+             patch("main.time.sleep", side_effect=KeyboardInterrupt), \
+             patch("main.tempfile.NamedTemporaryFile") as named_file, \
+             patch("main.os.unlink") as unlink, \
+             patch("builtins.print"):
+            handle = Mock()
+            handle.name = "interrupt_qr.png"
+            named_file.return_value.__enter__.return_value = handle
+            named_file.return_value.__exit__.return_value = False
+            with self.assertRaises(KeyboardInterrupt):
+                main.wait_for_face_verification(
+                    {"chapter_name": "第一章", "qr_base64": "cG5n", "status_tokens": {}, "session": object()}
+                )
+        unlink.assert_called_once_with("interrupt_qr.png")
+
+
+class TaskStoreAndApiFaceVerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.store = TaskStore(ttl_seconds=60)
+        self.addCleanup(self.store.close)
+        self.task_id = self.store.create("alice", {"progress": 0}, {"courses": []})
+
+    def test_wait_for_face_verify_exposes_safe_status_and_resolves_on_poll_done(self):
+        poll_calls = []
+
+        def fake_poller(_session, _tokens):
+            poll_calls.append(1)
+            if len(poll_calls) == 1:
+                return {"done": False, "failed": False, "status": 0, "code": None}
+            return {"done": True, "failed": False, "status": 1, "code": None}
+
+        result_box = {}
+
+        def worker():
+            result_box["outcome"] = self.store.wait_for_face_verify(
+                self.task_id,
+                {
+                    "course_name": "高数",
+                    "chapter_name": "第一章",
+                    "job_name": "1.1 极限.mp4",
+                    "qr_base64": "cG5n",
+                    "status_tokens": {"uuid": "secret-uuid-999", "enc": "secret-enc-999"},
+                    "session": object(),
+                },
+                poll_interval=0.05,
+                poller=fake_poller,
+            )
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+
+        deadline = time.monotonic() + 2.0
+        seen_pending = None
+        while time.monotonic() < deadline:
+            pending = self.store.get_status(self.task_id).get("pending_face_verify")
+            if pending:
+                seen_pending = pending
+                break
+            time.sleep(0.01)
+
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result_box["outcome"], {"status": "verified"})
+        self.assertIsNotNone(seen_pending)
+        self.assertEqual(seen_pending["chapter_name"], "第一章")
+        self.assertEqual(seen_pending["qr_base64"], "data:image/png;base64,cG5n")
+        self.assertNotIn("status_tokens", seen_pending)
+        self.assertNotIn("session", seen_pending)
+        self.assertNotIn("secret-uuid-999", str(seen_pending))
+        self.assertNotIn("pending_face_verify", self.store.get_status(self.task_id))
+
+    def test_face_verify_skip_endpoint_and_cancel_unblock_immediately(self):
+        with patch.object(web_app, "task_store", self.store):
+            client = web_app.app.test_client()
+            result_box = {}
+
+            def worker():
+                result_box["outcome"] = self.store.wait_for_face_verify(
+                    self.task_id,
+                    {"course_name": "计网", "chapter_name": "第二章", "qr_base64": "cG5n", "status_tokens": {}, "session": object()},
+                    poll_interval=10.0,
+                    poller=lambda _s, _t: {"done": False, "failed": False, "status": 0, "code": None},
+                )
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+
+            deadline = time.monotonic() + 2.0
+            pending = None
+            while time.monotonic() < deadline:
+                pending = self.store.get_status(self.task_id).get("pending_face_verify")
+                if pending:
+                    break
+                time.sleep(0.01)
+            self.assertIsNotNone(pending)
+
+            # Wrong account -> 404
+            resp_404 = client.post(
+                f"/api/task/{self.task_id}/face-verify",
+                json={"username": "bob", "action": "skip", "verify_id": pending["verify_id"]},
+            )
+            self.assertEqual(resp_404.status_code, 404)
+
+            # Bad action -> 400
+            resp_400 = client.post(
+                f"/api/task/{self.task_id}/face-verify",
+                json={"username": "alice", "action": "invalid"},
+            )
+            self.assertEqual(resp_400.status_code, 400)
+
+            # Valid skip -> 200 and wakes worker immediately
+            resp_200 = client.post(
+                f"/api/task/{self.task_id}/face-verify",
+                json={"username": "alice", "action": "skip", "verify_id": pending["verify_id"]},
+            )
+            self.assertEqual(resp_200.status_code, 200)
+            self.assertTrue(resp_200.get_json()["status"])
+
+            thread.join(timeout=2.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result_box["outcome"], {"status": "skipped"})
+            self.assertNotIn("pending_face_verify", self.store.get_status(self.task_id))
+
+    def test_cancel_unblocks_waiting_face_verify(self):
+        result_box = {}
+
+        def worker():
+            result_box["outcome"] = self.store.wait_for_face_verify(
+                self.task_id,
+                {"course_name": "高数", "chapter_name": "第三章", "qr_base64": "cG5n", "status_tokens": {}, "session": object()},
+                poll_interval=10.0,
+                poller=lambda _s, _t: {"done": False, "failed": False, "status": 0, "code": None},
+            )
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if self.store.get_status(self.task_id).get("pending_face_verify"):
+                break
+            time.sleep(0.01)
+
+        self.store.request_cancel(self.task_id, "alice")
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result_box["outcome"], {"status": "cancelled"})
+        self.assertNotIn("pending_face_verify", self.store.get_status(self.task_id))
 
 
 if __name__ == "__main__":

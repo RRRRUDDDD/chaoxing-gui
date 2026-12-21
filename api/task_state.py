@@ -16,6 +16,7 @@ import time
 from typing import Callable
 from uuid import uuid4
 
+from api.faceqr import poll_face_status
 from api.logger import logger
 from api.privacy import redact, sanitize_errors
 
@@ -58,6 +59,11 @@ class _Task:
     review_event: threading.Event = field(default_factory=threading.Event)
     review_decision: dict | None = None
     active_review_id: str | None = None
+    # Runtime-only face verification synchronization (never persisted).
+    face_lock: threading.Lock = field(default_factory=threading.Lock)
+    face_event: threading.Event = field(default_factory=threading.Event)
+    face_action: str | None = None
+    active_face_verify_id: str | None = None
 
 
 class TaskStore:
@@ -219,6 +225,10 @@ class TaskStore:
             task.status.pop("pending_quiz_review", None)
             task.active_review_id = None
             task.review_event.set()
+            task.status.pop("pending_face_verify", None)
+            task.active_face_verify_id = None
+            task.face_action = "cancel"
+            task.face_event.set()
             if task.status["status"] == "interrupted":
                 self._finish_locked(task_id, task, "cancelled")
                 return "cancelled"
@@ -362,6 +372,155 @@ class TaskStore:
                 "action": decision.get("action"),
             }
 
+    def wait_for_face_verify(
+        self,
+        task_id: str,
+        payload: dict,
+        *,
+        poll_interval: float = 3.0,
+        wait_step: float = 0.2,
+        poller=None,
+    ) -> dict:
+        """Suspend the calling worker while exposing a face QR and polling every 3s."""
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None or task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                return {"status": "cancelled"}
+            face_lock = task.face_lock
+
+        acquired = False
+        while not acquired:
+            if self.is_cancelled(task_id):
+                return {"status": "cancelled"}
+            acquired = face_lock.acquire(timeout=wait_step)
+
+        verify_id = uuid4().hex[:12]
+        poll_fn = poller or poll_face_status
+        session = payload.get("session")
+        status_tokens = payload.get("status_tokens") or {}
+        raw_qr = payload.get("qr_data_uri") or payload.get("qr_base64") or ""
+        qr_data_uri = (
+            raw_qr
+            if isinstance(raw_qr, str) and raw_qr.startswith("data:")
+            else f"data:image/png;base64,{raw_qr}"
+        )
+
+        try:
+            with self._lock:
+                self._cleanup_locked()
+                task = self._tasks.get(task_id)
+                if task is None or task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                    return {"status": "cancelled"}
+                pending = {
+                    "verify_id": verify_id,
+                    "course_id": str(payload.get("course_id", "")),
+                    "course_name": str(payload.get("course_name", "")),
+                    "chapter_id": str(payload.get("chapter_id", "")),
+                    "chapter_name": str(payload.get("chapter_name", "")),
+                    "job_id": str(payload.get("job_id", "")),
+                    "job_name": str(payload.get("job_name", "")),
+                    "qr_base64": qr_data_uri,
+                    "state": "waiting",
+                    "message": "请使用登录当前账号的学习通 App 扫描二维码完成人脸识别",
+                    "poll_count": 0,
+                    "created_at": self._wall_time(),
+                }
+                sanitize_errors(pending)
+                task.active_face_verify_id = verify_id
+                task.face_action = None
+                task.face_event.clear()
+                task.status["pending_face_verify"] = pending
+                face_event = task.face_event
+
+            poll_count = 0
+            while True:
+                if self.is_cancelled(task_id):
+                    return {"status": "cancelled"}
+                with self._lock:
+                    task = self._tasks.get(task_id)
+                    if task is None or task.cancel.is_set():
+                        return {"status": "cancelled"}
+                    if task.face_action == "skip":
+                        return {"status": "skipped"}
+
+                try:
+                    state = poll_fn(session, status_tokens)
+                except Exception as exc:
+                    err = redact(str(exc))
+                    logger.warning("人脸验证状态轮询异常: {}", err)
+                    return {"status": "failed", "error": err}
+
+                poll_count += 1
+                if state.get("done"):
+                    with self._lock:
+                        task = self._tasks.get(task_id)
+                        if task is not None and task.active_face_verify_id == verify_id:
+                            cur = task.status.get("pending_face_verify")
+                            if isinstance(cur, dict):
+                                cur["state"] = "verified"
+                                cur["poll_count"] = poll_count
+                                cur["message"] = "人脸验证已通过，正在继续学习..."
+                    return {"status": "verified"}
+
+                if state.get("failed"):
+                    err = redact(state.get("error") or f"验证状态异常 (status={state.get('status')})")
+                    logger.warning("人脸验证状态轮询失败: {}", err)
+                    return {"status": "failed", "error": err}
+
+                with self._lock:
+                    task = self._tasks.get(task_id)
+                    if task is not None and task.active_face_verify_id == verify_id:
+                        cur = task.status.get("pending_face_verify")
+                        if isinstance(cur, dict):
+                            cur["state"] = "waiting"
+                            cur["poll_count"] = poll_count
+
+                if face_event.wait(timeout=poll_interval):
+                    with self._lock:
+                        task = self._tasks.get(task_id)
+                        if task is None or task.cancel.is_set():
+                            return {"status": "cancelled"}
+                        if task.face_action == "skip":
+                            return {"status": "skipped"}
+                        face_event.clear()
+        finally:
+            with self._lock:
+                task = self._tasks.get(task_id)
+                if task is not None and task.active_face_verify_id == verify_id:
+                    task.status.pop("pending_face_verify", None)
+                    task.active_face_verify_id = None
+                    task.face_action = None
+            face_lock.release()
+
+    def resolve_face_verify(
+        self,
+        task_id: str,
+        account: str,
+        action: str,
+        verify_id: str | None = None,
+    ) -> dict:
+        """Allow the user to skip an active face verification prompt."""
+        with self.edit(task_id) as task:
+            if task.account != account:
+                raise TaskNotFound(task_id)
+            if task.status.get("status") in TERMINAL_STATES:
+                raise ValueError("任务已结束，无法处理人脸验证")
+            pending = task.status.get("pending_face_verify")
+            if not pending or not task.active_face_verify_id:
+                raise ValueError("当前任务没有待处理的人脸验证")
+            if verify_id and str(verify_id) != task.active_face_verify_id:
+                raise ValueError("人脸验证请求已过期，请刷新后重试")
+            current_id = task.active_face_verify_id
+            task.face_action = action
+            task.status.pop("pending_face_verify", None)
+            task.face_event.set()
+            return {
+                "task_id": task_id,
+                "verify_id": current_id,
+                "action": action,
+            }
+
     def _start_cleaner_locked(self):
         if self._cleanup_interval is None or self._cleaner is not None:
             return
@@ -388,6 +547,7 @@ class TaskStore:
             state = "cancelled"
             status.update(status=state, end_time=self._wall_time())
             status.pop("pending_quiz_review", None)
+            status.pop("pending_face_verify", None)
             details["active_jobs"] = {}
         expires_at = None
         if state in TERMINAL_STATES:
@@ -401,6 +561,7 @@ class TaskStore:
         else:
             status["status"] = "interrupted"
             status.pop("pending_quiz_review", None)
+            status.pop("pending_face_verify", None)
             details["active_jobs"] = {}
         sequence, logs = record["sequence"], record["logs"]
         if type(sequence) is not int or sequence < 0 or not isinstance(logs, list):
@@ -610,6 +771,10 @@ class TaskStore:
         task.status.pop("pending_quiz_review", None)
         task.active_review_id = None
         task.review_event.set()
+        task.status.pop("pending_face_verify", None)
+        task.active_face_verify_id = None
+        task.face_action = "cancel"
+        task.face_event.set()
         if error is not None:
             task.status["error"] = redact(error)
         task.details["active_jobs"] = {}
