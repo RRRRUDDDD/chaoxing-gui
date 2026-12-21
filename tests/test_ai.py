@@ -26,16 +26,19 @@ from api.ai.llm import ModelCallError, ModelCallResult
 from api.ai.ocs_server import LocalOcsServer
 from api.ai.routes import create_ai_blueprint
 from api.ai.study_ai import (
+    _format_tool_memory_note,
     chat_with_tutor,
     check_practice_answer,
     generate_study_graph_with_ai,
 )
 from api.ai.tiku_adapter import TikuHybrid
+from api.ai.tools.loop import _NATIVE_TOOL_UNSUPPORTED, clear_native_tool_capability_cache
 from flask import Flask
 
 
 class TestAISubsystem(unittest.TestCase):
     def setUp(self):
+        clear_native_tool_capability_cache()
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.tmpdir.name, "ai.db")
         self.cfg_path = os.path.join(self.tmpdir.name, "ai_config.json")
@@ -45,6 +48,7 @@ class TestAISubsystem(unittest.TestCase):
         self.server = LocalOcsServer(self.engine, self.cfg)
 
     def tearDown(self):
+        clear_native_tool_capability_cache()
         self.server.stop()
         self.db.close()
         self.tmpdir.cleanup()
@@ -766,6 +770,456 @@ class TestAISubsystem(unittest.TestCase):
                 load_web_config_fn=web_app.load_web_config,
             )
             self.assertTrue(hw_override["ai_enabled"])
+
+    def test_phase1_usage_accumulation_cancel_memory_and_adaptive_native_tools(self):
+        import threading
+        import time
+        from api.ai.agent_runs import AgentRunManager
+        from api.ai.agent_tools import run_agent_loop
+
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-test-key"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        self.cfg.save(cfg)
+
+        # 1) Multi-step token usage accumulation across OpenAI / Anthropic / Responses schemas
+        usage_seq = iter([
+            ModelCallResult(
+                content="",
+                model_name="DeepSeek",
+                tool_calls=[{"id": "u1", "name": "ai_get_study_overview", "arguments": {}}],
+                usage={"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150},
+            ),
+            ModelCallResult(
+                content="学习总览已汇总完毕。",
+                model_name="DeepSeek",
+                usage={"input_tokens": 200, "output_tokens": 80},
+            ),
+        ])
+        with patch("api.ai.study_ai.call_model", side_effect=lambda *a, **kw: next(usage_seq)):
+            reply = chat_with_tutor(
+                self.db,
+                self.cfg,
+                session_id="",
+                message="看看学习总览",
+                enable_tools=True,
+            )
+            self.assertEqual(
+                reply["reply"]["usage"],
+                {"promptTokens": 320, "completionTokens": 110, "totalTokens": 430},
+            )
+
+        # 2) Cancel propagation interrupts in-flight llm_caller cleanly via AgentRunManager
+        manager = AgentRunManager()
+        started_ev = threading.Event()
+
+        def blocking_llm(platform, model, messages, **kwargs):
+            cancel_check = kwargs.get("cancel_check")
+            self.assertIsNotNone(cancel_check)
+            started_ev.set()
+            for _ in range(100):
+                if cancel_check():
+                    raise ModelCallError("任务已取消", retryable=False)
+                time.sleep(0.01)
+            return ModelCallResult(content="should not finish", model_name="DeepSeek")
+
+        with patch("api.ai.study_ai.call_model", side_effect=blocking_llm):
+            run_info = manager.start_run(
+                lambda on_event=None, cancel_event=None: chat_with_tutor(
+                    self.db,
+                    self.cfg,
+                    session_id="",
+                    message="长耗时请求",
+                    enable_tools=True,
+                    on_event=on_event,
+                    cancel_event=cancel_event,
+                )
+            )
+            self.assertTrue(started_ev.wait(timeout=2.0))
+            cancelled_snap = manager.cancel_run(run_info["runId"])
+            self.assertEqual(cancelled_snap["status"], "cancelled")
+            time.sleep(0.05)
+            polled = manager.poll_run(run_info["runId"])
+            self.assertEqual(polled["status"], "cancelled")
+
+        # 3) Rich multi-turn tool memory note extracts courses, questionId, subjectId, nodeId
+        memory = _format_tool_memory_note([
+            {
+                "name": "chaoxing_list_courses",
+                "ok": True,
+                "summary": "获取到 2 门课程",
+                "resultPreview": json.dumps({
+                    "ok": True,
+                    "courses": [
+                        {"courseId": "c-101", "title": "高等数学"},
+                        {"courseId": "c-102", "title": "大学英语"},
+                    ],
+                }, ensure_ascii=False),
+            },
+            {
+                "name": "ai_save_question",
+                "ok": True,
+                "summary": "已入库（ID #42）",
+                "resultPreview": json.dumps({"ok": True, "id": 42}, ensure_ascii=False),
+            },
+            {
+                "name": "ai_get_knowledge_graph",
+                "ok": True,
+                "summary": "《计网》共 1 个知识点",
+                "resultPreview": json.dumps({
+                    "ok": True,
+                    "subject": {"id": 7, "name": "计算机网络"},
+                    "nodes": [{"id": 99, "name": "TCP三次握手"}],
+                }, ensure_ascii=False),
+            },
+        ])
+        self.assertIn("高等数学(c-101)", memory)
+        self.assertIn("大学英语(c-102)", memory)
+        self.assertIn("questionId=42", memory)
+        self.assertIn("subjectId=7", memory)
+        self.assertIn("nodeId=99", memory)
+
+        # 4) Adaptive native tool probing for reasoner models: tries native first, caches failure
+        clear_native_tool_capability_cache()
+        plat = cfg["platforms"][0]
+        reasoner_model = next(m for m in plat["models"] if m["modelId"] == "deepseek-reasoner")
+        probe_log = []
+
+        def probe_caller(p, m, msgs, **kwargs):
+            has_tools = bool(kwargs.get("tools"))
+            probe_log.append(has_tools)
+            if has_tools:
+                raise ModelCallError("HTTP 400: tool calling unsupported", status_code=400, retryable=False)
+            return ModelCallResult(content="直接回复", model_name="DeepSeek Reasoner")
+
+        run_agent_loop(
+            plat,
+            reasoner_model,
+            [{"role": "user", "content": "第一轮"}],
+            db=self.db,
+            config_store=self.cfg,
+            llm_caller=probe_caller,
+        )
+        # First turn probed native (True), then fell back to ReAct (False)
+        self.assertEqual(probe_log, [True, False])
+        self.assertIn(("deepseek", "deepseek-reasoner"), _NATIVE_TOOL_UNSUPPORTED)
+
+        # Second turn skips native probe directly
+        probe_log.clear()
+        run_agent_loop(
+            plat,
+            reasoner_model,
+            [{"role": "user", "content": "第二轮"}],
+            db=self.db,
+            config_store=self.cfg,
+            llm_caller=probe_caller,
+        )
+        self.assertEqual(probe_log, [False])
+
+    def test_phase2_streaming_poll_multimodal_images_and_approval_gate(self):
+        import threading
+        import time
+        from api.ai.agent_runs import AgentRunManager
+
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-deepseek"
+        cfg["platforms"][1]["apiKey"] = "sk-openai"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedVisionModel"] = "openai/gpt-4o"
+        self.cfg.save(cfg)
+
+        class ApprovalBridge:
+            def __init__(self):
+                self.started = []
+                self.stopped = []
+
+            def list_courses(self, creds):
+                return [{"courseId": "c-1", "title": "高等数学", "clazzId": "cl-1", "cpi": "1"}]
+
+            def start_study(self, creds, **kwargs):
+                self.started.append(kwargs)
+                return {"task_id": "task-approved-1", "speed": kwargs.get("speed") or 1.0, "jobs": 1}
+
+            def stop_task(self, username, task_id=None):
+                self.stopped.append(task_id or "active")
+                return {"task_id": task_id or "active", "state": "stopping"}
+
+        bridge = ApprovalBridge()
+        test_app = Flask(__name__)
+        test_app.register_blueprint(
+            create_ai_blueprint(
+                lambda: self.db,
+                lambda: self.cfg,
+                lambda: self.engine,
+                lambda: self.server,
+                get_chaoxing_bridge=lambda: bridge,
+            )
+        )
+        client = test_app.test_client()
+
+        # 1) Live streaming deltas observed via agent.chat.poll
+        chunk_gate = threading.Event()
+        finish_gate = threading.Event()
+
+        def streaming_llm(platform, model, messages, **kwargs):
+            on_delta = kwargs.get("on_delta")
+            if on_delta:
+                on_delta("reasoning", "正在推导...")
+                on_delta("text", "第一句。")
+                chunk_gate.set()
+                finish_gate.wait(timeout=2.0)
+                on_delta("text", "第二句。")
+            return ModelCallResult(content="第一句。第二句。", reasoning="正在推导...", model_name="DeepSeek")
+
+        with patch("api.ai.study_ai.call_model", side_effect=streaming_llm):
+            r_start = client.post(
+                "/api/ai/rpc",
+                json={"action": "agent.chat.start", "params": {"message": "流式测试", "enableTools": False}},
+            )
+            run_id = r_start.get_json()["data"]["runId"]
+            self.assertTrue(chunk_gate.wait(timeout=2.0))
+
+            poll1 = client.post(
+                "/api/ai/rpc",
+                json={"action": "agent.chat.poll", "params": {"runId": run_id, "contentOffset": 0, "reasoningOffset": 0}},
+            ).get_json()["data"]
+            self.assertEqual(poll1["streamContentDelta"], "第一句。")
+            self.assertEqual(poll1["streamReasoningDelta"], "正在推导...")
+            self.assertEqual(poll1["phase"], "streaming")
+
+            finish_gate.set()
+            final_snap = None
+            for _ in range(50):
+                p = client.post(
+                    "/api/ai/rpc",
+                    json={"action": "agent.chat.poll", "params": {"runId": run_id, "contentOffset": poll1["streamContentLength"]}},
+                ).get_json()["data"]
+                if p["status"] != "running":
+                    final_snap = p
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(final_snap)
+            self.assertEqual(final_snap["status"], "completed")
+            self.assertEqual(final_snap["streamContentDelta"], "第二句。")
+
+        # 2) Multimodal images: valid data URL accepted, non-vision routes via vision model, SQLite stores no base64
+        tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        seen_calls = []
+
+        def vision_aware_llm(platform, model, messages, **kwargs):
+            seen_calls.append((model["modelId"], messages))
+            if model["modelId"] == "gpt-4o":
+                return ModelCallResult(content="图片题目：求 sin(x) 的导数", model_name="GPT-4o")
+            return ModelCallResult(content="sin(x) 的导数是 cos(x)。", model_name="DeepSeek Chat")
+
+        with patch("api.ai.study_ai.call_model", side_effect=vision_aware_llm):
+            r_img = client.post(
+                "/api/ai/rpc",
+                json={
+                    "action": "agent.chat",
+                    "params": {
+                        "message": "帮我讲解这道截图题",
+                        "images": [tiny_png],
+                        "enableTools": True,
+                    },
+                },
+            )
+            self.assertEqual(r_img.status_code, 200)
+            body = r_img.get_json()
+            self.assertTrue(body["status"])
+            # First call extracted image via configured vision model GPT-4o, second answered with DeepSeek
+            self.assertEqual(seen_calls[0][0], "gpt-4o")
+            self.assertEqual(seen_calls[0][1][0]["images"], [tiny_png])
+            self.assertEqual(seen_calls[1][0], "deepseek-chat")
+            self.assertIn("图片内容识别结果", seen_calls[1][1][-1]["content"])
+            # Session persisted in SQLite contains imageCount=1 and NO raw base64 data URL
+            saved_sess = self.db.get_agent_session(body["data"]["session"]["id"])
+            user_msg = saved_sess["messages"][0]
+            self.assertEqual(user_msg["imageCount"], 1)
+            self.assertNotIn("base64,", json.dumps(saved_sess, ensure_ascii=False))
+
+        # Invalid image URL & >3 images rejected with HTTP 400
+        r_bad_url = client.post(
+            "/api/ai/rpc",
+            json={"action": "agent.chat", "params": {"message": "图", "images": ["https://evil.example/a.png"]}},
+        )
+        self.assertEqual(r_bad_url.status_code, 400)
+        r_too_many = client.post(
+            "/api/ai/rpc",
+            json={"action": "agent.chat", "params": {"message": "图", "images": [tiny_png] * 4}},
+        )
+        self.assertEqual(r_too_many.status_code, 400)
+
+        # 3) High-risk tool approval gate: approve & reject over RPC + timeout fail-closed
+        approval_seq = iter([
+            ModelCallResult(
+                content="",
+                model_name="DeepSeek",
+                tool_calls=[{
+                    "id": "hi_1",
+                    "name": "chaoxing_start_study",
+                    "arguments": {"course_ids": ["高等数学"], "shutdown_on_complete": True},
+                }],
+            ),
+            ModelCallResult(content="已按您的确认拒绝，未启动自动关机刷课。", model_name="DeepSeek"),
+        ])
+        with patch("api.ai.study_ai.call_model", side_effect=lambda *a, **kw: next(approval_seq)):
+            r_start_ap = client.post(
+                "/api/ai/rpc",
+                json={
+                    "action": "agent.chat.start",
+                    "params": {
+                        "message": "刷高数并自动关机",
+                        "enableTools": True,
+                        "autoApproveLowRisk": True,  # shutdown_on_complete=True MUST STILL require confirmation!
+                        "chaoxing": {"username": "13800138000", "use_cookies": True},
+                    },
+                },
+            )
+            ap_run_id = r_start_ap.get_json()["data"]["runId"]
+            waiting_snap = None
+            for _ in range(80):
+                snap = client.post("/api/ai/rpc", json={"action": "agent.chat.poll", "params": {"runId": ap_run_id}}).get_json()["data"]
+                if snap.get("phase") == "waiting_approval":
+                    waiting_snap = snap
+                    break
+                time.sleep(0.02)
+            self.assertIsNotNone(waiting_snap)
+            approval_id = waiting_snap["pendingApproval"]["approvalId"]
+            self.assertEqual(waiting_snap["pendingApproval"]["risk"], "high")
+
+            # Reject it via RPC
+            r_rej = client.post(
+                "/api/ai/rpc",
+                json={"action": "agent.chat.approve", "params": {"runId": ap_run_id, "approvalId": approval_id, "approved": False}},
+            )
+            self.assertEqual(r_rej.status_code, 200)
+            done_snap = None
+            for _ in range(80):
+                snap = client.post("/api/ai/rpc", json={"action": "agent.chat.poll", "params": {"runId": ap_run_id}}).get_json()["data"]
+                if snap["status"] != "running":
+                    done_snap = snap
+                    break
+                time.sleep(0.02)
+            self.assertEqual(done_snap["status"], "completed")
+            self.assertEqual(len(bridge.started), 0)
+            self.assertTrue(done_snap["result"]["toolCalls"][0]["rejected"])
+
+        # Timeout fails closed (never executes tool)
+        fast_mgr = AgentRunManager(approval_timeout=0.08)
+        timeout_seq = iter([
+            ModelCallResult(
+                content="",
+                model_name="DeepSeek",
+                tool_calls=[{"id": "st_1", "name": "chaoxing_stop_task", "arguments": {}}],
+            ),
+            ModelCallResult(content="超时未确认，已取消停止操作。", model_name="DeepSeek"),
+        ])
+        with patch("api.ai.study_ai.call_model", side_effect=lambda *a, **kw: next(timeout_seq)):
+            trun = fast_mgr.start_run(
+                lambda on_event=None, cancel_event=None, approval_gate=None: chat_with_tutor(
+                    self.db,
+                    self.cfg,
+                    session_id="",
+                    message="停止刷课",
+                    enable_tools=True,
+                    chaoxing_bridge=bridge,
+                    chaoxing_ctx={"username": "13800138000", "use_cookies": True},
+                    on_event=on_event,
+                    cancel_event=cancel_event,
+                    approval_gate=approval_gate,
+                )
+            )
+            t_done = None
+            for _ in range(80):
+                snap = fast_mgr.poll_run(trun["runId"])
+                if snap["status"] != "running":
+                    t_done = snap
+                    break
+                time.sleep(0.02)
+            self.assertEqual(t_done["status"], "completed")
+            self.assertEqual(len(bridge.stopped), 0)
+            self.assertTrue(t_done["result"]["toolCalls"][0]["rejected"])
+
+    def test_phase4_long_session_summary_compression_truncate_edit_and_delete_rpc(self):
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-test-key"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        self.cfg.save(cfg)
+
+        test_app = Flask(__name__)
+        test_app.register_blueprint(
+            create_ai_blueprint(lambda: self.db, lambda: self.cfg, lambda: self.engine, lambda: self.server)
+        )
+        client = test_app.test_client()
+
+        # 1) Long session (>16000 chars) compresses dropped early turns into summary & injects into system prompt
+        sess = self.db.create_agent_session("长复习会话")
+        long_history = [
+            {"role": "user", "content": "早期问题：高等数学极限定义 " + ("A" * 5000)},
+            {"role": "assistant", "content": "早期解答：ε-δ 语言定义 " + ("B" * 5000)},
+            {"role": "user", "content": "中期问题：洛必达法则 " + ("C" * 5000)},
+            {"role": "assistant", "content": "中期解答：0/0 与 ∞/∞ 型 " + ("D" * 5000)},
+            {"role": "user", "content": "最近问题：泰勒展开"},
+            {"role": "assistant", "content": "最近解答：麦克劳林公式"},
+            {"role": "user", "content": "继续追问"},
+            {"role": "assistant", "content": "好的，我们继续看余项。"},
+        ]
+        self.db.update_agent_session(sess["id"], long_history)
+
+        captured_prompts = []
+
+        def fake_summary_and_chat(platform, model, messages, **kwargs):
+            captured_prompts.append(messages)
+            if len(messages) == 1 and "学习背景摘要" in messages[0]["content"]:
+                return ModelCallResult(content="学生正在复习高等数学，已完成极限定义与洛必达法则。", model_name="DeepSeek")
+            return ModelCallResult(content="接下来学习拉格朗日余项。", model_name="DeepSeek")
+
+        with patch("api.ai.study_ai.call_model", side_effect=fake_summary_and_chat):
+            r_long = client.post(
+                "/api/ai/rpc",
+                json={
+                    "action": "agent.chat",
+                    "params": {"sessionId": sess["id"], "message": "讲一下余项", "enableTools": False},
+                },
+            )
+            self.assertEqual(r_long.status_code, 200)
+            data = r_long.get_json()["data"]
+            self.assertIn("高等数学", data["session"]["summary"])
+            # Second call is main chat; its system prompt must include the compressed summary
+            self.assertEqual(len(captured_prompts), 2)
+            self.assertIn("早期对话学习背景摘要", captured_prompts[1][0]["content"])
+            self.assertIn("洛必达法则", captured_prompts[1][0]["content"])
+
+        # 2) Edit & resend historical message via truncateFromIndex
+        with patch("api.ai.study_ai.call_model", return_value=ModelCallResult(content="已按修改后的问题重新解答。", model_name="DeepSeek")):
+            r_edit = client.post(
+                "/api/ai/rpc",
+                json={
+                    "action": "agent.chat",
+                    "params": {
+                        "sessionId": sess["id"],
+                        "message": "改问：先讲微积分基本定理",
+                        "truncateFromIndex": 2,
+                        "enableTools": False,
+                    },
+                },
+            )
+            self.assertEqual(r_edit.status_code, 200)
+            edited_msgs = r_edit.get_json()["data"]["session"]["messages"]
+            self.assertEqual(len(edited_msgs), 4)
+            self.assertEqual(edited_msgs[2]["content"], "改问：先讲微积分基本定理")
+            self.assertEqual(edited_msgs[3]["content"], "已按修改后的问题重新解答。")
+
+        # 3) Delete single Q&A pair via agent.sessions.deleteMessage RPC
+        r_del = client.post(
+            "/api/ai/rpc",
+            json={"action": "agent.sessions.deleteMessage", "params": {"id": sess["id"], "index": 0}},
+        )
+        self.assertEqual(r_del.status_code, 200)
+        remaining = r_del.get_json()["data"]["messages"]
+        self.assertEqual(len(remaining), 2)
+        self.assertEqual(remaining[0]["content"], "改问：先讲微积分基本定理")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+import re
+from typing import Any, Callable, Dict, List, Optional
 
 from flask import Blueprint, jsonify, request
 
@@ -10,6 +11,7 @@ from api.ai.agent_runs import agent_run_manager
 from api.ai.config import SEARCH_PROVIDERS_META, default_platforms
 from api.ai.llm import ModelCallError, list_ollama_models, ollama_tags_url, test_model_connection
 from api.ai.search import perform_web_search, reset_search_circuit_breaker
+from api.ai.tools.loop import clear_native_tool_capability_cache
 from api.ai.study_ai import (
     chat_with_tutor,
     check_practice_answer,
@@ -38,17 +40,61 @@ def _optional_int(value: Any) -> Optional[int]:
     return int(value)
 
 
+_AGENT_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$",
+    flags=re.I,
+)
+_MAX_AGENT_IMAGES = 3
+_MAX_SINGLE_IMAGE_CHARS = 1_200_000
+_MAX_TOTAL_IMAGES_CHARS = 2_800_000
+
+
+def _validate_agent_images(raw_images: Any) -> List[str]:
+    if raw_images is None:
+        return []
+    if not isinstance(raw_images, list):
+        raise ValueError("images 参数必须为数组")
+    if len(raw_images) > _MAX_AGENT_IMAGES:
+        raise ValueError(f"单次最多支持上传 {_MAX_AGENT_IMAGES} 张图片")
+    validated: List[str] = []
+    total_chars = 0
+    for item in raw_images:
+        if not isinstance(item, str):
+            raise ValueError("仅支持粘贴或上传 PNG/JPEG/WebP/GIF 格式的图片")
+        cleaned = item.strip()
+        match = _AGENT_IMAGE_DATA_URL_RE.match(cleaned)
+        if not match:
+            raise ValueError("仅支持粘贴或上传 PNG/JPEG/WebP/GIF 格式的 Base64 图片")
+        subtype = match.group(1).lower()
+        if subtype == "jpg":
+            subtype = "jpeg"
+        b64_body = re.sub(r"\s+", "", match.group(2))
+        if not b64_body:
+            raise ValueError("图片数据为空")
+        normalized = f"data:image/{subtype};base64,{b64_body}"
+        if len(normalized) > _MAX_SINGLE_IMAGE_CHARS:
+            raise ValueError("单张图片过大，请压缩后再发送")
+        total_chars += len(normalized)
+        if total_chars > _MAX_TOTAL_IMAGES_CHARS:
+            raise ValueError("图片总大小超过限制（约 2.5 MiB），请减少张数或压缩后再发送")
+        validated.append(normalized)
+    return validated
+
+
 def _extract_agent_chat_kwargs(ctx: _RpcContext, params: Dict[str, Any]) -> Dict[str, Any]:
     """Shared parameter extraction for both synchronous `agent.chat` and async `agent.chat.start`."""
     return {
         "session_id": str(params.get("sessionId") or ""),
         "message": str(params.get("message") or ""),
+        "images": _validate_agent_images(params.get("images")),
         "include_bank": params.get("includeBank", True) is not False,
         "include_mistakes": bool(params.get("includeMistakes", False)),
         "subject_id": _optional_int(params.get("subjectId")),
         "enable_tools": params.get("enableTools", True) is not False,
         "model_id": str(params.get("modelId") or "").strip() or None,
         "regenerate": bool(params.get("regenerate", False)),
+        "truncate_from_index": _optional_int(params.get("truncateFromIndex")),
+        "auto_approve_low_risk": bool(params.get("autoApproveLowRisk", False)),
         "engine": ctx.engine,
         "chaoxing_bridge": ctx.chaoxing_bridge,
         "chaoxing_ctx": params.get("chaoxing") if isinstance(params.get("chaoxing"), dict) else None,
@@ -61,6 +107,7 @@ def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     else:
         saved = cfg_store.update(params)
     reset_search_circuit_breaker()
+    clear_native_tool_capability_cache()
     # Sync local server state if enabled flag/port changed
     desired_running = bool(saved["engine"].get("localServerEnabled", False))
     desired_port = int(saved["engine"].get("localServerPort", 3005))
@@ -189,12 +236,13 @@ def _handle_agent_chat(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
 def _handle_agent_chat_start(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
     chat_kwargs = _extract_agent_chat_kwargs(ctx, p)
     return agent_run_manager.start_run(
-        lambda on_event=None, cancel_event=None: chat_with_tutor(
+        lambda on_event=None, cancel_event=None, approval_gate=None: chat_with_tutor(
             ctx.db,
             ctx.cfg_store,
             **chat_kwargs,
             on_event=on_event,
             cancel_event=cancel_event,
+            approval_gate=approval_gate,
         )
     )
 
@@ -314,11 +362,21 @@ RPC_HANDLERS: Dict[str, RpcHandler] = {
     "agent.sessions.list": lambda c, _p: {"items": c.db.list_agent_sessions()},
     "agent.sessions.create": lambda c, p: c.db.create_agent_session(str(p.get("title") or "新对话")),
     "agent.sessions.rename": lambda c, p: c.db.rename_agent_session(str(p["id"]), str(p.get("title") or "")),
+    "agent.sessions.deleteMessage": lambda c, p: c.db.delete_agent_message(str(p["id"]), int(p["index"])),
     "agent.sessions.clear": lambda c, p: c.db.clear_agent_session(str(p["id"])),
     "agent.sessions.delete": lambda c, p: (c.db.delete_agent_session(str(p["id"])) or {"ok": True}),
     "agent.chat": _handle_agent_chat,
     "agent.chat.start": _handle_agent_chat_start,
-    "agent.chat.poll": lambda _c, p: agent_run_manager.poll_run(str(p.get("runId") or "")),
+    "agent.chat.poll": lambda _c, p: agent_run_manager.poll_run(
+        str(p.get("runId") or ""),
+        content_offset=_optional_int(p.get("contentOffset")),
+        reasoning_offset=_optional_int(p.get("reasoningOffset")),
+    ),
+    "agent.chat.approve": lambda _c, p: agent_run_manager.resolve_approval(
+        str(p.get("runId") or ""),
+        str(p.get("approvalId") or ""),
+        bool(p.get("approved", False)),
+    ),
     "agent.chat.cancel": lambda _c, p: agent_run_manager.cancel_run(str(p.get("runId") or "")),
 }
 

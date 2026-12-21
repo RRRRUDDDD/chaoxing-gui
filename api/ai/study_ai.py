@@ -7,15 +7,29 @@ import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
-from api.answer_check import match_answer
-from api.ai.agent_tools import run_agent_loop
+from api.ai.agent_tools import AgentRunCancelled, run_agent_loop
 from api.ai.config import AIConfigStore
-from api.ai.db import AIDB, normalize_for_match
-from api.ai.engine import strip_markdown_code_block
+from api.ai.db import AIDB
 from api.ai.forgetting import utc_now_iso
-from api.ai.llm import call_model
+from api.ai.llm import ModelCallError, call_model
+from api.ai.study_services import (
+    check_practice_answer,
+    explain_question_with_ai as _explain_question_with_ai,
+    generate_study_graph_with_ai as _generate_study_graph_with_ai,
+    resolve_model_or_raise as _resolve_model_or_raise,
+)
+from api.ai.tools.loop import _invoke_llm, merge_usage
 from api.logger import logger
 from api.privacy import redact
+
+
+def _emit_event(on_event: Optional[Callable[[Dict[str, Any]], None]], event: Dict[str, Any]) -> None:
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception as exc:
+        logger.debug("发送对话状态事件回调失败: {}", redact(exc))
 
 _HISTORY_MAX_MESSAGES = 20
 _HISTORY_MAX_CHARS = 16000
@@ -25,16 +39,166 @@ _CHAOXING_COMMAND_HINT_RE = re.compile(
 )
 
 
-def _resolve_model_or_raise(config_store: AIConfigStore, model_id: Optional[str] = None):
-    cfg = config_store.load()
-    pair = None
-    if model_id:
-        pair = config_store.find_model(str(model_id).strip(), cfg)
-    if not pair:
-        pair = config_store.resolve_agent_model(cfg)
-    if not pair:
-        raise ValueError("请先在「模型设置」中配置 API Key 并选择一个可用 AI 模型")
-    return cfg, pair[0], pair[1]
+def _clean_session_title(text: str) -> str:
+    compact = re.sub(r"\s+", " ", str(text or "")).strip()
+    return compact[:28] or "新对话"
+
+
+def explain_question_with_ai(
+    db: AIDB,
+    config_store: AIConfigStore,
+    question_id: int,
+    user_answer: str = "",
+) -> Dict[str, Any]:
+    return _explain_question_with_ai(
+        db,
+        config_store,
+        question_id,
+        user_answer=user_answer,
+        llm_caller=call_model,
+    )
+
+
+def generate_study_graph_with_ai(
+    db: AIDB,
+    config_store: AIConfigStore,
+    *,
+    subject_id: int,
+    topic: str = "",
+    folder_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    return _generate_study_graph_with_ai(
+        db,
+        config_store,
+        subject_id=subject_id,
+        topic=topic,
+        folder_id=folder_id,
+        llm_caller=call_model,
+    )
+
+
+def _extract_memory_ids_from_preview(name: str, preview: str) -> List[str]:
+    extra_bits: List[str] = []
+    if not preview:
+        return extra_bits
+
+    parsed: Optional[Dict[str, Any]] = None
+    try:
+        obj = json.loads(preview)
+        if isinstance(obj, dict):
+            parsed = obj
+    except Exception:
+        parsed = None
+
+    if parsed is not None:
+        for key in ("taskId", "courseId", "subjectId", "nodeId", "folderId", "questionId"):
+            val = parsed.get(key)
+            if val is not None and str(val).strip():
+                extra_bits.append(f"{key}={val}")
+
+        if parsed.get("id") is not None:
+            if name in ("ai_save_question", "ai_correct_question"):
+                extra_bits.append(f"questionId={parsed['id']}")
+            elif name in ("ai_manage_folder",):
+                extra_bits.append(f"folderId={parsed['id']}")
+            elif name in ("ai_create_subject",):
+                extra_bits.append(f"subjectId={parsed['id']}")
+            elif name in ("ai_upsert_graph_node",):
+                extra_bits.append(f"nodeId={parsed['id']}")
+            else:
+                extra_bits.append(f"id={parsed['id']}")
+
+        subj = parsed.get("subject")
+        if isinstance(subj, dict) and subj.get("id") is not None:
+            extra_bits.append(f"subjectId={subj['id']}({str(subj.get('name') or '')[:20]})")
+
+        courses = parsed.get("courses")
+        if isinstance(courses, list) and courses:
+            c_refs = []
+            for c in courses[:5]:
+                if isinstance(c, dict) and (c.get("courseId") or c.get("id")):
+                    cid = c.get("courseId") or c.get("id")
+                    ctitle = str(c.get("title") or "").strip()[:18]
+                    c_refs.append(f"{ctitle}({cid})" if ctitle else str(cid))
+            if c_refs:
+                extra_bits.append("courses=" + ",".join(c_refs))
+
+        subjects = parsed.get("subjects")
+        if isinstance(subjects, list) and subjects:
+            s_refs = [
+                f"{str(s.get('name') or '')[:16]}(id={s['id']})"
+                for s in subjects[:4]
+                if isinstance(s, dict) and s.get("id") is not None
+            ]
+            if s_refs:
+                extra_bits.append("subjects=" + ",".join(s_refs))
+
+        folders = parsed.get("folders")
+        if isinstance(folders, list) and folders:
+            f_refs = [
+                f"{str(f.get('name') or '')[:14]}(id={f['id']})"
+                for f in folders[:4]
+                if isinstance(f, dict) and f.get("id") is not None
+            ]
+            if f_refs:
+                extra_bits.append("folders=" + ",".join(f_refs))
+
+        due_nodes = parsed.get("dueNodes")
+        if isinstance(due_nodes, list) and due_nodes:
+            n_refs = [
+                f"{str(n.get('name') or '')[:14]}(nodeId={n['nodeId']})"
+                for n in due_nodes[:4]
+                if isinstance(n, dict) and n.get("nodeId") is not None
+            ]
+            if n_refs:
+                extra_bits.append("dueNodes=" + ",".join(n_refs))
+
+        nodes = parsed.get("nodes")
+        if isinstance(nodes, list) and nodes:
+            n_refs = [
+                f"{str(n.get('name') or '')[:14]}(nodeId={n['id']})"
+                for n in nodes[:5]
+                if isinstance(n, dict) and n.get("id") is not None
+            ]
+            if n_refs:
+                extra_bits.append("nodes=" + ",".join(n_refs))
+
+        items = parsed.get("items") or parsed.get("weakQuestions")
+        if isinstance(items, list) and items:
+            q_ids = [
+                str(it["id"])
+                for it in items[:5]
+                if isinstance(it, dict) and it.get("id") is not None
+            ]
+            if q_ids:
+                label = "questionIds" if name in ("ai_search_bank", "ai_practice_stats") else "itemIds"
+                extra_bits.append(f"{label}=" + ",".join(q_ids))
+        return extra_bits
+
+    # Fallback regex extraction when resultPreview was truncated mid-JSON
+    for key in ("taskId", "courseId", "subjectId", "nodeId", "folderId", "questionId"):
+        matches = re.findall(rf'"{key}"\s*:\s*(?:"([^"]+)"|(\d+))', preview)
+        vals: List[str] = []
+        for s_val, n_val in matches:
+            v = s_val or n_val
+            if v and v not in vals:
+                vals.append(v)
+            if len(vals) >= 4:
+                break
+        if vals:
+            extra_bits.append(f"{key}={','.join(vals)}")
+    if not any(b.startswith(("questionId=", "nodeId=", "subjectId=", "folderId=")) for b in extra_bits):
+        id_matches = re.findall(r'"id"\s*:\s*(?:"([^"]+)"|(\d+))', preview)
+        id_vals: List[str] = []
+        for s_val, n_val in id_matches:
+            v = s_val or n_val
+            if v and v not in id_vals:
+                id_vals.append(v)
+            if len(id_vals) >= 4:
+                break
+        if id_vals:
+            extra_bits.append(f"ids={','.join(id_vals)}")
+    return extra_bits
 
 
 def _format_tool_memory_note(tool_calls: Any) -> str:
@@ -47,226 +211,115 @@ def _format_tool_memory_note(tool_calls: Any) -> str:
         name = str(tc.get("name") or "").strip()
         summary = str(tc.get("summary") or "").strip()
         status = "成功" if tc.get("ok") else "失败"
-        extra_bits: List[str] = []
         preview = str(tc.get("resultPreview") or "")
-        for key in ("taskId", "courseId"):
-            m = re.search(rf'"{key}"\s*:\s*"([^"]+)"', preview)
-            if m:
-                extra_bits.append(f"{key}={m.group(1)}")
-        extra = f" ({', '.join(extra_bits)})" if extra_bits else ""
+        extra_bits = _extract_memory_ids_from_preview(name, preview)
+        extra_str = ", ".join(extra_bits)[:220]
+        extra = f" ({extra_str})" if extra_str else ""
         notes.append(f"{name}[{status}]: {summary[:80]}{extra}")
     if not notes:
         return ""
     return "\n\n[本轮已调用工具记录: " + "; ".join(notes) + "]"
 
 
-def _build_history_messages(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    candidates: List[Dict[str, Any]] = []
-    for item in history[-_HISTORY_MAX_MESSAGES:]:
+def _partition_history_messages(
+    history: List[Dict[str, Any]],
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    all_valid: List[Dict[str, Any]] = []
+    for item in history:
         role = item.get("role")
         content = str(item.get("content") or "").strip()
         if role not in ("user", "assistant") or not content:
             continue
         if role == "assistant" and item.get("toolCalls"):
             content = content + _format_tool_memory_note(item.get("toolCalls"))
-        candidates.append({"role": role, "content": content})
+        all_valid.append({"role": role, "content": content})
 
-    if not candidates:
-        return []
+    if not all_valid:
+        return [], []
+
+    recent_window = all_valid[-_HISTORY_MAX_MESSAGES:]
+    dropped_before_window = all_valid[:-_HISTORY_MAX_MESSAGES] if len(all_valid) > _HISTORY_MAX_MESSAGES else []
 
     # Trim oldest turns if total character length exceeds budget, always keeping latest 4 messages
     kept_reversed: List[Dict[str, Any]] = []
     total_chars = 0
-    for idx, msg in enumerate(reversed(candidates)):
+    split_from_end = 0
+    for idx, msg in enumerate(reversed(recent_window)):
         msg_len = len(msg["content"])
         if idx >= 4 and total_chars + msg_len > _HISTORY_MAX_CHARS:
             break
         kept_reversed.append(msg)
         total_chars += msg_len
-    return list(reversed(kept_reversed))
+        split_from_end = idx + 1
+
+    kept = list(reversed(kept_reversed))
+    dropped_in_window = recent_window[: len(recent_window) - split_from_end] if split_from_end < len(recent_window) else []
+    return kept, dropped_before_window + dropped_in_window
 
 
-def _clean_session_title(text: str) -> str:
-    compact = re.sub(r"\s+", " ", str(text or "")).strip()
-    return compact[:28] or "新对话"
+def _build_history_messages(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    kept, _ = _partition_history_messages(history)
+    return kept
 
 
-def check_practice_answer(question: Dict[str, Any], user_answer: str) -> bool:
-    correct = str(question.get("answer") or "").strip()
-    given = str(user_answer or "").strip()
-    if not correct or not given:
-        return False
-    if normalize_for_match(correct) == normalize_for_match(given):
-        return True
-    qtype = str(question.get("questionType") or "").strip().lower()
-    if qtype in ("multiple", "completion"):
-        expected_parts = {normalize_for_match(p) for p in re.split(r"###|[;；,，\n]+", correct) if normalize_for_match(p)}
-        given_parts = {normalize_for_match(p) for p in re.split(r"###|[;；,，\n]+", given) if normalize_for_match(p)}
-        if expected_parts and expected_parts == given_parts:
-            return True
-    if qtype in ("judgement", "judgment"):
-        t_set = {"正确", "对", "t", "true", "√", "1", "yes", "是"}
-        f_set = {"错误", "错", "f", "false", "×", "0", "no", "否"}
-        c_low, g_low = correct.lower(), given.lower()
-        if (c_low in t_set and g_low in t_set) or (c_low in f_set and g_low in f_set):
-            return True
-    # Try chaoxing option matcher (handles A/B/C/D vs option text!)
-    opts = [ln.strip() for ln in str(question.get("options") or "").splitlines() if ln.strip()]
-    if opts:
-        q_info = {"title": question.get("question", ""), "options": opts, "type": qtype or "single"}
-        m_corr = match_answer(correct, q_info)
-        m_user = match_answer(given, q_info)
-        if m_corr.answer is not None and m_user.answer is not None and m_corr.answer == m_user.answer:
-            return True
-    return False
-
-
-def explain_question_with_ai(
-    db: AIDB,
-    config_store: AIConfigStore,
-    question_id: int,
-    user_answer: str = "",
-) -> Dict[str, Any]:
-    q = db.get_question(question_id)
-    if not q:
-        raise ValueError("题目不存在")
-    cfg, platform, model = _resolve_model_or_raise(config_store)
-    prompt = [
-        "你是耐心的学科辅导老师，请为下面这道题提供清晰、准确的中文解析（包含核心考点、排除干扰项理由和记忆要点）。",
-        f"【题型】{q.get('questionType') or '通用'}",
-        f"【题目】{q['question']}",
-    ]
-    if q.get("options"):
-        prompt.append(f"【选项】\n{q['options']}")
-    prompt.append(f"【参考答案】{q['answer']}")
-    if user_answer:
-        prompt.append(f"【学生作答】{user_answer}")
-    res = call_model(
-        platform,
-        model,
-        [{"role": "user", "content": "\n".join(prompt)}],
-        timeout=int(cfg["engine"].get("modelTimeout", 45)),
-        retry_count=1,
-    )
-    explanation = res.content.strip()
-    if explanation:
-        db.save_question({**q, "explanation": explanation})
-    return {
-        "questionId": question_id,
-        "explanation": explanation,
-        "reasoning": res.reasoning,
-        "modelName": res.model_name,
-    }
-
-
-def generate_study_graph_with_ai(
-    db: AIDB,
-    config_store: AIConfigStore,
+def _compress_session_summary(
+    platform: Dict[str, Any],
+    model: Dict[str, Any],
+    existing_summary: str,
+    dropped_messages: List[Dict[str, Any]],
     *,
-    subject_id: int,
-    topic: str = "",
-    folder_id: Optional[int] = None,
-) -> Dict[str, Any]:
-    graph = db.get_study_graph(subject_id)
-    subject = graph["subject"]
-    cfg, platform, model = _resolve_model_or_raise(config_store)
-
-    sample_questions: List[Dict[str, Any]] = []
-    if folder_id is not None and folder_id >= 0:
-        sample_questions = db.list_questions(folder_id=folder_id, page=1, page_size=40)["items"]
-
-    q_block = ""
-    if sample_questions:
-        lines = [f"- (id={q['id']}) {q['question'][:100]} -> 答案: {q['answer'][:60]}" for q in sample_questions[:30]]
-        q_block = "\n【参考题库题目（请尽量提取这些题涉及的知识点，并在 linkedQuestionIds 中填入对应 id）】\n" + "\n".join(lines)
+    timeout: int = 30,
+    cancel_event: Optional[threading.Event] = None,
+) -> str:
+    if not dropped_messages:
+        return existing_summary
+    snippets: List[str] = []
+    budget = 4500
+    used = 0
+    for msg in dropped_messages[-14:]:
+        role_label = "学生" if msg.get("role") == "user" else "助教"
+        piece = f"{role_label}：{str(msg.get('content') or '')[:350]}"
+        if used + len(piece) > budget:
+            break
+        snippets.append(piece)
+        used += len(piece)
+    if not snippets:
+        return existing_summary
 
     prompt = (
-        f"你是课程知识图谱设计师。请为学科「{subject['name']}」"
-        + (f"（说明：{subject['description']}）" if subject.get("description") else "")
-        + (f"，聚焦主题「{topic}」" if topic else "")
-        + "生成结构化的知识图谱。\n"
-        "请只输出一个合法 JSON 对象（不要代码块、不要多余文字），格式如下：\n"
-        '{"nodes":[{"key":"k1","name":"核心概念","summary":"50字内精炼概括","parentKey":null,"linkedQuestionIds":[1,2]}],'
-        '"edges":[{"fromKey":"k1","toKey":"k2","relation":"前置/包含/推导"}]}\n'
-        "要求：生成 6 到 14 个清晰的知识点节点，层级合理，关系有意义。"
-        + q_block
+        "请将以下早期学习辅导对话压缩为 400 字以内的中文「学习背景摘要」，"
+        "重点保留：已讨论的课程/学科/薄弱知识点、关键结论、重要题目或任务 ID、以及待办复习计划；不要编造内容。\n"
+        + (f"【已有早期摘要】\n{existing_summary}\n\n" if existing_summary else "")
+        + "【新增需要压缩的早期对话】\n"
+        + "\n".join(snippets)
     )
-
-    res = call_model(
-        platform,
-        model,
-        [{"role": "user", "content": prompt}],
-        timeout=max(60, int(cfg["engine"].get("modelTimeout", 45))),
-        retry_count=1,
-        max_tokens=4096,
-    )
-    raw_text = strip_markdown_code_block(res.content)
-    start = raw_text.find("{")
-    end = raw_text.rfind("}")
-    if start < 0 or end < start:
-        raise ValueError("AI 未返回有效的知识图谱 JSON")
-    parsed = json.loads(raw_text[start : end + 1])
-    nodes_spec = parsed.get("nodes") or []
-    edges_spec = parsed.get("edges") or []
-    if not isinstance(nodes_spec, list) or not nodes_spec:
-        raise ValueError("AI 生成的知识点列表为空")
-
-    valid_qids = {int(q["id"]) for q in sample_questions}
-    key_to_id: Dict[str, int] = {}
-    created_nodes: List[Dict[str, Any]] = []
-
-    # Pass 1: create nodes
-    for idx, spec in enumerate(nodes_spec[:24]):
-        if not isinstance(spec, dict):
-            continue
-        name = str(spec.get("name") or "").strip()
-        if not name:
-            continue
-        key = str(spec.get("key") or f"n{idx + 1}").strip()
-        saved = db.save_graph_node(
-            {
-                "subjectId": subject_id,
-                "nodeKey": key,
-                "name": name,
-                "summary": str(spec.get("summary") or "").strip(),
-                "sortOrder": idx,
-            }
+    try:
+        res = _invoke_llm(
+            call_model,
+            platform,
+            model,
+            [{"role": "user", "content": prompt}],
+            timeout=min(30, max(15, timeout)),
+            retry_count=0,
+            cancel_check=cancel_event.is_set if cancel_event is not None else None,
         )
-        key_to_id[key] = saved["id"]
-        created_nodes.append(saved)
-        for qid in spec.get("linkedQuestionIds") or []:
-            try:
-                qid_int = int(qid)
-                if qid_int in valid_qids:
-                    db.link_question_node(qid_int, saved["id"])
-            except (TypeError, ValueError):
-                continue
+        compressed = re.sub(r"\s+", " ", (res.content or "").strip())
+        if compressed:
+            return compressed[:450]
+    except Exception as exc:
+        logger.debug("长会话自动摘要压缩失败，保留原摘要: {}", redact(exc))
+    return existing_summary
 
-    # Pass 2: wire parentId + edges
-    for spec in nodes_spec[:24]:
-        if not isinstance(spec, dict):
-            continue
-        key = str(spec.get("key") or "").strip()
-        pkey = str(spec.get("parentKey") or "").strip()
-        if key in key_to_id and pkey in key_to_id and key_to_id[key] != key_to_id[pkey]:
-            node_row = next((n for n in created_nodes if n["id"] == key_to_id[key]), None)
-            if node_row:
-                db.save_graph_node({**node_row, "parentId": key_to_id[pkey]})
-            db.save_graph_edge(subject_id, key_to_id[pkey], key_to_id[key], "包含")
 
-    for edge in edges_spec[:40]:
-        if not isinstance(edge, dict):
-            continue
-        fk = str(edge.get("fromKey") or "").strip()
-        tk = str(edge.get("toKey") or "").strip()
-        if fk in key_to_id and tk in key_to_id and key_to_id[fk] != key_to_id[tk]:
-            db.save_graph_edge(subject_id, key_to_id[fk], key_to_id[tk], str(edge.get("relation") or "").strip())
-
-    return {
-        "graph": db.get_study_graph(subject_id),
-        "createdNodeCount": len(created_nodes),
-        "modelName": res.model_name,
-    }
+def _summarize_images_meta(images: List[str]) -> List[Dict[str, Any]]:
+    meta: List[Dict[str, Any]] = []
+    for idx, data_url in enumerate(images, start=1):
+        match = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", str(data_url), flags=re.S)
+        mime = match.group(1) if match else "image/jpeg"
+        b64_len = len(match.group(2)) if match else len(str(data_url))
+        approx_kb = max(1, int(round((b64_len * 3 / 4) / 1024)))
+        meta.append({"index": idx, "mimeType": mime, "approxKB": approx_kb})
+    return meta
 
 
 def chat_with_tutor(
@@ -275,21 +328,37 @@ def chat_with_tutor(
     *,
     session_id: str,
     message: str = "",
+    images: Optional[List[str]] = None,
     include_bank: bool = True,
     include_mistakes: bool = False,
     subject_id: Optional[int] = None,
     enable_tools: bool = True,
     model_id: Optional[str] = None,
     regenerate: bool = False,
+    truncate_from_index: Optional[int] = None,
     engine: Any = None,
     chaoxing_bridge: Any = None,
     chaoxing_ctx: Optional[Dict[str, Any]] = None,
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    approval_gate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    auto_approve_low_risk: bool = False,
 ) -> Dict[str, Any]:
     text = str(message or "").strip()
+    valid_images = [str(img).strip() for img in (images or []) if isinstance(img, str) and str(img).strip()]
     sess = db.get_agent_session(session_id) if session_id else None
     history = list(sess.get("messages") or []) if sess else []
+    session_summary = str(sess.get("summary") or "").strip() if sess else ""
+
+    if truncate_from_index is not None:
+        if not sess:
+            raise ValueError("当前会话不存在，无法编辑历史消息")
+        idx = int(truncate_from_index)
+        if idx < 0 or idx > len(history):
+            raise ValueError("消息索引越界")
+        history = history[:idx]
+        if idx == 0:
+            session_summary = ""
 
     if regenerate:
         if not sess:
@@ -304,6 +373,8 @@ def chat_with_tutor(
         elif history and history[-1].get("role") == "user" and str(history[-1].get("content") or "").strip() == text:
             history.pop()
 
+    if not text and valid_images:
+        text = "请结合图片内容进行解析与解答。"
     if not text:
         raise ValueError("消息不能为空")
     if not sess:
@@ -311,6 +382,47 @@ def chat_with_tutor(
         session_id = sess["id"]
 
     cfg, platform, model = _resolve_model_or_raise(config_store, model_id=model_id)
+    call_timeout = max(60, int(cfg["engine"].get("modelTimeout", 45)))
+
+    # Handle multimodal images: attach directly if model supports vision, else route/extract via configured vision model
+    user_llm_content = text
+    user_llm_images: List[str] = []
+    vision_usage: Dict[str, Any] = {}
+    if valid_images:
+        if bool(model.get("hasVision")):
+            user_llm_images = valid_images
+        else:
+            vision_pair = config_store.resolve_vision_model(cfg)
+            if not vision_pair:
+                raise ValueError(
+                    "当前所选助教模型不支持识图，且未配置可用的视觉模型，请先在「模型与搜题设置」中配置视觉模型或切换为视觉模型后再发送图片。"
+                )
+            v_platform, v_model = vision_pair
+            if not enable_tools:
+                platform, model = v_platform, v_model
+                user_llm_images = valid_images
+            else:
+                _emit_event(on_event, {"type": "step_start", "step": 1, "maxSteps": 8, "phase": "thinking"})
+                extract_res = _invoke_llm(
+                    call_model,
+                    v_platform,
+                    v_model,
+                    [{
+                        "role": "user",
+                        "content": (
+                            "请准确识别并完整转录以下图片中的文字、题目、选项、数学公式、代码或图表要点，"
+                            "不要编造图片中不存在的内容，用清晰的结构化中文输出。"
+                        ),
+                        "images": valid_images,
+                    }],
+                    timeout=call_timeout,
+                    retry_count=1,
+                    cancel_check=cancel_event.is_set if cancel_event is not None else None,
+                )
+                vision_usage = extract_res.usage or {}
+                extracted_text = (extract_res.content or "").strip()
+                if extracted_text:
+                    user_llm_content = f"{text}\n\n【图片内容识别结果（由 {extract_res.model_name or v_model.get('displayName')} 提取）】\n{extracted_text}"
 
     # Assemble rich AI study context (local bank hits, mistakes, knowledge graph)
     context_blocks: List[str] = []
@@ -362,15 +474,28 @@ def chat_with_tutor(
         except Exception as exc:
             logger.debug("加载学科 {} 知识图谱上下文失败: {}", subject_id, redact(exc))
 
+    kept_history, dropped_history = _partition_history_messages(history)
+    if dropped_history:
+        session_summary = _compress_session_summary(
+            platform,
+            model,
+            session_summary,
+            dropped_history,
+            timeout=call_timeout,
+            cancel_event=cancel_event,
+        )
+    if session_summary:
+        context_blocks.append(f"【早期对话学习背景摘要】\n{session_summary}")
+
     agent_instructions = (
         "你还具备强大的 Agent 工具调用能力，可直接协同操控超星学习通、本地题库与艾宾浩斯知识图谱：\n"
-        "- 学习通运维：查询课程列表、检查章节完成进度、启动/停止/恢复刷课任务、运行学习次数/目录/阅读时长工具、查看实时进度与日志、取消自动关机、读写刷课与题库协同设置。\n"
-        "- 题库与学习闭环：检索/保存/修正本地题库题目、调用多模型查题引擎、获取学习总览与到期复习清单、查询学科知识图谱、记录知识点复习评价、查询刷题统计与错题，以及在已开启联网搜索时执行实时搜索。\n"
+        "- 学习通运维：查询课程与章节进度、启动/停止/恢复刷课（含独立作业与补视频时长）、运行学习次数/资源目录/独立作业扫描/补时长/课件下载工具、读取扫描出的作业或资源清单（chaoxing_get_task_resources）、查看实时进度日志、取消自动关机、读写刷课与题库协同设置。\n"
+        "- 题库与学习闭环：检索/保存/修正/批量归类题库题目、管理题库目录、排查失败查题日志（ai_get_query_logs）、调用多模型查题引擎、记录对话刷题打卡（ai_record_practice）、获取学习总览与到期复习清单、创建学科并一键生成/增改知识图谱与关联题目、记录知识点复习评价，以及在已开启联网搜索时执行实时搜索。\n"
         "工具调用原则：\n"
-        "1. 普通答疑、概念讲解直接回答；当用户询问真实课程/任务/题库/错题/知识图谱数据时，主动调用相应只读工具核实，严禁编造课程 ID、章节进度、任务 ID 或题库内容。\n"
-        "2. 需要同时查询多项独立信息时（例如查多门课程章节，或同时查课程列表与当前任务状态），可以在单步内并行发起多个只读工具调用以提高效率。\n"
-        "3. 启动刷课或查单门课章节时，若不确定 courseId，先调用 chaoxing_list_courses 获取真实课程列表；仅当用户明确要求「完成后关机」时才将 shutdown_on_complete 设为 true。\n"
-        "4. 工具执行完毕后，必须基于工具返回的真实数据，用简洁清晰的 Markdown（适时使用表格展示课程列表、章节进度或复习计划）向用户汇报结果、关键 ID 或失败原因。\n"
+        "1. 普通答疑直接回答；询问真实课程/任务/作业/题库/错题/日志/图谱数据时主动调用只读工具核实，严禁编造 ID 或进度。\n"
+        "2. 需要同时查询多项独立信息时，可在单步内并行发起多个只读工具调用。\n"
+        "3. 启动刷课或独立作业前，先通过 chaoxing_list_courses / homework_list + chaoxing_get_task_resources 获取真实 ID；仅当用户明确要求时才开启 shutdown_on_complete 或 homework submit。\n"
+        "4. 工具执行完毕后，基于真实结果用简洁清晰的 Markdown（适时使用表格）向用户汇报结果、关键 ID 或失败原因。\n"
     ) if enable_tools else ""
 
     system_prompt = (
@@ -382,10 +507,12 @@ def chat_with_tutor(
     )
 
     llm_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    llm_messages.extend(_build_history_messages(history))
-    llm_messages.append({"role": "user", "content": text})
+    llm_messages.extend(kept_history)
+    user_llm_msg: Dict[str, Any] = {"role": "user", "content": user_llm_content}
+    if user_llm_images:
+        user_llm_msg["images"] = user_llm_images
+    llm_messages.append(user_llm_msg)
 
-    call_timeout = max(60, int(cfg["engine"].get("modelTimeout", 45)))
     tool_calls_trace: List[Dict[str, Any]] = []
     ui_effects: List[Dict[str, Any]] = []
 
@@ -403,23 +530,47 @@ def chat_with_tutor(
             llm_caller=call_model,
             on_event=on_event,
             cancel_event=cancel_event,
+            approval_gate=approval_gate,
+            auto_approve_low_risk=auto_approve_low_risk,
+            current_images=valid_images,
         )
     else:
-        if on_event is not None:
-            try:
-                on_event({"type": "step_start", "step": 1, "maxSteps": 1, "phase": "thinking"})
-            except Exception as exc:
-                logger.debug("发送单步对话状态事件回调失败: {}", redact(exc))
-        res = call_model(
-            platform,
-            model,
-            llm_messages,
-            timeout=call_timeout,
-            retry_count=1,
-        )
+        if cancel_event is not None and cancel_event.is_set():
+            _emit_event(on_event, {"type": "cancelled"})
+            raise AgentRunCancelled("已取消本次 Agent 执行")
+        _emit_event(on_event, {"type": "step_start", "step": 1, "maxSteps": 1, "phase": "thinking"})
+
+        def _single_delta(kind: str, chunk: str) -> None:
+            evt_type = "reasoning_delta" if kind == "reasoning" else "text_delta"
+            _emit_event(on_event, {"type": evt_type, "delta": chunk, "step": 1})
+
+        try:
+            res = _invoke_llm(
+                call_model,
+                platform,
+                model,
+                llm_messages,
+                timeout=call_timeout,
+                retry_count=1,
+                cancel_check=cancel_event.is_set if cancel_event is not None else None,
+                on_delta=_single_delta if on_event is not None else None,
+            )
+        except ModelCallError:
+            if cancel_event is not None and cancel_event.is_set():
+                _emit_event(on_event, {"type": "cancelled"})
+                raise AgentRunCancelled("已取消本次 Agent 执行") from None
+            raise
+        if cancel_event is not None and cancel_event.is_set():
+            _emit_event(on_event, {"type": "cancelled"})
+            raise AgentRunCancelled("已取消本次 Agent 执行")
 
     now_iso = utc_now_iso()
-    user_entry = {"role": "user", "content": text, "timestamp": now_iso}
+    user_entry: Dict[str, Any] = {"role": "user", "content": text, "timestamp": now_iso}
+    if valid_images:
+        # Persist only lightweight image metadata (never raw base64 payloads) to keep SQLite & Tauri IPC compact
+        user_entry["imageCount"] = len(valid_images)
+        user_entry["imagesMeta"] = _summarize_images_meta(valid_images)
+    normalized_usage = merge_usage(merge_usage({}, vision_usage), res.usage)
     assistant_entry: Dict[str, Any] = {
         "role": "assistant",
         "content": res.content,
@@ -428,13 +579,15 @@ def chat_with_tutor(
         "durationMs": res.duration_ms,
         "timestamp": utc_now_iso(),
     }
+    if normalized_usage:
+        assistant_entry["usage"] = normalized_usage
     if tool_calls_trace:
         assistant_entry["toolCalls"] = tool_calls_trace
     history.extend([user_entry, assistant_entry])
     new_title = sess["title"]
     if new_title in ("新对话", "快捷辅导", "") and len(history) <= 2:
         new_title = _clean_session_title(text)
-    updated = db.update_agent_session(session_id, history, title=new_title)
+    updated = db.update_agent_session(session_id, history, title=new_title, summary=session_summary)
     return {
         "session": updated,
         "reply": assistant_entry,
