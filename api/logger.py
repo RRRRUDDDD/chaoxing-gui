@@ -22,12 +22,36 @@ def truncated(value, limit=LOG_PAYLOAD_LIMIT):
     return f"{text[:limit]}...[truncated, total {len(text)} chars]"
 
 
+def ensure_utf8_streams(*streams):
+    """Force UTF-8 encoding on text streams so Windows pipes never emit GBK bytes."""
+    targets = streams if streams else (sys.stdout, sys.stderr)
+    for stream in targets:
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
+def _ensure_utf8_stream(stream):
+    if stream is None or not hasattr(stream, "reconfigure"):
+        return
+    encoding = getattr(stream, "encoding", None)
+    if isinstance(encoding, str) and encoding.lower().replace("_", "-") == "utf-8":
+        return
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def _console_sink(message):
     # The standalone exe starts without stderr and swaps in devnull later, so
     # look the stream up per message instead of binding it at import time.
     stream = sys.stderr
     if stream is None:
         return
+    _ensure_utf8_stream(stream)
     tqdm.write(message.rstrip(), file=stream)
     stream.flush()
 
@@ -48,6 +72,7 @@ def set_console_level(level="INFO"):
     _console_sink_id = logger.add(_console_sink, level=level, colorize=_is_tty(sys.stderr), enqueue=True)
 
 
+ensure_utf8_streams()
 logger.configure(patcher=patch_record)
 logger.remove()
 set_console_level()

@@ -25,7 +25,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    [("X utf8", None, "OPTION")],
     exclude_binaries=True,  # onedir 模式：二进制文件由 COLLECT 处理
     name="chaoxing-backend",
     debug=False,

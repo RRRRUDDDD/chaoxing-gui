@@ -632,6 +632,7 @@ pub fn start_backend(state: &Arc<BackendState>, launch: BackendLaunch) -> Result
         .env("CHAOXING_TAURI_TOKEN", &token)
         .env("CHAOXING_TAURI_INSTANCE_ID", &instance_id)
         .env("CHAOXING_DATA_DIR", &state.data_dir)
+        .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

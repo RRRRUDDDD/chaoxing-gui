@@ -18,9 +18,10 @@ class PackagingSpecTests(unittest.TestCase):
         assets = SimpleNamespace(version=version, locate_file=lambda name: ROOT / 'wheel' / name)
         calls = []
         exe_calls = []
+        exe_args = []
         analysis = Mock(side_effect=lambda *args, **kwargs: (
             calls.append(kwargs) or SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])))
-        exe = Mock(side_effect=lambda *args, **kwargs: (exe_calls.append(kwargs) or Mock()))
+        exe = Mock(side_effect=lambda *args, **kwargs: (exe_args.append(args) or exe_calls.append(kwargs) or Mock()))
         packaging_dir = ROOT / 'packaging'
         context = dict(SPECPATH=str(packaging_dir), Analysis=analysis, PYZ=Mock(), EXE=exe, COLLECT=Mock())
         with patch.dict(sys.modules, {'PyInstaller.utils.hooks': hooks}), \
@@ -31,10 +32,10 @@ class PackagingSpecTests(unittest.TestCase):
                     runpy.run_path(str(packaging_dir / name), init_globals=context)
             finally:
                 sys.modules.pop('spec_common', None)
-        return calls, exe_calls
+        return calls, exe_calls, exe_args
 
     def test_shared_resources_are_identical_and_tray_settings_do_not_leak(self):
-        (gui, backend), (gui_exe, backend_exe) = self.specs()
+        (gui, backend), (gui_exe, backend_exe), (_gui_args, backend_args) = self.specs()
         self.assertEqual(gui['datas'], backend['datas'])
         self.assertIn('pystray', gui['hiddenimports'])
         self.assertNotIn('pystray', backend['hiddenimports'])
@@ -52,6 +53,7 @@ class PackagingSpecTests(unittest.TestCase):
         for exe in (gui_exe, backend_exe):
             self.assertEqual(Path(exe['icon']), expected_icon)
             self.assertTrue(Path(exe['icon']).is_file(), f"Missing EXE icon: {exe['icon']}")
+        self.assertIn([('X utf8', None, 'OPTION')], backend_args)
 
     def test_unverified_captcha_version_fails_packaging(self):
         with self.assertRaisesRegex(SystemExit, 'ddddocr==1.6.1'):

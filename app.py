@@ -1,6 +1,13 @@
 import os
 import sys
 
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
 # Validate the actual frozen OCR payload before Flask, logging or account state
 # is initialized. This diagnostic is also safe in a console=False executable.
 if __name__ == "__main__" and sys.argv[1:2] == ["--check-captcha-ocr"]:
