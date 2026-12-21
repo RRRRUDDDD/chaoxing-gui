@@ -288,6 +288,38 @@ class QrLoginManagerTests(unittest.TestCase):
         self.assertEqual(confirmed["display_name"], "直登用户")
         self.assertEqual(confirmed["nickname"], "直登用户")
 
+    def test_qr_login_confirm_invalidates_cookie_verify_cache(self):
+        from api.cookies import is_cookie_verified, record_cookie_verified, invalidate_cookie_verify_cache
+
+        invalidate_cookie_verify_cache()
+        self.addCleanup(invalidate_cookie_verify_cache)
+        username = "UID:30556677"
+        stale_cookies = {"_uid": "30556677", "vc3": "old"}
+        record_cookie_verified(username, stale_cookies)
+        self.assertTrue(is_cookie_verified(username, stale_cookies))
+
+        def confirm_with_cookies(sess):
+            sess.cookies.set("_uid", "30556677", domain=".chaoxing.com", path="/")
+            return _FakeResponse(json_data={"mes": "验证通过", "status": True})
+
+        fake_session = _FakeHttpSession(
+            get_responses=[
+                _FakeResponse(text=LOGIN_HTML),
+                _FakeResponse(content=FAKE_JPEG, headers={"Content-Type": "image/jpeg"}),
+            ],
+            post_responses=[confirm_with_cookies],
+        )
+        manager = QrLoginManager(
+            session_factory=lambda: fake_session,
+            save_cookies_fn=MagicMock(),
+            validate_session_fn=lambda sess: True,
+            fetch_display_name_fn=lambda sess: "直登用户",
+        )
+        token = manager.create_session()["qr_token"]
+        confirmed = manager.poll_session(token)
+        self.assertEqual(confirmed["state"], "confirmed")
+        self.assertFalse(is_cookie_verified(username, stale_cookies))
+
     def test_png_magic_bytes_override_mislabeled_jpeg_content_type(self):
         png_bytes = b"\x89PNG\r\n\x1a\nFAKEPNG"
         sess = _FakeHttpSession(

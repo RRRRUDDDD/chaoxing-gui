@@ -20,7 +20,12 @@ from api.answer_check import cut, match_answer, parse_options
 from api.captcha import CAPTCHA_PROTOCOL_VERIFIED, CxCaptcha, is_captcha_response
 from api.cipher import AESCipher
 from api.config import GlobalConst as gc
-from api.cookies import save_cookies
+from api.cookies import (
+    invalidate_cookie_verify_cache,
+    is_cookie_verified,
+    record_cookie_verified,
+    save_cookies,
+)
 from api.logger import truncated
 from api.privacy import redact, register_secret
 from api.quiz_retry import OBJECTIVE_TYPES, QuizRetryState, canonical_objective_answer
@@ -284,6 +289,22 @@ class StudyResult(Enum):
     def is_failure(self):
         return self not in self._non_failure()
 
+class CookieSessionExpiredError(RuntimeError):
+    """缓存 Cookie 登录态在业务请求中失效且无法恢复时抛出。"""
+
+
+def _is_login_page_response(resp) -> bool:
+    if resp is None:
+        return False
+    url = getattr(resp, "url", "")
+    text = getattr(resp, "text", "")
+    if isinstance(url, str) and "passport2.chaoxing.com" in url:
+        return True
+    if isinstance(text, str) and any(marker in text for marker in _LOGIN_PAGE_MARKERS):
+        return True
+    return False
+
+
 class Chaoxing:
     def __init__(self, account: Account = None, tiku: Tiku = None, **kwargs):
         self.account = account
@@ -294,6 +315,7 @@ class Chaoxing:
         self.session_manager = SessionManager(account.username if account else None)
         self._closed = False
         self._root_course_list_html = None
+        self._used_cached_cookie_login = False
         self.rate_limiter = RateLimiter(0.5) # 其他接口速率限制比较松
         self.video_log_limiter = RateLimiter(2) # 上报进度极其容易卡验证码，限制2s一次
         self._captcha_lock = threading.Lock()
@@ -350,20 +372,33 @@ class Chaoxing:
 
     def login(self, login_with_cookies=False):
         self._root_course_list_html = None
+        account_name = self.account.username if self.account else None
         if login_with_cookies:
-            logger.info("Logging in with cookies")
             self.session_manager.update_cookies()
+            session = self.session_manager.get_session()
+            has_uid = bool(self._cookie_value('_uid') or self._cookie_value('UID'))
+            if has_uid and is_cookie_verified(account_name, session.cookies):
+                self._used_cached_cookie_login = True
+                logger.debug("命中 Cookie 验活短缓存，跳过重复远程校验")
+                return {"status": True, "msg": "登录成功"}
+
+            self._used_cached_cookie_login = False
+            logger.info("Logging in with cookies")
             if not self._validate_cookie_session():
+                invalidate_cookie_verify_cache(account_name)
                 logger.warning("Cookie 登录校验失败，尝试使用账号密码重新登录")
                 if self.account and self.account.username and self.account.password:
                     return self.login(login_with_cookies=False)
                 return {"status": False, "msg": "cookies 已失效，请更新 cookies 或提供账号密码"}
             session = self.session_manager.get_session()
             self.session_manager.set_cookies(session.cookies)
-            save_cookies(session, self.account.username if self.account else None)
+            save_cookies(session, account_name)
+            record_cookie_verified(account_name, self.session_manager.get_session().cookies)
             logger.info("登录成功...")
             return {"status": True, "msg": "登录成功"}
 
+        self._used_cached_cookie_login = False
+        invalidate_cookie_verify_cache(account_name)
         if not self.account or not self.account.username or not self.account.password:
             return {"status": False, "msg": "用户名或密码不能为空"}
         # A fresh login must not inherit cookies from an earlier login attempt.
@@ -422,7 +457,7 @@ class Chaoxing:
         if resp.status_code != 200:
             return False
 
-        if "passport2.chaoxing.com" in resp.url or any(marker in resp.text for marker in _LOGIN_PAGE_MARKERS):
+        if _is_login_page_response(resp):
             return False
 
         self._root_course_list_html = resp.text
@@ -449,6 +484,20 @@ class Chaoxing:
         return fetch_account_display_name(self.session_manager.get_session())
 
     def get_course_list(self, cancel_check=None):
+        return self._fetch_course_list(cancel_check=cancel_check, _allow_relogin=True)
+
+    def _handle_expired_cached_session(self, cancel_check=None, *, _allow_relogin: bool):
+        account_name = self.account.username if self.account else None
+        invalidate_cookie_verify_cache(account_name)
+        if _allow_relogin and self._used_cached_cookie_login:
+            logger.warning("检测到缓存 Cookie 登录态已失效，正在重新执行完整登录校验")
+            relogin = self.login(login_with_cookies=True)
+            if relogin.get("status"):
+                return self._fetch_course_list(cancel_check=cancel_check, _allow_relogin=False)
+            raise CookieSessionExpiredError(relogin.get("msg") or "cookies 已失效，请重新登录")
+        return None
+
+    def _fetch_course_list(self, cancel_check=None, *, _allow_relogin: bool = True):
         _session = self.session_manager.get_session()
         _url = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata"
         _data = {"courseType": 1, "courseFolderId": 0, "query": "", "superstarClass": 0}
@@ -464,6 +513,10 @@ class Chaoxing:
         if cached is None:
             _resp = self._post_past_captcha(_session, _url, cancel_check, headers=_headers, data=_data)
             _resp.raise_for_status()
+            if _is_login_page_response(_resp):
+                recovered = self._handle_expired_cached_session(cancel_check, _allow_relogin=_allow_relogin)
+                if recovered is not None:
+                    return recovered
             cached = _resp.text
         # logger.trace(f"原始课程列表内容:\n{cached}")
         logger.info("课程列表读取完毕...")
@@ -472,6 +525,10 @@ class Chaoxing:
         _interaction_url = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/interaction"
         _interaction_resp = self._get_past_captcha(_session, _interaction_url, cancel_check)
         _interaction_resp.raise_for_status()
+        if _is_login_page_response(_interaction_resp):
+            recovered = self._handle_expired_cached_session(cancel_check, _allow_relogin=_allow_relogin)
+            if recovered is not None:
+                return recovered
         course_folder = decode_course_folder(_interaction_resp.text)
         for folder in course_folder:
             _data = {

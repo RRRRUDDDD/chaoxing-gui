@@ -529,6 +529,15 @@ class WebAppTests(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertEqual(self.client.post("/api/config", json=data).status_code, 400)
 
+    def test_courses_returns_401_when_cached_cookie_session_expires(self):
+        from api.base import CookieSessionExpiredError
+
+        self.chaoxing.get_course_list.side_effect = CookieSessionExpiredError("cookies 已失效，请更新 cookies 或提供账号密码")
+        response = self.client.post("/api/courses", json={"username": "alice", "password": "", "use_cookies": True})
+        self.assertEqual(response.status_code, 401)
+        self.assertFalse(response.get_json()["status"])
+        self.chaoxing.close.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,7 @@ from api.account_profile import sanitize_display_name
 from api.agent_bridge import ChaoxingAgentBridge
 from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
 from api.answer import Tiku
-from api.base import Account, Chaoxing
+from api.base import Account, Chaoxing, CookieSessionExpiredError
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
 from api.notification import Notification
@@ -323,6 +323,8 @@ def create_app(
                 if not result["status"]:
                     return jsonify({"status": False, "msg": result.get("msg", "登录失败")}), 401
                 return jsonify({"status": True, "data": chaoxing.get_course_list()})
+        except CookieSessionExpiredError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 401
         except Exception as exc:
             logger.error(f"获取课程列表错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500

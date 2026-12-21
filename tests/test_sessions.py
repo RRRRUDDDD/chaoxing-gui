@@ -9,8 +9,14 @@ from unittest.mock import Mock, patch
 import requests
 from loguru import logger
 
-from api.base import Account, Chaoxing
-from api.cookies import _cookie_path, save_cookies, use_cookies
+from api.base import Account, Chaoxing, CookieSessionExpiredError
+from api.cookies import (
+    _cookie_path,
+    invalidate_cookie_verify_cache,
+    is_cookie_verified,
+    save_cookies,
+    use_cookies,
+)
 from api.paths import data_dir
 from api.session import HTTP_TIMEOUT, SessionManager, get_current_session
 
@@ -255,6 +261,85 @@ class SessionTests(unittest.TestCase):
         with patch('api.cookies.gc.COOKIES_PATH', 'cookies.txt'), \
              patch('os.getcwd', return_value='/tmp/should_not_be_used'):
             self.assertEqual(ck._cookie_path(), Path(data_dir()) / 'cookies.txt')
+
+    def test_cookie_verify_short_ttl_cache_deduplicates_startup_logins(self):
+        invalidate_cookie_verify_cache()
+        self.addCleanup(invalidate_cookie_verify_cache)
+        with requests.Session() as session:
+            session.cookies.set('_uid', 'alice', domain='.chaoxing.com', path='/')
+            session.cookies.set('vc3', 'tok-1', domain='.chaoxing.com', path='/')
+            save_cookies(session, 'alice')
+
+        ok_resp = Mock(
+            status_code=200,
+            url='https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata',
+            text='<div>course list</div>',
+        )
+        c1 = Chaoxing(account=Account('alice', ''), tiku=None)
+        self.addCleanup(c1.close)
+        with patch.object(c1.session_manager.get_session(), 'post', return_value=ok_resp) as post1:
+            self.assertTrue(c1.login(login_with_cookies=True)['status'])
+            self.assertEqual(post1.call_count, 1)
+
+        # 第二个实例在 TTL 内复用验活缓存，不发远程 POST，且正确加载本地 Cookie。
+        c2 = Chaoxing(account=Account('alice', ''), tiku=None)
+        self.addCleanup(c2.close)
+        with patch.object(c2.session_manager.get_session(), 'post', side_effect=AssertionError('should skip remote verify')):
+            self.assertTrue(c2.login(login_with_cookies=True)['status'])
+        self.assertEqual(c2.get_uid(), 'alice')
+        self.assertTrue(c2._used_cached_cookie_login)
+
+        # 切换其他账号不会串号命中缓存。
+        with requests.Session() as session:
+            session.cookies.set('_uid', 'bob', domain='.chaoxing.com', path='/')
+            save_cookies(session, 'bob')
+        c_bob = Chaoxing(account=Account('bob', ''), tiku=None)
+        self.addCleanup(c_bob.close)
+        with patch.object(c_bob.session_manager.get_session(), 'post', return_value=ok_resp) as post_bob:
+            self.assertTrue(c_bob.login(login_with_cookies=True)['status'])
+            self.assertEqual(post_bob.call_count, 1)
+
+        # 密码登录会立即失效该账号的旧验活缓存。
+        c_pwd = Chaoxing(account=Account('alice', 'secret'), tiku=None)
+        self.addCleanup(c_pwd.close)
+        pwd_resp = Mock(status_code=200)
+        pwd_resp.json.return_value = {'status': False, 'msg2': 'bad'}
+        with patch.object(c_pwd.session_manager.get_session(), 'post', return_value=pwd_resp):
+            c_pwd.login(login_with_cookies=False)
+        self.assertFalse(is_cookie_verified('alice', use_cookies('alice')))
+
+    def test_cached_cookie_login_falls_back_on_expired_course_list_response(self):
+        invalidate_cookie_verify_cache()
+        self.addCleanup(invalidate_cookie_verify_cache)
+        with requests.Session() as session:
+            session.cookies.set('_uid', 'alice', domain='.chaoxing.com', path='/')
+            save_cookies(session, 'alice')
+
+        ok_resp = Mock(
+            status_code=200,
+            url='https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata',
+            text='<div>course list</div>',
+        )
+        c1 = Chaoxing(account=Account('alice', ''), tiku=None)
+        self.addCleanup(c1.close)
+        with patch.object(c1.session_manager.get_session(), 'post', return_value=ok_resp):
+            self.assertTrue(c1.login(login_with_cookies=True)['status'])
+
+        # 命中缓存后若业务请求返回登录页重定向，自动失效缓存并回退完整验活；若仍失效则抛 CookieSessionExpiredError。
+        c2 = Chaoxing(account=Account('alice', ''), tiku=None)
+        self.addCleanup(c2.close)
+        self.assertTrue(c2.login(login_with_cookies=True)['status'])
+        expired_resp = Mock(
+            status_code=200,
+            url='https://passport2.chaoxing.com/fanyalogin',
+            text='<form action="fanyalogin"></form>',
+        )
+        with patch.object(c2, '_post_past_captcha', return_value=expired_resp), \
+             patch.object(c2.session_manager.get_session(), 'post', return_value=expired_resp) as relogin_post:
+            with self.assertRaises(CookieSessionExpiredError):
+                c2.get_course_list()
+        self.assertEqual(relogin_post.call_count, 1)
+        self.assertFalse(is_cookie_verified('alice', use_cookies('alice')))
 
 
 if __name__ == '__main__':

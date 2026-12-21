@@ -25,7 +25,7 @@ from urllib3.util.retry import Retry
 
 from api.account_profile import fetch_account_display_name, sanitize_display_name
 from api.config import GlobalConst as gc
-from api.cookies import save_cookies
+from api.cookies import invalidate_cookie_verify_cache, save_cookies
 from api.logger import logger
 from api.privacy import register_secret
 from api.session import HTTP_TIMEOUT
@@ -388,6 +388,7 @@ class QrLoginManager:
             register_secret(uid)
             register_secret(username)
             self._save_cookies(entry.session, username)
+            invalidate_cookie_verify_cache(username)
             logger.info("扫码登录成功...")
             return {
                 "state": "confirmed",
