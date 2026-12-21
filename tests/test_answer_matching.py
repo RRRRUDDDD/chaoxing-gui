@@ -2,6 +2,7 @@ from types import SimpleNamespace
 import unittest
 
 from api.answer_check import check_answer, check_single, match_answer, split_answers
+from api.base import _random_answer
 
 
 class AnswerMatchingTests(unittest.TestCase):
@@ -110,6 +111,76 @@ class AnswerCheckValidationTests(unittest.TestCase):
                     self.assertFalse(check_answer(judgement_word, qtype, self.tiku))
         self.assertTrue(check_answer('0', 'judgement', self.tiku))
         self.assertTrue(check_answer('1', 'judgement', self.tiku))
+
+
+class MultipleChoiceSplitAndRandomTests(unittest.TestCase):
+    def test_strong_delimiter_preserves_commas_and_semicolons_inside_options(self):
+        options = (
+            'A. 坚持系统观念，统筹发展和安全；提高治理能力\n'
+            'B. 高内聚, 低耦合，模块化设计\n'
+            'C. 数据隔离|权限最小化；审计可追溯\n'
+            'D. 仅靠人工巡检，不做自动化测试'
+        )
+        question = {'type': 'multiple', 'options': options}
+        ans_abc = (
+            '坚持系统观念，统筹发展和安全；提高治理能力'
+            '###高内聚, 低耦合，模块化设计'
+            '###数据隔离|权限最小化；审计可追溯'
+        )
+        self.assertEqual(match_answer(ans_abc, question).answer, 'ABC')
+        ans_abcd = ans_abc + '###仅靠人工巡检，不做自动化测试'
+        self.assertEqual(match_answer(ans_abcd, question).answer, 'ABCD')
+        self.assertEqual(
+            split_answers(ans_abc, 'multiple'),
+            [
+                '坚持系统观念，统筹发展和安全；提高治理能力',
+                '高内聚, 低耦合，模块化设计',
+                '数据隔离|权限最小化；审计可追溯',
+            ],
+        )
+
+    def test_multiple_without_strong_delimiter_handles_letters_semicolons_and_single_comma_option(self):
+        options = (
+            'A. 推进依法治国，建设法治政府\n'
+            'B. 深化改革开放，激发市场活力\n'
+            'C. 坚持绿色发展，促进人与自然和谐共生'
+        )
+        question = {'type': 'multiple', 'options': options}
+        self.assertEqual(match_answer('A,B,C', question).answer, 'ABC')
+        self.assertEqual(match_answer('A；C', question).answer, 'AC')
+        self.assertEqual(match_answer('A、B、C', question).answer, 'ABC')
+        # Single option containing commas (exact and minor fuzzy punctuation difference)
+        self.assertEqual(match_answer('推进依法治国，建设法治政府', question).answer, 'A')
+        self.assertEqual(match_answer('坚持绿色发展，促进人与自然和谐共生。', question).answer, 'C')
+        # Semicolon separates options while preserving internal commas
+        self.assertEqual(
+            match_answer('推进依法治国，建设法治政府；深化改革开放，激发市场活力', question).answer,
+            'AB',
+        )
+
+    def test_random_answer_multiple_never_emits_chinese_or_non_option_chars(self):
+        options = (
+            'A. 下发通知，要求各地按期整改；并形成台账\n'
+            'B. 发起专题调研，摸清底数，完善方案\n'
+            'C. 造册登记，建立长效机制；定期复核\n'
+            'D. 加强监督问责，防止形式主义'
+        )
+        q = {'type': 'multiple', 'options': options}
+        valid_labels = {'A', 'B', 'C', 'D'}
+        for _ in range(100):
+            picked = _random_answer(q, options)
+            self.assertGreaterEqual(len(picked), 2)
+            self.assertLessEqual(len(picked), 4)
+            self.assertEqual(picked, ''.join(sorted(set(picked))))
+            self.assertTrue(set(picked) <= valid_labels, f'unexpected random answer: {picked!r}')
+
+        # Fallback when parse_options cannot parse (e.g., blank body on one line or stray text line)
+        malformed = 'A. 下发通知，按期整改\n无前缀干扰行，含逗号\nB. \nC. 造册登记，建立机制'
+        for _ in range(30):
+            picked = _random_answer(q, malformed)
+            self.assertTrue(picked)
+            self.assertTrue(set(picked) <= {'A', 'B', 'C'}, f'unexpected fallback random answer: {picked!r}')
+
 
 if __name__ == "__main__":
     unittest.main()

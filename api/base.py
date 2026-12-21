@@ -154,17 +154,26 @@ def _random_answer(q: dict, options: str, origin_html: str = "") -> str:
         return answer
 
     if q["type"] == "multiple":
-        logger.debug("当前选项列表[cut前] -> {}", options)
-        _op_list = _multi_cut(options, origin_html)
-        logger.debug("当前选项列表[cut后] -> {}", _op_list)
+        parsed = parse_options(options)
+        if parsed:
+            labels = [label for label, _ in parsed]
+        else:
+            raw_lines = options if isinstance(options, list) else str(options).splitlines()
+            labels = []
+            seen = set()
+            for line in raw_lines:
+                stripped = str(line or "").strip()
+                if stripped and "A" <= stripped[0] <= "Z" and stripped[0] not in seen:
+                    seen.add(stripped[0])
+                    labels.append(stripped[0])
 
-        if not _op_list:
+        if not labels:
             logger.error(
                 "选项为空, 未能正确提取题目选项信息! 请反馈并提供以上信息"
             )
             return answer
 
-        available_options = len(_op_list)
+        available_options = len(labels)
         select_count = 0
 
         # 根据可用选项数量调整可能选择的选项数
@@ -192,12 +201,8 @@ def _random_answer(q: dict, options: str, origin_html: str = "") -> str:
 
             select_count = random.choices(possible_counts, weights=weights, k=1)[0]
 
-        selected_options = random.sample(_op_list, select_count) if select_count > 0 else []
-
-        for option in selected_options:
-            answer += option[:1]  # 取首字为答案，例如A或B
-
-        answer = "".join(sorted(answer))
+        selected_labels = random.sample(labels, select_count) if select_count > 0 else []
+        answer = "".join(sorted(selected_labels))
     elif q["type"] == "single":
         answer = random.choice(options.split("\n"))[:1]  # 取首字为答案, 例如A或B
     # 判断题处理

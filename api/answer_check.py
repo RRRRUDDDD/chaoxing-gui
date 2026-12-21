@@ -12,6 +12,9 @@ _CUT_CHARS = frozenset({
 _SINGLE_MULTI_SEPARATORS = ("\n", "|", "#", "\t", "\r")
 
 _CODE_PATTERN = re.compile(r'\b(?:return|def|class|function|printf|import)\b|[{}]|#include')
+_STRONG_SPLIT_PATTERN = re.compile(r'###|===|---|#|\r?\n')
+_WEAK_SEMI_PATTERN = re.compile(r'[;；]')
+_WEAK_COMMA_PATTERN = re.compile(r'[|,，]')
 
 
 def check_single(answer):
@@ -125,10 +128,19 @@ def split_answers(answer, kind='multiple', expected=None):
     # Code and formula punctuation are data, never generic delimiters.
     if _CODE_PATTERN.search(text):
         return [text]
-    pattern = r'###|===|---|#|\r?\n|[;；]'
-    if kind == 'multiple':
-        pattern += r'|[|,，]'
-    return [part.strip() for part in re.split(pattern, text) if part.strip()]
+    # Strong delimiters take strict precedence so commas/semicolons/pipes inside option text stay intact.
+    if _STRONG_SPLIT_PATTERN.search(text):
+        return [part.strip() for part in _STRONG_SPLIT_PATTERN.split(text) if part.strip()]
+    # Weak delimiter layering: semicolons first, then pipes/commas for multiple choice.
+    if _WEAK_SEMI_PATTERN.search(text):
+        parts = [part.strip() for part in _WEAK_SEMI_PATTERN.split(text) if part.strip()]
+        if len(parts) > 1:
+            return parts
+    if kind == 'multiple' and _WEAK_COMMA_PATTERN.search(text):
+        parts = [part.strip() for part in _WEAK_COMMA_PATTERN.split(text) if part.strip()]
+        if len(parts) > 1:
+            return parts
+    return [text]
 
 
 def parse_options(options):
@@ -196,11 +208,15 @@ def _match_choices(text, question):
         if question['type'] == 'multiple' or len(set(parts)) == 1:
             return AnswerMatch(''.join(label for label, _ in options if label in parts), 'letters')
     selected = [_match_text(part, options) for part in parts]
-    if not selected or any(label is None for label in selected):
-        return AnswerMatch(reason='ambiguous_or_unmatched')
-    if question['type'] == 'single' and len(set(selected)) != 1:
-        return AnswerMatch(reason='ambiguous')
-    return AnswerMatch(''.join(label for label, _ in options if label in selected), 'text')
+    if selected and not any(label is None for label in selected):
+        if question['type'] == 'single' and len(set(selected)) != 1:
+            return AnswerMatch(reason='ambiguous')
+        return AnswerMatch(''.join(label for label, _ in options if label in selected), 'text')
+    if len(parts) > 1 and not _STRONG_SPLIT_PATTERN.search(text):
+        whole = _match_text(text, options)
+        if whole is not None:
+            return AnswerMatch(whole, 'text')
+    return AnswerMatch(reason='ambiguous_or_unmatched')
 
 
 def parse_matching_options(options):
