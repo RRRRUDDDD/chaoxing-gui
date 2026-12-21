@@ -16,9 +16,62 @@ _DETAIL = 'https://mooc1.chaoxing.com/mooc-ans/work/record-detail'
 # 因此判定本次提交不能只看新增序号，还要比对已有记录的分数变化。
 _RECHECK_ATTEMPTS = 3
 _RECHECK_INTERVALS = (4.0, 8.0)
+_SUBJECTIVE_RECHECK_ATTEMPTS = 2
+_SUBJECTIVE_RECHECK_INTERVALS = (2.0,)
+
+_ROW_CONTAINER_STOP_TAGS = frozenset({'ul', 'ol', 'table', 'tbody', 'thead', 'body', 'html', '[document]'})
+_PENDING_GRADE_RE = re.compile(r'待批阅|待批改|等待(?:教师|老师)?批阅|等待批改|批阅中')
+_UNSUBMITTED_RE = re.compile(r'未提交|未作答|未交卷|进行中|答题中')
+_COMPLETED_RE = re.compile(r'已完成|已批阅|已批改')
+_SUBMITTED_RE = re.compile(r'已提交|已交卷')
+_RECORD_TIME_RE = re.compile(
+    r'(?<!\d)(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?'
+    r'|\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)(?!\d)'
+)
 
 
-def parse_records(text):
+def _extract_record_status(row_container, score_node=None):
+    """提取单条作答记录的状态标签（pending_grade / unsubmitted / completed / submitted / None）。"""
+    texts = []
+    if row_container is not None:
+        for node in row_container.select('.viewStatus, .recordStatus, .status, .viewScore'):
+            t = node.get_text(' ', strip=True)
+            if t:
+                texts.append(t)
+        full = row_container.get_text(' ', strip=True)
+        if full:
+            texts.append(full)
+    elif score_node is not None:
+        t = score_node.get_text(' ', strip=True)
+        if t:
+            texts.append(t)
+
+    for text in texts:
+        if _PENDING_GRADE_RE.search(text):
+            return 'pending_grade'
+        if _UNSUBMITTED_RE.search(text):
+            return 'unsubmitted'
+        if _COMPLETED_RE.search(text):
+            return 'completed'
+        if _SUBMITTED_RE.search(text):
+            return 'submitted'
+    return None
+
+
+def _extract_record_submit_time(row_container):
+    """提取单条作答记录中的提交时间字符串（若存在）。"""
+    if row_container is None:
+        return None
+    for node in row_container.select('.viewTime, .submitTime, .time'):
+        match = _RECORD_TIME_RE.search(node.get_text(' ', strip=True))
+        if match:
+            return match.group(0)
+    match = _RECORD_TIME_RE.search(row_container.get_text(' ', strip=True))
+    return match.group(0) if match else None
+
+
+def parse_records_meta(text):
+    """解析作答记录列表，返回 {times: {'score': float|None, 'status': str|None, 'submit_time': str|None}}。"""
     soup = BeautifulSoup(text, 'lxml')
     records = {}
     for number in soup.select('.viewNum'):
@@ -26,15 +79,20 @@ def parse_records(text):
         if not match:
             raise ValueError('作答序号无法解析')
         container = number.parent
+        row_container = None
         score_node = None
         while container is not None:
             if len(container.select('.viewNum')) != 1:
                 break
+            if getattr(container, 'name', None) not in _ROW_CONTAINER_STOP_TAGS:
+                row_container = container
             candidates = container.select('.viewScore')
             if candidates:
                 if len(candidates) != 1:
                     raise ValueError('作答成绩不唯一')
                 score_node = candidates[0]
+                break
+            if getattr(container, 'name', None) in ('li', 'tr'):
                 break
             container = container.parent
         score = None
@@ -46,10 +104,18 @@ def parse_records(text):
         times = int(match[1])
         if times in records:
             raise ValueError('重复的作答记录')
-        records[times] = score
+        records[times] = {
+            'score': score,
+            'status': _extract_record_status(row_container, score_node),
+            'submit_time': _extract_record_submit_time(row_container),
+        }
     if not records and not re.search(r'暂无(?:作答|答题|提交)?记录|没有作答记录', soup.get_text()):
         raise ValueError('未能确认作答记录列表')
     return records
+
+
+def parse_records(text):
+    return {times: entry['score'] for times, entry in parse_records_meta(text).items()}
 
 
 def _extract_question_grade_status(node) -> str:
@@ -274,11 +340,12 @@ def parse_detail_meta(text, *, score=None):
 
 
 class WorkResultReader:
-    def __init__(self, session, course, form, *, cancelled, wait, rate_limit):
+    def __init__(self, session, course, form, *, cancelled, wait, rate_limit, has_subjective=False):
         self.session = session
         self.cancelled = cancelled
         self.wait = wait
         self.rate_limit = rate_limit
+        self.has_subjective = bool(has_subjective)
         self.params = {
             'courseId': str(course.get('courseId', '')), 'classId': str(course.get('clazzId', '')),
             'cpi': str(course.get('cpi', '')), 'workId': str(form.get('workId') or form.get('workRelationId') or ''),
@@ -300,6 +367,7 @@ class WorkResultReader:
             if val
         }
         self.baseline = None
+        self.baseline_meta = None
 
     def _read(self, url, **extra):
         if self.cancelled():
@@ -322,7 +390,8 @@ class WorkResultReader:
         if not all(self.params[key] for key in ('courseId', 'classId', 'workId', 'workAnswerId')):
             return
         try:
-            self.baseline = parse_records(self._read(_RECORDS))
+            self.baseline_meta = parse_records_meta(self._read(_RECORDS))
+            self.baseline = {times: entry['score'] for times, entry in self.baseline_meta.items()}
             logger.debug('提交前作答记录基线：{}', dict(sorted(self.baseline.items())))
         except Exception as exc:
             logger.debug('提交前作答记录不可用: {}: {}', type(exc).__name__, exc)
@@ -339,11 +408,21 @@ class WorkResultReader:
             return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
         if self.baseline is None:
             return result
+        baseline_meta = (
+            self.baseline_meta
+            if self.baseline_meta is not None
+            else {t: {'score': s, 'status': None, 'submit_time': None} for t, s in self.baseline.items()}
+        )
+        max_attempts = _SUBJECTIVE_RECHECK_ATTEMPTS if self.has_subjective else _RECHECK_ATTEMPTS
+        intervals = _SUBJECTIVE_RECHECK_INTERVALS if self.has_subjective else _RECHECK_INTERVALS
         saw_matched_record = False
-        for attempt in range(_RECHECK_ATTEMPTS):
+        last_records_meta = None
+        for attempt in range(max_attempts):
             try:
                 records_html = self._read(_RECORDS)
-                records = parse_records(records_html)
+                records_meta = parse_records_meta(records_html)
+                records = {times: entry['score'] for times, entry in records_meta.items()}
+                last_records_meta = records_meta
             except InterruptedError:
                 return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
             except Exception as exc:
@@ -352,18 +431,37 @@ class WorkResultReader:
             new = set(records) - set(self.baseline)
             updated = {times for times, score in records.items()
                        if times in self.baseline and self.baseline[times] != score}
-            logger.debug('成绩回查第{}/{}次：平台共{}条记录，新增{}，更新{}，对应成绩{}',
-                         attempt + 1, _RECHECK_ATTEMPTS, len(records), sorted(new),
-                         sorted(updated), [records[times] for times in sorted(new | updated)])
+            meta_updated = {
+                times for times, meta in records_meta.items()
+                if times in baseline_meta
+                and times not in updated
+                and (
+                    (meta['status'] is not None and meta['status'] != baseline_meta[times]['status'])
+                    or (meta['submit_time'] is not None and meta['submit_time'] != baseline_meta[times]['submit_time'])
+                )
+            }
+            changed = new | updated | meta_updated
+            logger.debug('成绩回查第{}/{}次：平台共{}条记录，新增{}，更新{}，状态/时间变化{}，对应成绩{}',
+                         attempt + 1, max_attempts, len(records), sorted(new),
+                         sorted(updated), sorted(meta_updated), [records[times] for times in sorted(changed)])
             # More than one changed record could be a concurrent submission elsewhere.
-            if len(new) + len(updated) > 1:
+            if len(changed) > 1:
                 result['reason'] = '发现{}条与本次提交相关的作答记录，无法确认对应关系'.format(
-                    len(new) + len(updated))
+                    len(changed))
                 break
-            if new or updated:
-                times = next(iter(new | updated))
+            if changed:
+                times = next(iter(changed))
                 score = records[times]
-                if score is not None:
+                meta = records_meta[times]
+                is_pending_status = meta['status'] == 'pending_grade'
+                if is_pending_status and (score is None or times in meta_updated):
+                    result.update(
+                        result_status='pending_grade',
+                        score=score,
+                        reason='已提交，等待教师批阅',
+                    )
+                    return result
+                if score is not None and (times in new or times in updated or meta['status'] == 'completed'):
                     result.update(result_status='confirmed', score=score,
                                   reason='已读取本次提交后新增记录的成绩' if new
                                   else '已读取本次提交更新的作答记录成绩')
@@ -409,9 +507,25 @@ class WorkResultReader:
                     except Exception:
                         result['reason'] += '；逐题详情未能确认'
                     return result
+                if times in meta_updated and score is None:
+                    result.update(
+                        result_status='pending_grade',
+                        score=None,
+                        reason='已提交，等待教师批阅',
+                    )
+                    return result
                 saw_matched_record = True
-            if attempt < _RECHECK_ATTEMPTS - 1 and self.wait(_RECHECK_INTERVALS[attempt]):
+            if attempt < max_attempts - 1 and self.wait(intervals[attempt]):
                 return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
+        if self.has_subjective and last_records_meta is not None:
+            latest_meta = last_records_meta[max(last_records_meta)] if last_records_meta else None
+            if saw_matched_record or (latest_meta is not None and latest_meta['score'] is None):
+                result.update(
+                    result_status='pending_grade',
+                    score=None,
+                    reason='测验含主观题，已提交，等待教师批阅',
+                )
+                return result
         if saw_matched_record:
             result['reason'] = '已定位本次提交对应的作答记录，成绩尚未生成'
         elif result['reason'] == '无法确认本次提交对应的作答记录':

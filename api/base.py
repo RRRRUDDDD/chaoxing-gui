@@ -1695,6 +1695,14 @@ class Chaoxing:
                     result.get("score"),
                     result.get("passed"),
                 )
+            elif result.get("result_status") == "pending_grade":
+                logger.info(
+                    "第 {}/{} 次自动重做已提交，待批阅：{}",
+                    retry_idx,
+                    max_retries,
+                    result.get("reason"),
+                )
+                return result
             else:
                 logger.warning("第 {}/{} 次自动重做已提交，成绩未确认：{}", retry_idx, max_retries, result.get("reason"))
                 return result
@@ -1805,11 +1813,16 @@ class Chaoxing:
 
         reader = None
         if questions["pyFlag"] == "":
+            has_subjective = any(
+                str(q.get("type") or "").strip().lower() in ("shortanswer", "translation", "unknown")
+                for q in submitted_questions
+            )
             reader = WorkResultReader(
                 _session, _course, questions,
                 cancelled=lambda: _is_cancelled(cancel_check),
                 wait=lambda seconds: _wait_for_cancel(seconds, cancel_check),
                 rate_limit=self.rate_limiter.limit_rate,
+                has_subjective=has_subjective,
             )
             reader.capture_baseline()
         if _is_cancelled(cancel_check):
@@ -1828,6 +1841,8 @@ class Chaoxing:
                         submitted_questions, result, cancel_check,
                     )
                     _job["work_result"] = result
+            elif result["result_status"] == "pending_grade":
+                logger.info("章节测验已提交，待批阅：{}", result["reason"])
             else:
                 logger.warning("章节测验已提交，成绩未确认：{}", result["reason"])
         return StudyResult.SKIPPED if questions["pyFlag"] == "1" else StudyResult.SUCCESS

@@ -259,3 +259,68 @@ class WorkResultTests(unittest.TestCase):
                 'enc': 'pageEnc',
             },
         )
+
+    def test_pending_grade_status_change_converges_immediately_without_waiting(self):
+        before = (
+            '<ul><li><span class="viewNum">第1次</span>'
+            '<span class="viewStatus">未提交</span></li></ul>'
+        )
+        after = (
+            '<ul><li><span class="viewNum">第1次</span>'
+            '<span class="viewScore">待批阅</span></li></ul>'
+        )
+        reader = self.reader([before, after])
+        reader.capture_baseline()
+        result = reader.check()
+        self.assertEqual(result['result_status'], 'pending_grade')
+        self.assertIsNone(result['score'])
+        self.assertEqual(result['reason'], '已提交，等待教师批阅')
+        self.assertEqual(reader.wait.call_count, 0)
+        self.assertEqual(reader.session.get.call_count, 2)
+
+    def test_submit_time_change_with_none_score_converges_immediately(self):
+        before = (
+            '<ul><li><span class="viewNum">第1次</span>'
+            '<span class="viewTime">2026-12-20 10:00:00</span></li></ul>'
+        )
+        after = (
+            '<ul><li><span class="viewNum">第1次</span>'
+            '<span class="viewTime">2026-12-20 10:05:12</span></li></ul>'
+        )
+        reader = self.reader([before, after])
+        reader.capture_baseline()
+        result = reader.check()
+        self.assertEqual(result['result_status'], 'pending_grade')
+        self.assertIsNone(result['score'])
+        self.assertEqual(result['reason'], '已提交，等待教师批阅')
+        self.assertEqual(reader.wait.call_count, 0)
+
+    def test_subjective_quiz_uses_shorter_recheck_and_converges_to_pending_grade(self):
+        session = Mock()
+        pages = [records((1, None))] * 3
+        replies = []
+        for text in pages:
+            reply = requests.Response()
+            reply.status_code = 200
+            reply._content = text.encode('utf8')
+            reply.encoding = 'utf8'
+            replies.append(reply)
+        session.get.side_effect = replies
+        wait = Mock(return_value=False)
+        reader = WorkResultReader(
+            session,
+            {'courseId': '1', 'clazzId': '2', 'cpi': '3'},
+            {'workId': '4', 'workAnswerId': '5'},
+            cancelled=Mock(return_value=False),
+            wait=wait,
+            rate_limit=Mock(),
+            has_subjective=True,
+        )
+        reader.capture_baseline()
+        result = reader.check()
+        self.assertEqual(result['result_status'], 'pending_grade')
+        self.assertIsNone(result['score'])
+        self.assertIn('主观题', result['reason'])
+        self.assertEqual(wait.call_count, 1)
+        self.assertEqual(wait.call_args.args[0], 2.0)
+        self.assertEqual(session.get.call_count, 3)
