@@ -64,6 +64,11 @@ async function runAgentWithProgress(params, { onProgress, signal, timeout = 1800
   signal?.addEventListener('abort', onAbort, { once: true });
 
   const deadline = Date.now() + Math.max(30000, timeout);
+  let contentOffset = 0;
+  let reasoningOffset = 0;
+  let accumulatedContent = '';
+  let accumulatedReasoning = '';
+
   try {
     while (true) {
       if (signal?.aborted) {
@@ -74,8 +79,40 @@ async function runAgentWithProgress(params, { onProgress, signal, timeout = 1800
         sendCancel();
         throw new Error('Agent 执行超时，已自动停止，请稍后重试');
       }
-      const snap = await aiRpc('agent.chat.poll', { runId }, { timeout: 15000, signal });
-      onProgress?.(snap);
+      const snap = await aiRpc(
+        'agent.chat.poll',
+        { runId, contentOffset, reasoningOffset },
+        { timeout: 15000, signal }
+      );
+      if (snap) {
+        if (snap.streamContentReset) {
+          accumulatedContent = String(snap.streamContentDelta || '');
+        } else if (typeof snap.streamContentDelta === 'string') {
+          accumulatedContent += snap.streamContentDelta;
+        } else if (typeof snap.streamContent === 'string') {
+          accumulatedContent = snap.streamContent;
+        }
+        contentOffset = typeof snap.streamContentLength === 'number'
+          ? snap.streamContentLength
+          : accumulatedContent.length;
+
+        if (snap.streamReasoningReset) {
+          accumulatedReasoning = String(snap.streamReasoningDelta || '');
+        } else if (typeof snap.streamReasoningDelta === 'string') {
+          accumulatedReasoning += snap.streamReasoningDelta;
+        } else if (typeof snap.streamReasoning === 'string') {
+          accumulatedReasoning = snap.streamReasoning;
+        }
+        reasoningOffset = typeof snap.streamReasoningLength === 'number'
+          ? snap.streamReasoningLength
+          : accumulatedReasoning.length;
+
+        onProgress?.({
+          ...snap,
+          streamContent: accumulatedContent,
+          streamReasoning: accumulatedReasoning,
+        });
+      }
       if (snap?.status === 'completed') {
         return snap.result;
       }
@@ -85,7 +122,10 @@ async function runAgentWithProgress(params, { onProgress, signal, timeout = 1800
       if (snap?.status === 'error') {
         throw new Error(snap.error || 'AI 助教响应失败');
       }
-      await sleepWithSignal(320, signal);
+      const isStreamingActive = snap?.phase === 'streaming'
+        || Boolean(snap?.streamContentDelta)
+        || Boolean(snap?.streamReasoningDelta);
+      await sleepWithSignal(isStreamingActive ? 180 : 320, signal);
     }
   } catch (err) {
     if (signal?.aborted || err?.name === 'CanceledError' || err?.name === 'AbortError' || err?.cancelled) {
@@ -159,10 +199,13 @@ export const aiApi = {
   listAgentSessions: (opts) => aiRpc('agent.sessions.list', {}, opts),
   createAgentSession: (title = '新对话', opts) => aiRpc('agent.sessions.create', { title }, opts),
   renameAgentSession: (id, title, opts) => aiRpc('agent.sessions.rename', { id, title }, opts),
+  deleteAgentMessage: (id, index, opts) => aiRpc('agent.sessions.deleteMessage', { id, index }, opts),
   clearAgentSession: (id, opts) => aiRpc('agent.sessions.clear', { id }, opts),
   deleteAgentSession: (id, opts) => aiRpc('agent.sessions.delete', { id }, opts),
   startAgentRun: (params, opts) => aiRpc('agent.chat.start', params, opts),
   pollAgentRun: (runId, opts) => aiRpc('agent.chat.poll', { runId }, opts),
+  approveAgentAction: (runId, approvalId, approved, opts) =>
+    aiRpc('agent.chat.approve', { runId, approvalId, approved: Boolean(approved) }, opts),
   cancelAgentRun: (runId, opts) => aiRpc('agent.chat.cancel', { runId }, opts),
   chatWithAgent: (params, opts = {}) => (
     typeof opts?.onProgress === 'function'

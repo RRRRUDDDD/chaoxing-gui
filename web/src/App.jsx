@@ -4,8 +4,10 @@ import CourseSelection from './components/CourseSelection';
 import StudyProgress from './components/StudyProgress';
 import AIWorkspace from './components/ai/AIWorkspace';
 import QuickTutorDrawer from './components/ai/QuickTutorDrawer';
+import { ToastViewport } from './components/ai/aiShared';
 import { ScheduledShutdownBanner } from './components/ShutdownBanner';
 import api from './api/axios';
+import { aiApi } from './api/aiApi';
 import { sessionStore, validTaskId } from './lib/sessionStore';
 import { isTerminalStatus, startTaskPolling } from './lib/taskPolling';
 import { expiredTaskMessage } from './lib/uiText';
@@ -39,6 +41,8 @@ function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiTab, setAiTab] = useState('dashboard');
   const [quickTutorOpen, setQuickTutorOpen] = useState(false);
+  const [aiConfig, setAiConfig] = useState(null);
+  const [appToasts, setAppToasts] = useState([]);
   const [syncedAiEngine, setSyncedAiEngine] = useState(null);
   const [configSyncVersion, setConfigSyncVersion] = useState(0);
   const openAI = useCallback((tab = 'dashboard') => {
@@ -49,6 +53,27 @@ function App() {
   const closeAI = useCallback(() => setAiOpen(false), []);
   const openQuickTutor = useCallback(() => setQuickTutorOpen(true), []);
   const closeQuickTutor = useCallback(() => setQuickTutorOpen(false), []);
+  const pushAppToast = useCallback((message, type = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setAppToasts((prev) => [...prev.slice(-3), { id, message, type }]);
+    setTimeout(() => {
+      setAppToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3200);
+  }, []);
+  const dismissAppToast = useCallback((id) => {
+    setAppToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    if (!quickTutorOpen || aiOpen || !userInfo || isPreview) return undefined;
+    let cancelled = false;
+    aiApi.getConfig()
+      .then((res) => {
+        if (!cancelled && res?.config) setAiConfig(res.config);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [quickTutorOpen, aiOpen, userInfo, isPreview, configSyncVersion]);
   const chaoxingContext = useMemo(
     () => ({ userInfo, activeTaskId: taskId, taskStatus }),
     [userInfo, taskId, taskStatus],
@@ -371,6 +396,8 @@ function App() {
       shutdownOnCompleteRef.current = false;
       setAiOpen(false);
       setQuickTutorOpen(false);
+      setAiConfig(null);
+      setAppToasts([]);
       setSyncedAiEngine(null);
       setConfigSyncVersion(0);
       setUserInfo(null);
@@ -467,13 +494,17 @@ function App() {
       {!aiOpen && userInfo && (
         <QuickTutorDrawer
           open={quickTutorOpen}
+          config={aiConfig}
           chaoxingContext={chaoxingContext}
           onAgentEffects={handleAgentEffects}
           onViewProgress={handleViewProgress}
+          onNavigate={openAI}
+          onToast={pushAppToast}
           onClose={closeQuickTutor}
           onOpenFullAgent={() => openAI('agent')}
         />
       )}
+      {!aiOpen && <ToastViewport toasts={appToasts} onDismiss={dismissAppToast} />}
     </div>
   );
 }

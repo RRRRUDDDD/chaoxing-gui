@@ -626,4 +626,306 @@ describe('AIWorkspace', () => {
     });
     expect(await screen.findByText('80%')).toBeTruthy();
   });
+
+  it('displays accumulated token usage and supports model selection, navigation, and fallback toast in QuickTutorDrawer', async () => {
+    setupDefaultMocks();
+    const onNavigate = vi.fn();
+    vi.spyOn(aiApi, 'chatWithAgent').mockResolvedValue({
+      session: {
+        id: 'sess-tok',
+        title: '快捷辅导',
+        messages: [
+          { role: 'user', content: '查一下知识图谱' },
+          {
+            role: 'assistant',
+            content: '已为你查询《计算机网络》图谱。',
+            modelName: 'DeepSeek Chat',
+            durationMs: 320,
+            usage: { promptTokens: 840, completionTokens: 400, totalTokens: 1240 },
+            toolCalls: [
+              { id: 't1', name: 'ai_get_knowledge_graph', label: '查询学科知识图谱', ok: true, summary: '《计网》共 5 个知识点' },
+            ],
+          },
+        ],
+      },
+      uiEffects: [],
+    });
+    vi.spyOn(aiApi, 'saveQuestion').mockResolvedValue({ id: 101 });
+
+    render(
+      <QuickTutorDrawer
+        open
+        config={mockConfig}
+        chaoxingContext={{ userInfo: { username: '13800138000', use_cookies: true } }}
+        onNavigate={onNavigate}
+        onClose={vi.fn()}
+      />
+    );
+
+    const modelSelect = await screen.findByLabelText('快捷切换模型');
+    fireEvent.change(modelSelect, { target: { value: 'deepseek/deepseek-chat' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '查看我的学习通课程' }));
+    expect(await screen.findByText(/1,240 tokens/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '查看图谱' }));
+    expect(onNavigate).toHaveBeenCalledWith('study');
+
+    // Clicking 存题库 opens structured QuestionEditorModal, and saving renders local fallback toast
+    fireEvent.click(screen.getByRole('button', { name: /存题库/ }));
+    expect(await screen.findByText('新增题目')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '保存题目' }));
+    expect(await screen.findByText(/已将题目结构化保存到本地题库/)).toBeTruthy();
+  });
+
+  it('supports live streaming text/reasoning, high-risk approval card, and pasted image attachments', async () => {
+    setupDefaultMocks();
+    const approveSpy = vi.spyOn(aiApi, 'approveAgentAction').mockResolvedValue({ status: 'running' });
+
+    let resolveChat;
+    let capturedOnProgress;
+    const chatSpy = vi.spyOn(aiApi, 'chatWithAgent').mockImplementation((_params, opts) => {
+      capturedOnProgress = opts?.onProgress;
+      opts?.onProgress?.({
+        runId: 'run-p2',
+        status: 'running',
+        phase: 'waiting_approval',
+        step: 1,
+        maxSteps: 8,
+        elapsedMs: 600,
+        streamReasoning: '正在分析课程参数与自动关机风险',
+        streamContent: '已检测到目标课程 **高等数学**。',
+        pendingApproval: {
+          approvalId: 'ap-1',
+          toolName: 'chaoxing_start_study',
+          label: '启动学习通自动刷课',
+          title: '启动学习通自动刷课（含自动关机）',
+          risk: 'high',
+          details: ['目标课程：高等数学', '高危提示：任务完成后将自动关闭电脑'],
+        },
+        activeTools: [{ id: 't1', name: 'chaoxing_start_study', label: '启动学习通自动刷课' }],
+        toolCalls: [],
+      });
+      return new Promise((resolve) => {
+        resolveChat = resolve;
+      });
+    });
+
+    render(<AIWorkspace onBack={vi.fn()} initialTab="agent" />);
+    const textarea = await screen.findByPlaceholderText(/粘贴截图/);
+
+    // Paste a PNG image into the composer
+    const fakePng = new File([new Uint8Array([137, 80, 78, 71])], 'question.png', { type: 'image/png' });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => fakePng }],
+        files: [fakePng],
+      },
+    });
+
+    expect(await screen.findByText(/已附带 1\/3 张截图/)).toBeTruthy();
+
+    fireEvent.change(textarea, { target: { value: '帮我解这道图题并刷高数' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    // Attachment strip is cleared on send, payload contains data:image/png;base64,...
+    await waitFor(() => {
+      expect(chatSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '帮我解这道图题并刷高数',
+          images: [expect.stringMatching(/^data:image\/png;base64,/)],
+        }),
+        expect.any(Object)
+      );
+    });
+    expect(screen.queryByText(/已附带 1\/3 张截图/)).toBeNull();
+
+    // Live streaming content, thinking stream, and high-risk approval card all render
+    expect(await screen.findByRole('alertdialog', { name: '高风险操作二次确认' })).toBeTruthy();
+    expect(screen.getByText(/高危提示：任务完成后将自动关闭电脑/)).toBeTruthy();
+    expect(screen.getByText('实时深度思考流')).toBeTruthy();
+    expect(screen.getByText(/已检测到目标课程/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    await waitFor(() => {
+      expect(approveSpy).toHaveBeenCalledWith('run-p2', 'ap-1', false);
+    });
+
+    capturedOnProgress?.({
+      runId: 'run-p2',
+      status: 'running',
+      phase: 'streaming',
+      step: 2,
+      maxSteps: 8,
+      streamContent: '已按你的要求取消自动关机刷课。',
+      streamReasoning: '',
+      activeTools: [],
+      toolCalls: [],
+    });
+    expect(await screen.findByText('已按你的要求取消自动关机刷课。')).toBeTruthy();
+
+    resolveChat({
+      session: {
+        id: 'sess-p2',
+        title: '帮我解这道图题并刷高数',
+        messages: [
+          { role: 'user', content: '帮我解这道图题并刷高数', imageCount: 1 },
+          { role: 'assistant', content: '已按你的要求取消自动关机刷课。', modelName: 'DeepSeek Chat' },
+        ],
+      },
+      uiEffects: [],
+    });
+    expect(await screen.findByText(/附带 1 张题目截图/)).toBeTruthy();
+  });
+
+  it('supports Phase 4 full-text session search, slash commands, rich tool cards, edit-resend, delete, structured save modal, and markdown export', async () => {
+    setupDefaultMocks();
+    vi.spyOn(aiApi, 'listAgentSessions').mockResolvedValue({
+      items: [
+        {
+          id: 'sess-alpha',
+          title: '计算机网络复习',
+          summary: '已复习物理层与数据链路层。',
+          messages: [
+            { role: 'user', content: '什么是 TCP 三次握手？\nA. 建立连接\nB. 断开连接' },
+            {
+              role: 'assistant',
+              content: '**参考答案**：A\n**解析**：TCP 通过三次握手建立可靠连接。',
+              modelName: 'DeepSeek Chat',
+              toolCalls: [
+                {
+                  id: 'ov-1',
+                  name: 'ai_get_study_overview',
+                  label: '读取学习总览与到期复习',
+                  ok: true,
+                  summary: '12 题 · 1 学科 · 1 个待复习知识点',
+                  resultPreview: JSON.stringify({
+                    ok: true,
+                    dueNodes: [{ nodeId: 77, subjectName: '计算机网络', name: 'TCP 拥塞控制', retentionPct: 45 }],
+                  }),
+                },
+                {
+                  id: 'cs-1',
+                  name: 'chaoxing_list_courses',
+                  label: '获取学习通课程列表',
+                  ok: true,
+                  summary: '获取到 1 门课程',
+                  resultPreview: JSON.stringify({
+                    ok: true,
+                    courses: [{ courseId: 'c-900', title: '计算机网络原理', teacher: '王老师' }],
+                  }),
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'sess-beta',
+          title: '高等数学笔记',
+          messages: [
+            { role: 'user', content: '洛必达法则适用条件是什么？' },
+            { role: 'assistant', content: '需要满足 0/0 或 ∞/∞ 型未定式。', modelName: 'DeepSeek Chat' },
+          ],
+        },
+      ],
+    });
+    const reviewSpy = vi.spyOn(aiApi, 'reviewGraphNode').mockResolvedValue({ mastery: 2 });
+    const saveQuestionSpy = vi.spyOn(aiApi, 'saveQuestion').mockResolvedValue({ id: 501 });
+    const deleteMsgSpy = vi.spyOn(aiApi, 'deleteAgentMessage').mockResolvedValue({
+      id: 'sess-alpha',
+      title: '计算机网络复习',
+      messages: [],
+    });
+    const chatSpy = vi.spyOn(aiApi, 'chatWithAgent').mockResolvedValue({
+      session: {
+        id: 'sess-alpha',
+        title: '计算机网络复习',
+        messages: [
+          { role: 'user', content: '修改后的提问' },
+          { role: 'assistant', content: '已按修改后的问题回复。', modelName: 'DeepSeek Chat' },
+        ],
+      },
+      uiEffects: [],
+    });
+
+    render(<AIWorkspace onBack={vi.fn()} initialTab="agent" />);
+    expect(await screen.findByText('已自动压缩早期对话学习背景摘要')).toBeTruthy();
+
+    // 1) Rich tool cards: due-node quick review + collapsible course table
+    expect(screen.getByText('TCP 拥塞控制')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '熟练' }));
+    await waitFor(() => {
+      expect(reviewSpy).toHaveBeenCalledWith(77, 'good');
+    });
+    expect(await screen.findByText(/已打卡（熟练）/)).toBeTruthy();
+    expect(screen.getByText('快捷查看课程表（1 门）')).toBeTruthy();
+
+    // 2) Full-text session search matches message body (not just title)
+    const searchInput = screen.getByPlaceholderText('全文搜索历史对话...');
+    fireEvent.change(searchInput, { target: { value: '洛必达' } });
+    expect(screen.getByText('高等数学笔记')).toBeTruthy();
+    expect(screen.getByText('命中 1 处')).toBeTruthy();
+    expect(screen.queryByText('计算机网络复习')).toBeNull();
+    fireEvent.change(searchInput, { target: { value: '' } });
+
+    // 3) Structured Save to Bank opens QuestionEditorModal with parsed answer & explanation
+    fireEvent.click(screen.getByRole('button', { name: /存入题库/ }));
+    expect(await screen.findByText('新增题目')).toBeTruthy();
+    expect(screen.getByDisplayValue('A')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '保存题目' }));
+    await waitFor(() => {
+      expect(saveQuestionSpy).toHaveBeenCalledWith(expect.objectContaining({
+        answer: 'A',
+        questionType: 'single',
+      }));
+    });
+
+    // 4) Markdown note export button works cleanly
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-md');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      fireEvent.click(screen.getByTitle('导出当前会话为 Markdown 学习笔记'));
+      expect(await screen.findByText(/已导出为 Markdown 学习笔记/)).toBeTruthy();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+
+    // 5) Slash command popup appears when typing "/" and executes on click
+    const textarea = screen.getByPlaceholderText(/快捷指令/);
+    fireEvent.change(textarea, { target: { value: '/rev' } });
+    const slashOption = await screen.findByRole('option', { name: /\/review/ });
+    fireEvent.click(slashOption);
+    await waitFor(() => {
+      expect(chatSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('艾宾浩斯复习计划'),
+        }),
+        expect.any(Object)
+      );
+    });
+
+    // 6) Inline edit & resend user message passes truncateFromIndex: 0
+    fireEvent.click(screen.getByTitle('编辑并重新提问（将截断后续回复）'));
+    const editBox = screen.getByDisplayValue('修改后的提问');
+    fireEvent.change(editBox, { target: { value: '再改一次提问' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存并重发' }));
+    await waitFor(() => {
+      expect(chatSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '再改一次提问',
+          truncateFromIndex: 0,
+        }),
+        expect.any(Object)
+      );
+    });
+
+    // 7) Delete single Q&A pair calls aiApi.deleteAgentMessage
+    fireEvent.click(screen.getByTitle('删除此条问答'));
+    await waitFor(() => {
+      expect(deleteMsgSpy).toHaveBeenCalledWith('sess-alpha', 0);
+    });
+  });
 });

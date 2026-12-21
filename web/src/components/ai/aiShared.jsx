@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import BaseConfirmDialog from '../ui/ConfirmDialog';
+import { MarkdownContent } from '../ui/MarkdownContent';
 import {
-  X, Check, Copy, AlertTriangle, CheckCircle2, Info, Wrench, XCircle, ExternalLink, Loader2, Square,
+  X, Check, Copy, AlertTriangle, CheckCircle2, Info, Wrench, XCircle, ExternalLink, Loader2, Square, ShieldAlert,
 } from 'lucide-react';
 
 export const QUESTION_TYPE_OPTIONS = [
@@ -249,7 +250,7 @@ export function ToastViewport({ toasts, onDismiss }) {
   );
 }
 
-export { MarkdownContent } from '../ui/MarkdownContent';
+export { MarkdownContent };
 
 export function buildChaoxingAgentPayload(chaoxingContext) {
   const cxUser = chaoxingContext?.userInfo;
@@ -263,29 +264,61 @@ export function buildChaoxingAgentPayload(chaoxingContext) {
   };
 }
 
-export function AgentLiveProgressCard({ progress, enableTools = true, onCancel }) {
+export function AgentLiveProgressCard({ progress, enableTools = true, onCancel, onApprove }) {
+  const [submittingApprovalId, setSubmittingApprovalId] = useState(null);
   const step = progress?.step || 1;
   const maxSteps = progress?.maxSteps || 8;
   const phase = progress?.phase || 'thinking';
   const activeTools = Array.isArray(progress?.activeTools) ? progress.activeTools : [];
   const completedTools = Array.isArray(progress?.toolCalls) ? progress.toolCalls : [];
+  const streamContent = String(progress?.streamContent || '');
+  const streamReasoning = String(progress?.streamReasoning || '');
+  const pendingApproval = phase === 'waiting_approval' ? progress?.pendingApproval || null : null;
   const elapsedSec = typeof progress?.elapsedMs === 'number'
     ? `${(progress.elapsedMs / 1000).toFixed(1)}s`
     : '';
 
-  const phaseText = phase === 'running_tools' && activeTools.length > 0
-    ? `正在执行工具：${activeTools.map((t) => t.label || t.name).join('、')}`
-    : phase === 'summarizing'
-      ? '工具执行完成，正在汇总分析结果...'
-      : enableTools
-        ? 'AI Agent 正在分析意图与规划工具...'
-        : 'AI 助教正在结合你的学习上下文思考...';
+  const phaseText = pendingApproval
+    ? `等待人工确认：${pendingApproval.title || pendingApproval.label || '高风险操作'}`
+    : phase === 'running_tools' && activeTools.length > 0
+      ? `正在执行工具：${activeTools.map((t) => t.label || t.name).join('、')}`
+      : phase === 'streaming'
+        ? '正在实时生成回复...'
+        : phase === 'summarizing'
+          ? '工具执行完成，正在汇总分析结果...'
+          : enableTools
+            ? 'AI Agent 正在分析意图与规划工具...'
+            : 'AI 助教正在结合你的学习上下文思考...';
+
+  const handleDecision = async (approved) => {
+    if (!pendingApproval || !onApprove || !progress?.runId) return;
+    setSubmittingApprovalId(pendingApproval.approvalId);
+    try {
+      await onApprove(progress.runId, pendingApproval.approvalId, approved);
+    } finally {
+      setSubmittingApprovalId(null);
+    }
+  };
+
+  const hasLiveOutput = Boolean(streamContent || streamReasoning);
 
   return (
-    <div className="w-full max-w-md space-y-2 rounded-xl border border-brand/25 bg-surface px-3.5 py-3 text-xs shadow-card animate-fade-in">
+    <div
+      className={`w-full space-y-2.5 rounded-2xl border px-3.5 py-3 text-xs shadow-card animate-fade-in ${
+        pendingApproval
+          ? 'max-w-lg border-warning/45 bg-warning-soft/30'
+          : hasLiveOutput
+            ? 'max-w-[85%] border-brand/25 bg-surface'
+            : 'max-w-md border-brand/25 bg-surface'
+      }`}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 text-ink">
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" />
+          {pendingApproval ? (
+            <ShieldAlert className="h-4 w-4 shrink-0 text-warning-ink" />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" />
+          )}
           <span className="truncate font-medium">{phaseText}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -311,6 +344,54 @@ export function AgentLiveProgressCard({ progress, enableTools = true, onCancel }
         </div>
       </div>
 
+      {pendingApproval && (
+        <div
+          role="alertdialog"
+          aria-label="高风险操作二次确认"
+          className="space-y-2 rounded-xl border border-warning/40 bg-surface p-3 shadow-xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-ink">{pendingApproval.title || pendingApproval.label}</span>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+              pendingApproval.risk === 'high'
+                ? 'bg-danger/10 text-danger'
+                : 'bg-warning-soft text-warning-ink'
+            }`}>
+              {pendingApproval.risk === 'high' ? '高风险操作' : '操作确认'}
+            </span>
+          </div>
+          {Array.isArray(pendingApproval.details) && pendingApproval.details.length > 0 && (
+            <ul className="space-y-1 text-[11px] text-body">
+              {pendingApproval.details.map((line, i) => (
+                <li key={i} className={line.includes('高危') || line.includes('关机') ? 'font-semibold text-danger' : ''}>
+                  • {line}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={submittingApprovalId === pendingApproval.approvalId}
+              onClick={() => void handleDecision(false)}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-body transition hover:border-danger/40 hover:text-danger disabled:opacity-50"
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              拒绝
+            </button>
+            <button
+              type="button"
+              disabled={submittingApprovalId === pendingApproval.approvalId}
+              onClick={() => void handleDecision(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              允许执行
+            </button>
+          </div>
+        </div>
+      )}
+
       {(completedTools.length > 0 || activeTools.length > 0) && (
         <div className="space-y-1 border-t border-line/70 pt-2">
           {completedTools.map((tc, idx) => (
@@ -322,6 +403,9 @@ export function AgentLiveProgressCard({ progress, enableTools = true, onCancel }
                   <XCircle className="h-3 w-3 shrink-0 text-danger" aria-hidden="true" />
                 )}
                 <span className="shrink-0 font-medium text-ink">{tc.label || tc.name}</span>
+                {tc.rejected && (
+                  <span className="shrink-0 rounded bg-warning-soft px-1.5 py-0.2 text-[10px] text-warning-ink">已拒绝</span>
+                )}
                 {tc.summary && <span className="truncate text-faint">· {tc.summary}</span>}
               </span>
               {typeof tc.durationMs === 'number' && (
@@ -333,16 +417,78 @@ export function AgentLiveProgressCard({ progress, enableTools = true, onCancel }
             <div key={at.id || `active-${idx}`} className="flex items-center gap-1.5 text-[11px] text-brand">
               <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
               <span className="font-medium">{at.label || at.name}</span>
-              <span className="text-[10px] text-faint">执行中...</span>
+              <span className="text-[10px] text-faint">
+                {pendingApproval ? '等待确认...' : '执行中...'}
+              </span>
             </div>
           ))}
+        </div>
+      )}
+
+      {streamReasoning && (
+        <details className="rounded-xl bg-canvas/80 px-3 py-2 text-xs text-faint ring-1 ring-inset ring-line/70">
+          <summary className="cursor-pointer font-medium text-body">实时深度思考流</summary>
+          <p className="mt-1.5 whitespace-pre-wrap leading-relaxed">{streamReasoning}</p>
+        </details>
+      )}
+
+      {streamContent && (
+        <div className="border-t border-line/70 pt-2 text-ink">
+          <MarkdownContent content={streamContent} />
         </div>
       )}
     </div>
   );
 }
 
-export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
+export function SlashCommandMenu({ items, onSelect }) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  return (
+    <div
+      role="listbox"
+      aria-label="斜杠快捷指令"
+      className="mb-2 overflow-hidden rounded-xl border border-brand/25 bg-surface shadow-card animate-fade-in"
+    >
+      <div className="border-b border-line/70 bg-canvas/60 px-3 py-1.5 text-[10px] font-medium text-faint">
+        快捷斜杠指令 · 点击立即发送
+      </div>
+      <div className="divide-y divide-line/60">
+        {items.map((item) => (
+          <button
+            key={item.cmd}
+            type="button"
+            role="option"
+            aria-selected={false}
+            onClick={() => onSelect?.(item)}
+            className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition hover:bg-brand-soft/40"
+          >
+            <div className="min-w-0">
+              <span className="font-mono font-semibold text-brand">{item.cmd}</span>
+              <span className="ml-2 font-medium text-ink">{item.label}</span>
+              <p className="mt-0.5 truncate text-[11px] text-faint">{item.description}</p>
+            </div>
+            <span className="shrink-0 rounded-md bg-soft px-1.5 py-0.5 text-[10px] text-faint">执行</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function tryParseToolPreview(preview) {
+  if (!preview || typeof preview !== 'string') return null;
+  try {
+    const parsed = JSON.parse(preview);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate, onReviewNode }) {
+  const [reviewedMap, setReviewedMap] = useState({});
+  const [reviewingId, setReviewingId] = useState(null);
+
   if (!Array.isArray(toolCalls) || toolCalls.length === 0) return null;
 
   const failedCount = toolCalls.filter((tc) => !tc.ok).length;
@@ -354,11 +500,52 @@ export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
     )
   );
   const bankMutated = toolCalls.some(
-    (tc) => tc.ok && (tc.name === 'ai_save_question' || tc.name === 'ai_correct_question')
+    (tc) => tc.ok && (
+      tc.name === 'ai_save_question'
+      || tc.name === 'ai_correct_question'
+      || tc.name === 'ai_manage_folder'
+      || tc.name === 'ai_move_questions'
+      || tc.name === 'ai_record_practice'
+    )
   );
   const graphTouched = toolCalls.some(
-    (tc) => tc.ok && (tc.name === 'ai_review_knowledge_node' || tc.name === 'ai_get_knowledge_graph')
+    (tc) => tc.ok && (
+      tc.name === 'ai_review_knowledge_node'
+      || tc.name === 'ai_get_knowledge_graph'
+      || tc.name === 'ai_create_subject'
+      || tc.name === 'ai_generate_knowledge_graph'
+      || tc.name === 'ai_upsert_graph_node'
+      || tc.name === 'ai_link_question_node'
+    )
   );
+
+  // Extract rich card data from high-frequency read-only tools
+  let dueNodesRich = [];
+  let coursesRich = [];
+  for (const tc of toolCalls) {
+    if (!tc.ok) continue;
+    const parsed = tryParseToolPreview(tc.resultPreview);
+    if (!parsed) continue;
+    if (tc.name === 'ai_get_study_overview' && Array.isArray(parsed.dueNodes) && parsed.dueNodes.length > 0) {
+      dueNodesRich = parsed.dueNodes.slice(0, 6);
+    }
+    if (tc.name === 'chaoxing_list_courses' && Array.isArray(parsed.courses) && parsed.courses.length > 0) {
+      coursesRich = parsed.courses.slice(0, 20);
+    }
+  }
+
+  const handleQuickReview = async (node, quality) => {
+    if (!onReviewNode || reviewingId) return;
+    setReviewingId(node.nodeId);
+    try {
+      await onReviewNode(node.nodeId, quality, node.name);
+      setReviewedMap((prev) => ({ ...prev, [node.nodeId]: quality }));
+    } catch {
+      // Handled by caller
+    } finally {
+      setReviewingId(null);
+    }
+  };
 
   return (
     <div className="mb-2.5 space-y-1.5 rounded-xl bg-surface p-2.5 text-xs ring-1 ring-inset ring-line/80">
@@ -418,6 +605,9 @@ export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
                   <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" aria-hidden="true" />
                 )}
                 <span className="shrink-0 font-medium text-ink">{tc.label || tc.name}</span>
+                {tc.rejected && (
+                  <span className="shrink-0 rounded bg-warning-soft px-1.5 py-0.2 text-[10px] text-warning-ink">已拒绝</span>
+                )}
                 {tc.summary && (
                   <span className="truncate text-faint">· {tc.summary}</span>
                 )}
@@ -447,6 +637,90 @@ export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
           </details>
         ))}
       </div>
+
+      {dueNodesRich.length > 0 && onReviewNode && (
+        <div className="space-y-1.5 rounded-lg border border-brand/20 bg-brand-soft/25 p-2">
+          <p className="text-[11px] font-semibold text-ink">到期知识点一键复习打卡</p>
+          <div className="space-y-1">
+            {dueNodesRich.map((node) => {
+              const doneQuality = reviewedMap[node.nodeId];
+              return (
+                <div
+                  key={node.nodeId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface px-2 py-1.5 text-[11px] ring-1 ring-inset ring-line/70"
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium text-ink">{node.name}</span>
+                    <span className="ml-1.5 text-[10px] text-faint tnum">
+                      {node.subjectName ? `${node.subjectName} · ` : ''}留存 {node.retentionPct ?? 0}%
+                    </span>
+                  </span>
+                  {doneQuality ? (
+                    <span className="shrink-0 rounded-full bg-success-soft px-2 py-0.5 text-[10px] font-medium text-success-ink">
+                      已打卡（{doneQuality === 'good' ? '熟练' : doneQuality === 'fair' ? '模糊' : '遗忘'}）
+                    </span>
+                  ) : (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={reviewingId === node.nodeId}
+                        onClick={() => void handleQuickReview(node, 'good')}
+                        className="rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-medium text-success-ink transition hover:bg-success hover:text-white disabled:opacity-50"
+                      >
+                        熟练
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reviewingId === node.nodeId}
+                        onClick={() => void handleQuickReview(node, 'fair')}
+                        className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning-ink transition hover:bg-warning hover:text-white disabled:opacity-50"
+                      >
+                        模糊
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reviewingId === node.nodeId}
+                        onClick={() => void handleQuickReview(node, 'poor')}
+                        className="rounded bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger transition hover:bg-danger hover:text-white disabled:opacity-50"
+                      >
+                        遗忘
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {coursesRich.length > 0 && (
+        <details className="rounded-lg border border-line/80 bg-canvas/50 px-2.5 py-1.5">
+          <summary className="cursor-pointer text-[11px] font-medium text-body">
+            快捷查看课程表（{coursesRich.length} 门）
+          </summary>
+          <div className="mt-1.5 max-h-40 overflow-auto">
+            <table className="w-full text-left text-[11px]">
+              <thead>
+                <tr className="border-b border-line text-[10px] text-faint">
+                  <th className="py-1 pr-2 font-medium">课程名称</th>
+                  <th className="py-1 pr-2 font-medium">教师</th>
+                  <th className="py-1 font-medium">课程 ID</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line/50">
+                {coursesRich.map((c) => (
+                  <tr key={c.courseId}>
+                    <td className="py-1 pr-2 font-medium text-ink">{c.title}</td>
+                    <td className="py-1 pr-2 text-faint">{c.teacher || '-'}</td>
+                    <td className="py-1 font-mono text-[10px] text-faint">{c.courseId}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </div>
   );
 }

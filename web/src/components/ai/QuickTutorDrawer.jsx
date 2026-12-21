@@ -7,12 +7,16 @@ import {
   CopyButton,
   AgentToolCallsBlock,
   AgentLiveProgressCard,
-  buildChaoxingAgentPayload,
+  SlashCommandMenu,
+  ToastViewport,
 } from './aiShared';
+import { MAX_ATTACHED_IMAGES } from './imageUtils';
+import QuestionEditorModal from './question-bank/QuestionEditorModal';
+import { useAgentChat } from './useAgentChat';
 import {
   X, Send, Sparkles, Database, AlertTriangle, BrainCircuit,
   BookmarkPlus, Maximize2, MessageSquarePlus, CornerDownLeft, Bot,
-  RotateCcw, Square,
+  RotateCcw, Square, ImagePlus, ShieldCheck, Pencil, Trash2,
 } from 'lucide-react';
 
 function buildDrawerQuickActions(chaoxingContext) {
@@ -48,46 +52,93 @@ export default function QuickTutorDrawer({
   onStatsChanged,
   onToast,
 }) {
-  const [sessions, setSessions] = useState([]);
-  const [activeId, setActiveId] = useState(null);
-  const [subjects, setSubjects] = useState([]);
-  const [subjectId, setSubjectId] = useState('');
-  const [modelOverride, setModelOverride] = useState('');
-  const [includeBank, setIncludeBank] = useState(true);
-  const [includeMistakes, setIncludeMistakes] = useState(true);
-  const [enableTools, setEnableTools] = useState(true);
-  const [draft, setDraft] = useState('');
-  const [pendingUserMsg, setPendingUserMsg] = useState('');
-  const [liveProgress, setLiveProgress] = useState(null);
-  const [sending, setSending] = useState(false);
-  const [lastFailedInput, setLastFailedInput] = useState(null);
-  const [errorMsg, setErrorMsg] = useState('');
   const [contextMeta, setContextMeta] = useState(null);
+  const [localToasts, setLocalToasts] = useState([]);
+
+  const notifyToast = useCallback((message, type = 'info') => {
+    if (onToast) {
+      onToast(message, type);
+      return;
+    }
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setLocalToasts((prev) => [...prev.slice(-2), { id, message, type }]);
+    setTimeout(() => {
+      setLocalToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 3200);
+  }, [onToast]);
+
+  const chat = useAgentChat({
+    config,
+    chaoxingContext,
+    compactModelLabels: true,
+    onAgentEffects,
+    onStatsChanged,
+    onToast: notifyToast,
+  });
+
+  const {
+    sessions,
+    setSessions,
+    activeId,
+    setActiveId,
+    visibleMessages,
+    subjects,
+    setSubjects,
+    subjectId,
+    setSubjectId,
+    folders,
+    modelOverride,
+    setModelOverride,
+    availableModels,
+    includeBank,
+    setIncludeBank,
+    includeMistakes,
+    setIncludeMistakes,
+    enableTools,
+    setEnableTools,
+    autoApproveLowRisk,
+    toggleAutoApproveLowRisk,
+    draft,
+    setDraft,
+    slashMatches,
+    attachedImages,
+    setAttachedImages,
+    pendingUserMsg,
+    pendingImages,
+    liveProgress,
+    sending,
+    lastFailedInput,
+    setLastFailedInput,
+    errorMsg,
+    setErrorMsg,
+    questionDraft,
+    setQuestionDraft,
+    savingQuestion,
+    editingMsgIdx,
+    editingMsgText,
+    setEditingMsgText,
+    sendMessage,
+    handleStopGeneration,
+    handleAttachFiles,
+    handlePaste,
+    handleApproveAction,
+    handleOpenSaveToBank,
+    handleConfirmSaveQuestion,
+    handleDeleteMessage,
+    handleStartEditMessage,
+    handleCancelEditMessage,
+    handleSubmitEditMessage,
+    handleReviewNodeFromCard,
+    handleSelectSlashCommand,
+  } = chat;
 
   const endRef = useRef(null);
   const textareaRef = useRef(null);
-  const abortControllerRef = useRef(null);
+  const fileInputRef = useRef(null);
   const [prevReqTs, setPrevReqTs] = useState(null);
   const handledAutoSendRef = useRef(null);
 
   const quickActions = useMemo(() => buildDrawerQuickActions(chaoxingContext), [chaoxingContext]);
-
-  const availableModels = useMemo(() => {
-    const out = [];
-    for (const plat of config?.platforms || []) {
-      if (plat.enabled === false) continue;
-      if (!plat.apiKey && plat.id !== 'ollama') continue;
-      for (const m of plat.models || []) {
-        if (m.enabled === false) continue;
-        out.push({ id: m.id, label: m.displayName || m.modelId });
-      }
-    }
-    return out;
-  }, [config]);
-
-  useEffect(() => () => {
-    abortControllerRef.current?.abort();
-  }, []);
 
   // Sync incoming request metadata cleanly during render (no cascading effect setState)
   if (open && request?._ts && request._ts !== prevReqTs) {
@@ -133,89 +184,14 @@ export default function QuickTutorDrawer({
       });
 
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape' && !questionDraft) onClose?.();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       cancelled = true;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
-
-  const handleStopGeneration = useCallback(() => {
-    abortControllerRef.current?.abort();
-  }, []);
-
-  const sendMessage = useCallback(async (textToSend, overrides = {}) => {
-    const regenerate = Boolean(overrides.regenerate);
-    const text = regenerate ? String(textToSend || '').trim() : (textToSend ?? draft).trim();
-    if ((!text && !regenerate) || sending) return;
-    const useSessionId = overrides.sessionId !== undefined ? overrides.sessionId : (activeId || '');
-    const useBank = overrides.includeBank !== undefined ? overrides.includeBank : includeBank;
-    const useMistakes = overrides.includeMistakes !== undefined ? overrides.includeMistakes : includeMistakes;
-    const useSubject = overrides.subjectId !== undefined ? overrides.subjectId : subjectId;
-    const useTools = overrides.enableTools !== undefined ? overrides.enableTools : enableTools;
-
-    const chaoxingPayload = buildChaoxingAgentPayload(chaoxingContext);
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    setSending(true);
-    setErrorMsg('');
-    setLastFailedInput(null);
-    setLiveProgress(null);
-    if (!regenerate) {
-      setPendingUserMsg(text);
-      if (textToSend === undefined) setDraft('');
-    }
-    try {
-      const res = await aiApi.chatWithAgent(
-        {
-          sessionId: useSessionId,
-          message: text,
-          includeBank: useBank,
-          includeMistakes: useMistakes,
-          subjectId: useSubject ? Number(useSubject) : null,
-          enableTools: useTools,
-          ...(modelOverride ? { modelId: modelOverride } : {}),
-          ...(regenerate ? { regenerate: true } : {}),
-          ...(chaoxingPayload ? { chaoxing: chaoxingPayload } : {}),
-        },
-        {
-          signal: controller.signal,
-          onProgress: (snap) => setLiveProgress(snap),
-        }
-      );
-      const updated = res.session;
-      setSessions((prev) => {
-        const exists = prev.some((s) => s.id === updated.id);
-        return exists ? prev.map((s) => (s.id === updated.id ? updated : s)) : [updated, ...prev];
-      });
-      setActiveId(updated.id);
-      setPendingUserMsg('');
-      setLiveProgress(null);
-      if (Array.isArray(res.uiEffects) && res.uiEffects.length > 0) {
-        onAgentEffects?.(res.uiEffects);
-      }
-      onStatsChanged?.();
-    } catch (err) {
-      setPendingUserMsg('');
-      setLiveProgress(null);
-      if (err?.cancelled || err?.name === 'AbortError' || err?.name === 'CanceledError') {
-        if (!regenerate && textToSend === undefined) setDraft(text);
-        onToast?.('已停止本次生成', 'info');
-      } else {
-        setErrorMsg(err.message || 'AI 助教响应失败');
-        setLastFailedInput({ text, overrides });
-        if (!regenerate && textToSend === undefined) setDraft(text);
-      }
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-      setSending(false);
-    }
-  }, [draft, sending, activeId, includeBank, includeMistakes, subjectId, enableTools, modelOverride, chaoxingContext, onAgentEffects, onStatsChanged, onToast]);
+  }, [open, onClose, questionDraft, setSessions, setSubjects, setActiveId, setErrorMsg]);
 
   // Trigger auto-send or focus composer when drawer opens with a request
   useEffect(() => {
@@ -237,14 +213,11 @@ export default function QuickTutorDrawer({
     return () => clearTimeout(t);
   }, [open, request, sendMessage, includeBank, includeMistakes, subjectId]);
 
-  const activeSession = sessions.find((s) => s.id === activeId) || null;
-  const visibleMessages = activeSession?.messages || [];
-
   useEffect(() => {
     if (open) {
       endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
     }
-  }, [open, visibleMessages.length, pendingUserMsg, liveProgress?.toolCalls?.length]);
+  }, [open, visibleMessages.length, pendingUserMsg, liveProgress?.toolCalls?.length, liveProgress?.streamContent]);
 
   const handleNewSession = async () => {
     try {
@@ -259,29 +232,13 @@ export default function QuickTutorDrawer({
     }
   };
 
-  const handleSaveToBank = async (userQ, assistantA) => {
-    try {
-      await aiApi.saveQuestion({
-        question: userQ.slice(0, 300),
-        answer: assistantA.slice(0, 1000),
-        questionType: 'short',
-        isAi: true,
-        folderId: 0,
-      });
-      onStatsChanged?.();
-      onToast?.('已将该条问答保存到本地题库（默认文件夹）', 'success');
-    } catch (err) {
-      setErrorMsg(err.message);
-    }
-  };
-
   if (!open) return null;
 
   return (
     <div
       className="fixed inset-0 z-40 flex justify-end bg-scrim/50 backdrop-blur-[2px] animate-fade-in"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
+        if (e.target === e.currentTarget && !questionDraft) onClose?.();
       }}
       role="dialog"
       aria-modal="true"
@@ -410,7 +367,22 @@ export default function QuickTutorDrawer({
               <AlertTriangle className="h-3 w-3" />
               附错题
             </button>
-            {availableModels.length > 1 && (
+            {enableTools && (
+              <button
+                type="button"
+                onClick={toggleAutoApproveLowRisk}
+                title="默认开启操作二次确认；自动关机/停止任务/独立作业始终需要人工确认"
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  autoApproveLowRisk
+                    ? 'border-line bg-surface text-faint hover:text-ink'
+                    : 'border-success/30 bg-success-soft text-success-ink'
+                }`}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                {autoApproveLowRisk ? '低危免确认' : '高危确认'}
+              </button>
+            )}
+            {availableModels.length > 0 && (
               <Select
                 aria-label="快捷切换模型"
                 value={modelOverride}
@@ -511,8 +483,9 @@ export default function QuickTutorDrawer({
                 const prevUser = !isUser && idx > 0 && visibleMessages[idx - 1]?.role === 'user'
                   ? visibleMessages[idx - 1].content
                   : '';
+                const isEditingThis = isUser && editingMsgIdx === idx;
                 return (
-                  <div key={idx} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                  <div key={idx} className={`group/msg flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                     <div
                       className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 ${
                         isUser
@@ -525,6 +498,7 @@ export default function QuickTutorDrawer({
                           toolCalls={msg.toolCalls}
                           onViewProgress={onViewProgress}
                           onNavigate={onNavigate}
+                          onReviewNode={handleReviewNodeFromCard}
                         />
                       )}
                       {!isUser && msg.reasoning && (
@@ -534,14 +508,79 @@ export default function QuickTutorDrawer({
                         </details>
                       )}
                       {isUser ? (
-                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                        isEditingThis ? (
+                          <div className="w-64 space-y-2">
+                            <textarea
+                              rows={3}
+                              value={editingMsgText}
+                              onChange={(e) => setEditingMsgText(e.target.value)}
+                              className="w-full rounded-lg border border-white/30 bg-white/15 px-2 py-1 text-xs text-white focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={handleCancelEditMessage}
+                                className="rounded bg-white/15 px-2 py-0.5 text-[10px] text-white"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!editingMsgText.trim() || sending}
+                                onClick={handleSubmitEditMessage}
+                                className="rounded bg-white px-2 py-0.5 text-[10px] font-semibold text-brand disabled:opacity-50"
+                              >
+                                保存并重发
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {msg.imageCount > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-medium">
+                                <ImagePlus className="h-3 w-3" />
+                                附带 {msg.imageCount} 张截图
+                              </span>
+                            )}
+                            <p className="whitespace-pre-wrap">{msg.content}</p>
+                            {!sending && (
+                              <div className="flex justify-end gap-1 pt-0.5 opacity-80 transition group-hover/msg:opacity-100">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditMessage(idx, msg.content)}
+                                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-white/85 hover:bg-white/15"
+                                >
+                                  <Pencil className="h-2.5 w-2.5" />
+                                  编辑
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteMessage(idx)}
+                                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-white/85 hover:bg-white/15"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                  删除
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
                       ) : (
                         <MarkdownContent content={msg.content} />
                       )}
                       {!isUser && (
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-1.5 text-[11px] text-faint">
-                          <span className="tnum">
-                            {msg.modelName || 'AI 助教'} {msg.durationMs ? `· ${msg.durationMs}ms` : ''}
+                          <span
+                            className="tnum"
+                            title={
+                              msg.usage?.totalTokens > 0
+                                ? `输入 ${msg.usage.promptTokens || 0} / 输出 ${msg.usage.completionTokens || 0} / 合计 ${msg.usage.totalTokens} tokens`
+                                : undefined
+                            }
+                          >
+                            {msg.modelName || 'AI 助教'}
+                            {msg.durationMs ? ` · ${msg.durationMs}ms` : ''}
+                            {msg.usage?.totalTokens > 0 ? ` · ${Number(msg.usage.totalTokens).toLocaleString()} tokens` : ''}
                           </span>
                           <div className="flex items-center gap-1">
                             <CopyButton text={msg.content} label="复制" />
@@ -559,7 +598,7 @@ export default function QuickTutorDrawer({
                             {prevUser && (
                               <button
                                 type="button"
-                                onClick={() => void handleSaveToBank(prevUser, msg.content)}
+                                onClick={() => handleOpenSaveToBank(prevUser, msg.content)}
                                 className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-soft"
                               >
                                 <BookmarkPlus className="h-3 w-3" />
@@ -576,7 +615,19 @@ export default function QuickTutorDrawer({
 
               {pendingUserMsg && (
                 <div className="flex justify-end animate-fade-in">
-                  <div className="max-w-[90%] rounded-2xl bg-brand px-3.5 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
+                  <div className="max-w-[90%] space-y-1.5 rounded-2xl bg-brand px-3.5 py-2.5 text-[13px] leading-relaxed text-white shadow-xs">
+                    {pendingImages.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {pendingImages.map((img) => (
+                          <img
+                            key={img.id}
+                            src={img.dataUrl}
+                            alt={img.name}
+                            className="h-12 w-12 rounded-md border border-white/25 object-cover"
+                          />
+                        ))}
+                      </div>
+                    )}
                     <p className="whitespace-pre-wrap">{pendingUserMsg}</p>
                   </div>
                 </div>
@@ -587,6 +638,7 @@ export default function QuickTutorDrawer({
                     progress={liveProgress}
                     enableTools={enableTools}
                     onCancel={handleStopGeneration}
+                    onApprove={handleApproveAction}
                   />
                 </div>
               )}
@@ -600,19 +652,73 @@ export default function QuickTutorDrawer({
           onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
           className="border-t border-line bg-surface p-3"
         >
+          {!sending && (
+            <SlashCommandMenu
+              items={slashMatches}
+              onSelect={(item) => handleSelectSlashCommand(item, { autoSend: true })}
+            />
+          )}
+          {attachedImages.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              {attachedImages.map((img) => (
+                <div key={img.id} className="relative h-12 w-12 overflow-hidden rounded-lg border border-line bg-canvas">
+                  <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))}
+                    aria-label={`移除图片 ${img.name}`}
+                    className="absolute right-0.5 top-0.5 rounded-full bg-scrim/75 p-0.5 text-white hover:bg-danger"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+              <span className="text-[10px] text-faint tnum">
+                {attachedImages.length}/{MAX_ATTACHED_IMAGES} 张
+              </span>
+            </div>
+          )}
           <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/60 p-2 focus-within:border-brand focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/15">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void handleAttachFiles(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={sending || attachedImages.length >= MAX_ATTACHED_IMAGES}
+              onClick={() => fileInputRef.current?.click()}
+              title={`上传题目截图（最多 ${MAX_ATTACHED_IMAGES} 张，支持 Ctrl+V 粘贴）`}
+              aria-label="上传题目截图"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-faint transition hover:bg-soft hover:text-brand disabled:opacity-40"
+            >
+              <ImagePlus className="h-4 w-4" />
+            </button>
             <textarea
               ref={textareaRef}
               rows={2}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
                   e.preventDefault();
+                  if (slashMatches.length === 1 && draft.trim().toLowerCase() === slashMatches[0].cmd) {
+                    handleSelectSlashCommand(slashMatches[0], { autoSend: true });
+                    return;
+                  }
                   void sendMessage();
                 }
               }}
-              placeholder={enableTools ? '发问或下达学习通指令（如：查看我的课程、1.5倍速刷高数）...' : '继续追问或粘贴题目（Enter 发送，Shift+Enter 换行）...'}
+              placeholder={enableTools ? '发问、键入 / 快捷指令、粘贴截图（Ctrl+V）或下达学习通指令...' : '继续追问或粘贴题目截图（Enter 发送，Shift+Enter 换行）...'}
               disabled={sending}
               className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent px-1.5 py-1 text-xs leading-relaxed text-ink placeholder:text-faint focus:outline-none"
             />
@@ -621,17 +727,33 @@ export default function QuickTutorDrawer({
                 <Square className="h-3 w-3 fill-current" />
               </Button>
             ) : (
-              <Button type="submit" size="sm" disabled={!draft.trim()} className="shrink-0">
+              <Button type="submit" size="sm" disabled={!draft.trim() && attachedImages.length === 0} className="shrink-0">
                 <Send className="h-3.5 w-3.5" />
               </Button>
             )}
           </div>
           <p className="mt-1 flex items-center gap-1 px-1 text-[10px] text-faint">
             <CornerDownLeft className="h-3 w-3" />
-            Enter 发送 · Esc 关闭抽屉
+            Enter 发送 · / 快捷指令 · Ctrl+V 粘贴截图 · Esc 关闭抽屉
           </p>
         </form>
       </div>
+
+      <QuestionEditorModal
+        editing={questionDraft}
+        folders={folders}
+        saving={savingQuestion}
+        onChange={setQuestionDraft}
+        onClose={() => setQuestionDraft(null)}
+        onSave={handleConfirmSaveQuestion}
+      />
+
+      {!onToast && (
+        <ToastViewport
+          toasts={localToasts}
+          onDismiss={(id) => setLocalToasts((prev) => prev.filter((item) => item.id !== id))}
+        />
+      )}
     </div>
   );
 }

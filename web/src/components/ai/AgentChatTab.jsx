@@ -8,12 +8,15 @@ import {
   ConfirmDialog,
   AgentToolCallsBlock,
   AgentLiveProgressCard,
-  buildChaoxingAgentPayload,
+  SlashCommandMenu,
 } from './aiShared';
+import { MAX_ATTACHED_IMAGES } from './imageUtils';
+import QuestionEditorModal from './question-bank/QuestionEditorModal';
+import { exportSessionMarkdown, useAgentChat } from './useAgentChat';
 import {
   MessageSquarePlus, Trash2, Send, Sparkles, Database,
   AlertTriangle, BrainCircuit, BookmarkPlus, CornerDownLeft, Bot,
-  RotateCcw, Pencil, Check, X, Search, Eraser, Cpu, Square,
+  RotateCcw, Pencil, Check, X, Search, Eraser, Cpu, Square, ImagePlus, ShieldCheck, Download,
 } from 'lucide-react';
 
 function buildQuickPrompts(chaoxingContext) {
@@ -82,48 +85,84 @@ export default function AgentChatTab({
   onStatsChanged,
   onToast,
 }) {
-  const [sessions, setSessions] = useState([]);
-  const [activeId, setActiveId] = useState(null);
+  const chat = useAgentChat({
+    config,
+    chaoxingContext,
+    initialDraft: intent?.prefill || '',
+    onAgentEffects,
+    onStatsChanged,
+    onToast,
+  });
+
+  const {
+    sessions,
+    setSessions,
+    activeId,
+    setActiveId,
+    activeSession,
+    visibleMessages,
+    subjects,
+    setSubjects,
+    subjectId,
+    setSubjectId,
+    folders,
+    modelOverride,
+    setModelOverride,
+    availableModels,
+    includeBank,
+    setIncludeBank,
+    includeMistakes,
+    setIncludeMistakes,
+    enableTools,
+    setEnableTools,
+    autoApproveLowRisk,
+    toggleAutoApproveLowRisk,
+    draft,
+    setDraft,
+    slashMatches,
+    attachedImages,
+    setAttachedImages,
+    pendingUserMsg,
+    pendingImages,
+    liveProgress,
+    sending,
+    lastFailedInput,
+    setLastFailedInput,
+    errorMsg,
+    setErrorMsg,
+    questionDraft,
+    setQuestionDraft,
+    savingQuestion,
+    editingMsgIdx,
+    editingMsgText,
+    setEditingMsgText,
+    sendMessage,
+    handleStopGeneration,
+    handleAttachFiles,
+    handlePaste,
+    handleApproveAction,
+    handleOpenSaveToBank,
+    handleConfirmSaveQuestion,
+    handleDeleteMessage,
+    handleStartEditMessage,
+    handleCancelEditMessage,
+    handleSubmitEditMessage,
+    handleReviewNodeFromCard,
+    handleSelectSlashCommand,
+  } = chat;
+
   const [sessionQuery, setSessionQuery] = useState('');
   const [editingSessionId, setEditingSessionId] = useState(null);
   const [editingTitle, setEditingTitle] = useState('');
-  const [subjects, setSubjects] = useState([]);
-  const [subjectId, setSubjectId] = useState('');
-  const [modelOverride, setModelOverride] = useState('');
-  const [includeBank, setIncludeBank] = useState(true);
-  const [includeMistakes, setIncludeMistakes] = useState(true);
-  const [enableTools, setEnableTools] = useState(true);
-  const [draft, setDraft] = useState(() => intent?.prefill || '');
-  const [pendingUserMsg, setPendingUserMsg] = useState('');
-  const [liveProgress, setLiveProgress] = useState(null);
-  const [sending, setSending] = useState(false);
-  const [lastFailedInput, setLastFailedInput] = useState(null);
   const [sessionToDelete, setSessionToDelete] = useState(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
   const endRef = useRef(null);
   const textareaRef = useRef(null);
-  const abortControllerRef = useRef(null);
+  const fileInputRef = useRef(null);
   const [prevIntentTs, setPrevIntentTs] = useState(intent?._ts || null);
   const handledEffectIntentRef = useRef(null);
   const syncedVerRef = useRef(dataVersion);
   const wasActiveRef = useRef(isActive);
-
-  const availableModels = useMemo(() => {
-    const out = [];
-    for (const plat of config?.platforms || []) {
-      if (plat.enabled === false) continue;
-      if (!plat.apiKey && plat.id !== 'ollama') continue;
-      for (const m of plat.models || []) {
-        if (m.enabled === false) continue;
-        out.push({
-          id: m.id,
-          label: `${m.displayName || m.modelId} (${plat.displayName || plat.name})`,
-        });
-      }
-    }
-    return out;
-  }, [config]);
 
   const quickPrompts = useMemo(() => buildQuickPrompts(chaoxingContext), [chaoxingContext]);
 
@@ -136,10 +175,6 @@ export default function AgentChatTab({
       setDraft(intent.prefill);
     }
   }
-
-  useEffect(() => () => {
-    abortControllerRef.current?.abort();
-  }, []);
 
   useEffect(() => {
     if (!intent?._ts || handledEffectIntentRef.current === intent._ts) return undefined;
@@ -169,7 +204,7 @@ export default function AgentChatTab({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [intent]);
+  }, [intent, setSessions, setSubjects, setActiveId, setErrorMsg]);
 
   useEffect(() => {
     let cancelled = false;
@@ -183,7 +218,7 @@ export default function AgentChatTab({
       })
       .catch((err) => { if (!cancelled) setErrorMsg(err.message); });
     return () => { cancelled = true; };
-  }, []);
+  }, [setSessions, setSubjects, setActiveId, setErrorMsg]);
 
   // Re-sync sessions softly when returning to Agent tab after chatting in QuickTutorDrawer
   useEffect(() => {
@@ -202,20 +237,39 @@ export default function AgentChatTab({
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [isActive, dataVersion]);
+  }, [isActive, dataVersion, setSessions, setSubjects, setActiveId]);
 
-  const activeSession = sessions.find((s) => s.id === activeId) || null;
-  const visibleMessages = activeSession?.messages || [];
-
-  const filteredSessions = useMemo(() => {
+  const filteredSessionMatches = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter((s) => (s.title || '').toLowerCase().includes(q));
+    if (!q) {
+      return sessions.map((session) => ({ session, hitCount: 0, snippet: '' }));
+    }
+    const out = [];
+    for (const s of sessions) {
+      const titleHit = (s.title || '').toLowerCase().includes(q);
+      let msgHits = 0;
+      let snippet = '';
+      for (const m of s.messages || []) {
+        const text = String(m.content || '');
+        const idx = text.toLowerCase().indexOf(q);
+        if (idx >= 0) {
+          msgHits += 1;
+          if (!snippet) {
+            const start = Math.max(0, idx - 12);
+            snippet = (start > 0 ? '…' : '') + text.slice(start, idx + q.length + 28) + (idx + q.length + 28 < text.length ? '…' : '');
+          }
+        }
+      }
+      if (titleHit || msgHits > 0) {
+        out.push({ session: s, hitCount: msgHits + (titleHit ? 1 : 0), snippet });
+      }
+    }
+    return out;
   }, [sessions, sessionQuery]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
-  }, [visibleMessages.length, pendingUserMsg, liveProgress?.toolCalls?.length]);
+  }, [visibleMessages.length, pendingUserMsg, liveProgress?.toolCalls?.length, liveProgress?.streamContent]);
 
   // Auto-resize composer textarea
   useEffect(() => {
@@ -288,94 +342,26 @@ export default function AgentChatTab({
     }
   };
 
-  const handleStopGeneration = () => {
-    abortControllerRef.current?.abort();
-  };
-
-  const sendMessage = async (textToSend, { regenerate = false } = {}) => {
-    const text = regenerate ? String(textToSend || '').trim() : (textToSend ?? draft).trim();
-    if ((!text && !regenerate) || sending) return;
-    const chaoxingPayload = buildChaoxingAgentPayload(chaoxingContext);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    setSending(true);
-    setErrorMsg('');
-    setLastFailedInput(null);
-    setLiveProgress(null);
-    if (!regenerate) {
-      setPendingUserMsg(text);
-      if (textToSend === undefined) setDraft('');
-    }
+  const handleExportNotes = async () => {
+    if (!activeSession || !visibleMessages.length) return;
     try {
-      const res = await aiApi.chatWithAgent(
-        {
-          sessionId: activeId || '',
-          message: text,
-          includeBank,
-          includeMistakes,
-          subjectId: subjectId ? Number(subjectId) : null,
-          enableTools,
-          ...(modelOverride ? { modelId: modelOverride } : {}),
-          ...(regenerate ? { regenerate: true } : {}),
-          ...(chaoxingPayload ? { chaoxing: chaoxingPayload } : {}),
-        },
-        {
-          signal: controller.signal,
-          onProgress: (snap) => setLiveProgress(snap),
-        }
+      const res = await exportSessionMarkdown(activeSession);
+      onToast?.(
+        res.method === 'download' ? '已导出为 Markdown 学习笔记 (.md)' : 'Markdown 笔记已复制到剪贴板',
+        'success'
       );
-      const updated = res.session;
-      setSessions((prev) => {
-        const exists = prev.some((s) => s.id === updated.id);
-        return exists ? prev.map((s) => (s.id === updated.id ? updated : s)) : [updated, ...prev];
-      });
-      setActiveId(updated.id);
-      setPendingUserMsg('');
-      setLiveProgress(null);
-      if (Array.isArray(res.uiEffects) && res.uiEffects.length > 0) {
-        onAgentEffects?.(res.uiEffects);
-      }
-      onStatsChanged?.();
     } catch (err) {
-      setPendingUserMsg('');
-      setLiveProgress(null);
-      if (err?.cancelled || err?.name === 'AbortError' || err?.name === 'CanceledError') {
-        if (!regenerate && textToSend === undefined) setDraft(text);
-        onToast?.('已停止本次生成', 'info');
-      } else {
-        setErrorMsg(err.message || 'AI 助教响应失败');
-        setLastFailedInput({ text, regenerate });
-        if (!regenerate && textToSend === undefined) setDraft(text);
-      }
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-      setSending(false);
-    }
-  };
-
-  const handleSaveToBank = async (userQ, assistantA) => {
-    try {
-      await aiApi.saveQuestion({
-        question: userQ.slice(0, 300),
-        answer: assistantA.slice(0, 1000),
-        questionType: 'short',
-        isAi: true,
-        folderId: 0,
-      });
-      onStatsChanged?.();
-      onToast?.('已将该条问答保存到本地题库（默认文件夹）', 'success');
-    } catch (err) {
-      setErrorMsg(err.message);
+      setErrorMsg(err?.message || '导出笔记失败');
     }
   };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
       e.preventDefault();
+      if (slashMatches.length === 1 && draft.trim().toLowerCase() === slashMatches[0].cmd) {
+        handleSelectSlashCommand(slashMatches[0], { autoSend: true });
+        return;
+      }
       void sendMessage();
     }
   };
@@ -389,7 +375,7 @@ export default function AgentChatTab({
             {lastFailedInput && !sending && (
               <button
                 type="button"
-                onClick={() => void sendMessage(lastFailedInput.text, { regenerate: lastFailedInput.regenerate })}
+                onClick={() => void sendMessage(lastFailedInput.text, lastFailedInput.overrides)}
                 className="inline-flex items-center gap-1 rounded-md bg-danger/10 px-2 py-0.5 font-medium text-danger hover:bg-danger hover:text-white"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -408,25 +394,25 @@ export default function AgentChatTab({
             <MessageSquarePlus className="h-3.5 w-3.5" />
             新建助教对话
           </Button>
-          {sessions.length > 3 && (
+          {sessions.length > 0 && (
             <div className="relative mt-2 shrink-0">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
               <input
                 type="text"
                 value={sessionQuery}
                 onChange={(e) => setSessionQuery(e.target.value)}
-                placeholder="筛选历史对话..."
+                placeholder="全文搜索历史对话..."
                 className="h-8 w-full rounded-lg border border-line bg-canvas/50 pl-8 pr-2.5 text-xs text-ink placeholder:text-faint focus:border-brand focus:bg-surface focus:outline-none focus:ring-4 focus:ring-brand/15"
               />
             </div>
           )}
           <div className="mt-2.5 flex-1 space-y-1 overflow-y-auto pr-0.5">
-            {filteredSessions.length === 0 ? (
+            {filteredSessionMatches.length === 0 ? (
               <p className="py-8 text-center text-xs text-faint">
                 {sessions.length === 0 ? '暂无对话，发条消息即可开始' : '无匹配的历史对话'}
               </p>
             ) : (
-              filteredSessions.map((s) => {
+              filteredSessionMatches.map(({ session: s, hitCount, snippet }) => {
                 const isEditing = editingSessionId === s.id;
                 return (
                   <div
@@ -472,10 +458,21 @@ export default function AgentChatTab({
                           onClick={() => setActiveId(s.id)}
                           className="min-w-0 flex-1 text-left"
                         >
-                          <p className="truncate">{s.title}</p>
-                          <p className="mt-0.5 text-[10px] text-faint tnum">
-                            {(s.messages?.length || 0)} 条消息
-                          </p>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="truncate">{s.title}</p>
+                            {hitCount > 0 && (
+                              <span className="shrink-0 rounded-full bg-brand/15 px-1.5 py-0.2 text-[10px] font-medium text-brand tnum">
+                                命中 {hitCount} 处
+                              </span>
+                            )}
+                          </div>
+                          {snippet ? (
+                            <p className="mt-0.5 truncate text-[10px] text-faint">{snippet}</p>
+                          ) : (
+                            <p className="mt-0.5 text-[10px] text-faint tnum">
+                              {(s.messages?.length || 0)} 条消息
+                            </p>
+                          )}
                         </button>
                         <div className="hidden shrink-0 items-center gap-0.5 group-hover:inline-flex">
                           <button
@@ -549,6 +546,21 @@ export default function AgentChatTab({
                 <AlertTriangle className="h-3 w-3" />
                 附带薄弱错题
               </button>
+              {enableTools && (
+                <button
+                  type="button"
+                  onClick={toggleAutoApproveLowRisk}
+                  title="默认启动刷课等写操作需二次确认；开启后常规刷课免确认，但自动关机、停止任务、提交独立作业仍需人工确认"
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition-colors ${
+                    autoApproveLowRisk
+                      ? 'border-line bg-surface text-faint hover:text-ink'
+                      : 'border-success/30 bg-success-soft text-success-ink'
+                  }`}
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {autoApproveLowRisk ? '低危免确认' : '高危二次确认'}
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -576,21 +588,38 @@ export default function AgentChatTab({
                 </Select>
               </div>
               {activeSession && visibleMessages.length > 0 && !sending && (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  title="清空当前对话消息"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2 text-[11px] text-faint transition-colors hover:border-danger/30 hover:text-danger"
-                >
-                  <Eraser className="h-3.5 w-3.5" />
-                  <span className="hidden xl:inline">清空</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportNotes()}
+                    title="导出当前会话为 Markdown 学习笔记"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2 text-[11px] text-body transition-colors hover:border-brand/40 hover:text-brand"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">导出笔记</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    title="清空当前对话消息"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2 text-[11px] text-faint transition-colors hover:border-danger/30 hover:text-danger"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">清空</span>
+                  </button>
+                </>
               )}
             </div>
           </div>
 
           {/* 消息流 */}
           <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            {activeSession?.summary && (
+              <details className="rounded-xl border border-brand/20 bg-brand-soft/20 px-3.5 py-2 text-xs text-body">
+                <summary className="cursor-pointer font-medium text-brand">已自动压缩早期对话学习背景摘要</summary>
+                <p className="mt-1.5 leading-relaxed text-faint">{activeSession.summary}</p>
+              </details>
+            )}
             {visibleMessages.length === 0 && !pendingUserMsg ? (
               <div className="flex h-full flex-col items-center justify-center space-y-4 py-6 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand">
@@ -599,7 +628,7 @@ export default function AgentChatTab({
                 <div>
                   <p className="text-base font-semibold text-ink">AI 学习助教</p>
                   <p className="mt-1 max-w-md text-xs leading-relaxed text-faint">
-                    既能结合本地题库、错题与艾宾浩斯知识图谱深度答疑，也可作为 Agent 直接查询学习通课程章节、启动/停止/恢复刷课、核对修正错题及记录复习进度。
+                    既能结合本地题库、错题与艾宾浩斯知识图谱深度答疑，也可作为 Agent 直接查询学习通课程章节、启动/停止/恢复刷课、核对修正错题及记录复习进度。键入 / 可呼出快捷指令。
                   </p>
                 </div>
                 <div className="grid w-full max-w-2xl gap-2.5 pt-2 sm:grid-cols-3">
@@ -624,8 +653,9 @@ export default function AgentChatTab({
                   const prevUser = !isUser && idx > 0 && visibleMessages[idx - 1]?.role === 'user'
                     ? visibleMessages[idx - 1].content
                     : '';
+                  const isEditingThis = isUser && editingMsgIdx === idx;
                   return (
-                    <div key={idx} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                    <div key={idx} className={`group/msg flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                       <div
                         className={`max-w-[85%] rounded-2xl px-4 py-3 ${
                           isUser
@@ -638,6 +668,7 @@ export default function AgentChatTab({
                             toolCalls={msg.toolCalls}
                             onViewProgress={onViewProgress}
                             onNavigate={onNavigate}
+                            onReviewNode={handleReviewNodeFromCard}
                           />
                         )}
                         {!isUser && msg.reasoning && (
@@ -647,14 +678,81 @@ export default function AgentChatTab({
                           </details>
                         )}
                         {isUser ? (
-                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                          isEditingThis ? (
+                            <div className="w-72 space-y-2 sm:w-96">
+                              <textarea
+                                rows={3}
+                                value={editingMsgText}
+                                onChange={(e) => setEditingMsgText(e.target.value)}
+                                className="w-full rounded-lg border border-white/30 bg-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-white/60 focus:outline-none"
+                              />
+                              <div className="flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={handleCancelEditMessage}
+                                  className="rounded-md bg-white/15 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-white/25"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!editingMsgText.trim() || sending}
+                                  onClick={handleSubmitEditMessage}
+                                  className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-brand hover:opacity-90 disabled:opacity-50"
+                                >
+                                  保存并重发
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {msg.imageCount > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium">
+                                  <ImagePlus className="h-3 w-3" />
+                                  附带 {msg.imageCount} 张题目截图
+                                </span>
+                              )}
+                              <p className="whitespace-pre-wrap">{msg.content}</p>
+                              {!sending && (
+                                <div className="flex justify-end gap-1 pt-0.5 opacity-80 transition group-hover/msg:opacity-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditMessage(idx, msg.content)}
+                                    title="编辑并重新提问（将截断后续回复）"
+                                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-white/85 hover:bg-white/15"
+                                  >
+                                    <Pencil className="h-2.5 w-2.5" />
+                                    编辑重发
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteMessage(idx)}
+                                    title="删除此条问答"
+                                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-white/85 hover:bg-white/15"
+                                  >
+                                    <Trash2 className="h-2.5 w-2.5" />
+                                    删除
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )
                         ) : (
                           <MarkdownContent content={msg.content} />
                         )}
                         {!isUser && (
                           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2 text-[11px] text-faint">
-                            <span className="tnum">
-                              {msg.modelName || 'AI 助教'} {msg.durationMs ? `· ${msg.durationMs}ms` : ''}
+                            <span
+                              className="tnum"
+                              title={
+                                msg.usage?.totalTokens > 0
+                                  ? `输入 ${msg.usage.promptTokens || 0} / 输出 ${msg.usage.completionTokens || 0} / 合计 ${msg.usage.totalTokens} tokens`
+                                  : undefined
+                              }
+                            >
+                              {msg.modelName || 'AI 助教'}
+                              {msg.durationMs ? ` · ${msg.durationMs}ms` : ''}
+                              {msg.usage?.totalTokens > 0 ? ` · ${Number(msg.usage.totalTokens).toLocaleString()} tokens` : ''}
                             </span>
                             <div className="flex items-center gap-1">
                               <CopyButton text={msg.content} label="复制" />
@@ -672,7 +770,7 @@ export default function AgentChatTab({
                               {prevUser && (
                                 <button
                                   type="button"
-                                  onClick={() => void handleSaveToBank(prevUser, msg.content)}
+                                  onClick={() => handleOpenSaveToBank(prevUser, msg.content)}
                                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand-soft"
                                 >
                                   <BookmarkPlus className="h-3 w-3" />
@@ -690,7 +788,19 @@ export default function AgentChatTab({
                 {/* 乐观展示刚刚发送的消息 + 实时 Agent 进度卡 */}
                 {pendingUserMsg && (
                   <div className="flex justify-end animate-fade-in">
-                    <div className="max-w-[85%] rounded-2xl bg-brand px-4 py-3 text-[13px] leading-relaxed text-white shadow-xs">
+                    <div className="max-w-[85%] space-y-2 rounded-2xl bg-brand px-4 py-3 text-[13px] leading-relaxed text-white shadow-xs">
+                      {pendingImages.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {pendingImages.map((img) => (
+                            <img
+                              key={img.id}
+                              src={img.dataUrl}
+                              alt={img.name}
+                              className="h-14 w-14 rounded-lg border border-white/25 object-cover"
+                            />
+                          ))}
+                        </div>
+                      )}
                       <p className="whitespace-pre-wrap">{pendingUserMsg}</p>
                     </div>
                   </div>
@@ -701,6 +811,7 @@ export default function AgentChatTab({
                       progress={liveProgress}
                       enableTools={enableTools}
                       onCancel={handleStopGeneration}
+                      onApprove={handleApproveAction}
                     />
                   </div>
                 )}
@@ -714,14 +825,64 @@ export default function AgentChatTab({
             onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
             className="border-t border-line bg-surface p-3"
           >
+            {!sending && (
+              <SlashCommandMenu
+                items={slashMatches}
+                onSelect={(item) => handleSelectSlashCommand(item, { autoSend: true })}
+              />
+            )}
+            {attachedImages.length > 0 && (
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                {attachedImages.map((img) => (
+                  <div key={img.id} className="group relative h-14 w-14 overflow-hidden rounded-lg border border-line bg-canvas">
+                    <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))}
+                      aria-label={`移除图片 ${img.name}`}
+                      className="absolute right-0.5 top-0.5 rounded-full bg-scrim/75 p-0.5 text-white transition hover:bg-danger"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+                <span className="text-[10px] text-faint tnum">
+                  已附带 {attachedImages.length}/{MAX_ATTACHED_IMAGES} 张截图
+                </span>
+              </div>
+            )}
             <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/60 p-2 focus-within:border-brand focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/15">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void handleAttachFiles(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={sending || attachedImages.length >= MAX_ATTACHED_IMAGES}
+                onClick={() => fileInputRef.current?.click()}
+                title={`上传题目截图（最多 ${MAX_ATTACHED_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`}
+                aria-label="上传题目截图"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-faint transition hover:bg-soft hover:text-brand disabled:opacity-40"
+              >
+                <ImagePlus className="h-4 w-4" />
+              </button>
               <textarea
                 ref={textareaRef}
                 rows={1}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={enableTools ? '输入题目、学习需求或下达学习通指令（Enter 发送，Shift+Enter 换行）...' : '输入题目、知识点或复习需求（Enter 发送，Shift+Enter 换行）...'}
+                onPaste={handlePaste}
+                placeholder={enableTools ? '输入题目、键入 / 呼出快捷指令、粘贴截图（Ctrl+V）或下达学习通指令...' : '输入题目、粘贴截图（Ctrl+V）或复习需求（Enter 发送，Shift+Enter 换行）...'}
                 disabled={sending}
                 className="max-h-40 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-ink placeholder:text-faint focus:outline-none"
               />
@@ -731,7 +892,7 @@ export default function AgentChatTab({
                   停止
                 </Button>
               ) : (
-                <Button type="submit" size="sm" disabled={!draft.trim()} className="shrink-0">
+                <Button type="submit" size="sm" disabled={!draft.trim() && attachedImages.length === 0} className="shrink-0">
                   <Send className="h-3.5 w-3.5" />
                   发送
                 </Button>
@@ -740,13 +901,22 @@ export default function AgentChatTab({
             <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-faint">
               <span className="inline-flex items-center gap-1">
                 <CornerDownLeft className="h-3 w-3" />
-                Enter 发送 · Shift + Enter 换行
+                Enter 发送 · / 快捷指令 · Ctrl+V 粘贴题目截图
               </span>
               {draft.length > 0 && <span className="tnum">{draft.length} 字</span>}
             </div>
           </form>
         </div>
       </div>
+
+      <QuestionEditorModal
+        editing={questionDraft}
+        folders={folders}
+        saving={savingQuestion}
+        onChange={setQuestionDraft}
+        onClose={() => setQuestionDraft(null)}
+        onSave={handleConfirmSaveQuestion}
+      />
 
       <ConfirmDialog
         open={Boolean(sessionToDelete)}
