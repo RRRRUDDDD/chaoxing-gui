@@ -624,6 +624,18 @@ def process_course(
     return replace(result, verification=verification)
 
 
+def _dedupe_courses(courses):
+    """按 (courseId, clazzId) 去重课程列表，保留同一课程下的不同班级。"""
+    deduped = []
+    seen_keys = set()
+    for course in courses:
+        key = (str(course["courseId"]), str(course.get("clazzId", "")))
+        if key not in seen_keys:
+            deduped.append(course)
+            seen_keys.add(key)
+    return deduped
+
+
 def filter_courses(all_course, course_list, *, interactive=False):
     """Validate API selections; interactive selection is explicitly CLI-only."""
     if not course_list:
@@ -631,14 +643,15 @@ def filter_courses(all_course, course_list, *, interactive=False):
             raise InputFormatError("请选择至少一门有效课程")
         print("*" * 10 + "课程列表" + "*" * 10)
         for course in all_course:
-            print(f"ID: {course['courseId']} 课程名: {course['title']}")
+            print(f"ID: {course['courseId']} 班级ID: {course.get('clazzId', '')} 课程名: {course['title']}")
         print("*" * 28)
+        print("提示: 同一 courseId 下若存在多个班级, 将分别完成。")
         try:
             course_list = input(
-                "请输入想要学习的课程列表,以逗号分隔,例: 2151141,189191,198198（直接回车选择全部）\n"
+                "请输入想要学习的课程列表,以逗号分隔,例: 2151141,189191,198198（直接回车或输入 all 选择全部）\n"
             ).split(",")
             if not any(item.strip() for item in course_list):
-                course_list = [str(course["courseId"]) for course in all_course]
+                course_list = ["all"]
         except Exception as exc:
             raise InputFormatError("输入格式错误") from exc
 
@@ -646,19 +659,32 @@ def filter_courses(all_course, course_list, *, interactive=False):
         raise InputFormatError("请选择至少一门有效课程")
     if any(isinstance(item, bool) or not isinstance(item, (str, int)) for item in course_list):
         raise InputFormatError("课程 ID 格式错误")
-    selected_ids = {str(item).strip() for item in course_list}
+
+    normalized = [str(item).strip() for item in course_list if str(item).strip()]
+    if not normalized:
+        raise InputFormatError("请选择至少一门有效课程")
+
+    all_tokens = {"all", "*"}
+    if any(item.lower() in all_tokens for item in normalized):
+        if len(normalized) > 1:
+            raise InputFormatError("course_list 中的 all / * 必须单独填写，不能与课程 ID 混写")
+        course_task = _dedupe_courses(all_course)
+        if not course_task:
+            raise InputFormatError("没有可学习的课程")
+        return course_task
+
+    selected_ids = set(normalized)
     available_ids = {str(course["courseId"]) for course in all_course}
     unknown_ids = selected_ids - available_ids
     if unknown_ids:
-        raise InputFormatError("课程选择已失效，请重新选择: " + ", ".join(sorted(unknown_ids)))
+        avail_hint = ", ".join(sorted(available_ids)) if available_ids else "无"
+        raise InputFormatError(
+            f"课程选择已失效，请重新选择: {', '.join(sorted(unknown_ids))}（可用 courseId: {avail_hint}）"
+        )
 
-    course_task = []
-    course_ids = set()
-    for course in all_course:
-        course_id = str(course["courseId"])
-        if course_id in selected_ids and course_id not in course_ids:
-            course_task.append(course)
-            course_ids.add(course_id)
+    course_task = _dedupe_courses(
+        course for course in all_course if str(course["courseId"]) in selected_ids
+    )
     if not course_task:
         raise InputFormatError("没有可学习的课程")
     return course_task

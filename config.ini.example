@@ -11,8 +11,9 @@ password =
 # 是否使用 cookies 登录（可选，设为 true 则忽略账号密码）
 use_cookies = false
 
-# 要学习的课程ID列表，多个用逗号分隔（可选，留空则学习全部课程）
-# 例如: course_list = 123456,789012
+# 要学习的课程 courseId 列表，多个用逗号分隔（仅接受 courseId）
+# 留空将进入交互式选择；如需学习全部课程请单独填写 all 或 *（不可与课程 ID 混写）
+# 例如: course_list = 123456,789012 或 course_list = all
 course_list = 
 
 # 视频播放速度（1.0-2.0）
