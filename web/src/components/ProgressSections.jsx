@@ -59,7 +59,7 @@ const getVerificationInfo = (verification) => {
 export const ActiveVideoJobs = memo(function ActiveVideoJobs({ activeJobs }) {
   if (!activeJobs.length) return null;
   return (
-    <section className="rounded-xl border border-line bg-white p-5 shadow-card animate-stagger-up" style={{ animationDelay: '180ms' }}>
+    <section className="rounded-xl border border-line bg-surface p-5 shadow-card animate-stagger-up" style={{ animationDelay: '180ms' }}>
       <h2 className="mb-4 flex items-center gap-2 text-[15px] font-semibold">
         <MonitorPlay className="h-4 w-4 text-brand" aria-hidden="true" />
         正在播放视频
@@ -122,7 +122,7 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
 
   if (!courses?.length) return null;
   return (
-    <section className="rounded-xl border border-line bg-white shadow-card animate-stagger-up" style={{ animationDelay: '240ms' }}>
+    <section className="rounded-xl border border-line bg-surface shadow-card animate-stagger-up" style={{ animationDelay: '240ms' }}>
       <div className="flex items-center gap-2 border-b border-line px-5 py-3.5">
         <BookOpen className="h-4 w-4 text-brand" aria-hidden="true" />
         <h2 className="text-[15px] font-semibold">课程明细</h2>
@@ -200,7 +200,7 @@ export const CourseDetailsList = memo(function CourseDetailsList({ courses, expa
                   {course.chapters.map((chapter, idx) => {
                     const state = chapterState(chapter);
                     return (
-                      <li key={chapter.id} className="flex items-center gap-3 rounded px-2 py-1.5 text-[13px] hover:bg-white">
+                      <li key={chapter.id} className="flex items-center gap-3 rounded px-2 py-1.5 text-[13px] transition-colors hover:bg-surface">
                         <span className="w-5 shrink-0 font-mono text-[11px] text-faint tnum">{idx + 1}.</span>
                         <span className="min-w-0 flex-1 break-words text-body">{chapter.title}</span>
                         <span className={`flex shrink-0 items-center gap-1 text-xs ${resultColor(state)}`}>

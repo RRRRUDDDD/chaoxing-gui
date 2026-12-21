@@ -332,12 +332,12 @@ const Login = ({ onLoginSuccess }) => {
         </div>
 
         {/* 登录卡片 */}
-        <div className="rounded-2xl border border-line bg-white p-[clamp(1.5rem,2vw,2.25rem)] shadow-lift">
+        <div className="rounded-2xl border border-line bg-surface p-[clamp(1.5rem,2vw,2.25rem)] shadow-lift">
           {/* 登录方式切换 */}
           <div
             role="tablist"
             aria-label="登录方式"
-            className="mb-6 grid grid-cols-2 gap-1 rounded-xl bg-soft p-1"
+            className="mb-6 grid grid-cols-2 gap-1 rounded-xl border border-line/70 bg-soft/80 p-1"
           >
             <button
               type="button"
@@ -347,7 +347,7 @@ const Login = ({ onLoginSuccess }) => {
               onClick={() => handleModeChange('password')}
               className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20 disabled:pointer-events-none disabled:opacity-50 ${
                 loginMode === 'password'
-                  ? 'bg-white text-ink shadow-card'
+                  ? 'bg-surface text-ink shadow-xs'
                   : 'text-faint hover:text-ink'
               }`}
             >
@@ -362,7 +362,7 @@ const Login = ({ onLoginSuccess }) => {
               onClick={() => handleModeChange('qr')}
               className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20 disabled:pointer-events-none disabled:opacity-50 ${
                 loginMode === 'qr'
-                  ? 'bg-white text-ink shadow-card'
+                  ? 'bg-surface text-ink shadow-xs'
                   : 'text-faint hover:text-ink'
               }`}
             >

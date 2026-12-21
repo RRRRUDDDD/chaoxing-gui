@@ -315,18 +315,18 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
   return (
     <div className="min-h-screen bg-canvas">
       {/* 顶栏 */}
-      <header className="sticky top-0 z-20 border-b border-line bg-white/85 backdrop-blur">
-        <div className="page-shell flex h-16 items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand">
-              <MonitorPlay className="h-5 w-5 text-white" aria-hidden="true" />
+      <header className="sticky top-0 z-20 border-b border-line bg-surface/90 backdrop-blur-md">
+        <div className="page-shell flex h-14 items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand shadow-xs">
+              <MonitorPlay className="h-4.5 w-4.5 text-white" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h1 className="truncate text-[15px] font-semibold leading-tight">{isToolTask ? `${taskStatus.task_label || courseToolLabels[taskStatus.task_type]}进度` : '学习进度监控'}</h1>
-              <p className="truncate text-xs leading-tight text-faint">实时跟踪任务执行详情</p>
+              <h1 className="truncate text-sm font-semibold leading-tight text-ink">{isToolTask ? `${taskStatus.task_label || courseToolLabels[taskStatus.task_type]}进度` : '学习进度监控'}</h1>
+              <p className="truncate text-[11px] leading-tight text-faint">实时跟踪任务执行详情</p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2">
             {onOpenTutor && (
               <Button
                 variant="ghost"
@@ -461,7 +461,7 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
               lg 起固定在视口内跟随滚动，内容超出视口时在栏内滚动 */}
           <aside className="order-first space-y-6 animate-stagger-up lg:order-2 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:overscroll-contain" style={{ animationDelay: '200ms' }}>
             {/* 当前进度 */}
-            <section className="rounded-xl border border-line bg-white p-5 shadow-card">
+            <section className="rounded-xl border border-line bg-surface p-5 shadow-card">
               <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
                 <h2 className="text-[15px] font-semibold">当前进度</h2>
                 <span className={`text-sm font-semibold ${statusInfo.cls}`}>{statusInfo.text}</span>
@@ -493,8 +493,8 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
               </div>
 
               {!terminal && taskStatus?.current_course && (
-                <div className="mt-5 flex items-start gap-3.5 rounded-lg border border-line bg-soft/60 p-4">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white shadow-card">
+                <div className="mt-5 flex items-start gap-3.5 rounded-lg bg-soft/70 p-4">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface shadow-xs">
                     <Loader2 className="h-4.5 w-4.5 animate-spin text-brand" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
@@ -526,7 +526,7 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
             </section>
 
             {/* 任务信息 */}
-            <section className="rounded-xl border border-line bg-white shadow-card">
+            <section className="rounded-xl border border-line bg-surface shadow-card">
               <div className="border-b border-line px-5 py-3.5">
                 <h2 className="text-[15px] font-semibold">任务信息</h2>
               </div>
@@ -567,7 +567,7 @@ const StudyProgressContent = ({ taskId, username, notice = '', onBack, onStatus,
 
             {/* 详细统计 */}
             {!isToolTask && taskStatus?.stats && (
-              <section className="rounded-xl border border-line bg-white shadow-card">
+              <section className="rounded-xl border border-line bg-surface shadow-card">
                 <div className="border-b border-line px-5 py-3.5">
                   <h2 className="text-[15px] font-semibold">详细统计</h2>
                 </div>

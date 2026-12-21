@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import Button from './ui/Button';
+import Textarea from './ui/Textarea';
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -83,12 +84,12 @@ const QuizReviewDrawer = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-ink/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-40 flex justify-end bg-scrim/50 backdrop-blur-[2px] animate-fade-in"
       role="dialog"
       aria-modal="true"
       aria-label={drawerTitle}
     >
-      <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl border-l border-line">
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-line bg-surface shadow-lift">
         {/* 顶栏 */}
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0">
@@ -141,7 +142,7 @@ const QuizReviewDrawer = ({
               <article
                 key={q.id}
                 className={`rounded-xl border p-4 space-y-3 ${
-                  q.is_random && !isModified ? 'border-warning/40 bg-warning/5' : 'border-line bg-white'
+                  q.is_random && !isModified ? 'border-warning/40 bg-warning/5' : 'border-line bg-surface'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -177,7 +178,7 @@ const QuizReviewDrawer = ({
                           className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left text-[13px] transition-colors ${
                             selected
                               ? 'border-brand bg-brand-soft/60 font-medium text-ink'
-                              : 'border-line bg-white text-body hover:bg-soft/60'
+                              : 'border-line bg-surface text-body hover:bg-soft/60'
                           }`}
                         >
                           <span className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
@@ -206,7 +207,7 @@ const QuizReviewDrawer = ({
                           className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left text-[13px] transition-colors ${
                             selected
                               ? 'border-brand bg-brand-soft/60 font-medium text-ink'
-                              : 'border-line bg-white text-body hover:bg-soft/60'
+                              : 'border-line bg-surface text-body hover:bg-soft/60'
                           }`}
                         >
                           <span className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-xs font-semibold ${
@@ -237,7 +238,7 @@ const QuizReviewDrawer = ({
                           className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
                             selected
                               ? 'border-brand bg-brand-soft/60 text-brand'
-                              : 'border-line bg-white text-body hover:bg-soft/60'
+                              : 'border-line bg-surface text-body hover:bg-soft/60'
                           }`}
                         >
                           {choice.text}
@@ -247,14 +248,14 @@ const QuizReviewDrawer = ({
                   </div>
                 ) : (
                   <div className="space-y-1">
-                    <textarea
+                    <Textarea
                       aria-label={`第 ${index + 1} 题答案`}
                       rows={q.type === 'short' || q.type === 'shortanswer' ? 3 : 2}
                       disabled={submitting}
                       value={currentAnswer}
                       onChange={(e) => setQuestionAnswer(q.id, e.target.value)}
                       placeholder={q.blank_count > 1 ? `共 ${q.blank_count} 个空，请使用 ### 分隔` : '请输入答案'}
-                      className="flex w-full rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+                      className="text-xs"
                     />
                     {q.blank_count > 1 && (
                       <p className="text-[11px] text-faint">本题共 {q.blank_count} 个空，请使用 ### 分隔各空答案。</p>

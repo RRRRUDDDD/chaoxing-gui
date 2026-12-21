@@ -3,6 +3,7 @@ import { FolderOpen, Loader2 } from 'lucide-react';
 import Button from './ui/Button';
 import Input from './ui/Input';
 import Label from './ui/Label';
+import Textarea from './ui/Textarea';
 import { cn } from '../lib/utils';
 import { isTauriDesktop, desktopBridge } from '../lib/desktopBridge';
 import { DEFAULT_DOWNLOAD_DIR, loadDownloadDir, saveDownloadDir } from '../lib/downloadDir';
@@ -26,7 +27,7 @@ const maxReadUrls = 50;
 const TaskTypePicker = ({ taskType, onTaskTypeChange, disabled = false }) => {
   const name = useId();
   return (
-    <fieldset className="flex max-w-full flex-wrap gap-1 rounded-xl border border-line bg-white p-1 shadow-card" aria-label="执行功能">
+    <fieldset className="flex max-w-full flex-wrap gap-1 rounded-xl border border-line/80 bg-soft/80 p-1" aria-label="执行功能">
       <legend className="sr-only">执行功能</legend>
       {taskTypeOrder.map((type) => (
         <label key={type} className="relative cursor-pointer">
@@ -40,10 +41,10 @@ const TaskTypePicker = ({ taskType, onTaskTypeChange, disabled = false }) => {
             className="peer sr-only"
           />
           <span className={`flex h-8 items-center rounded-lg px-3 text-[13px] font-medium transition-colors duration-150
-            peer-checked:bg-brand peer-checked:text-white peer-checked:shadow-sm
+            peer-checked:bg-brand peer-checked:text-white peer-checked:shadow-xs
             peer-focus-visible:outline-none peer-focus-visible:ring-4 peer-focus-visible:ring-brand/20
             peer-disabled:cursor-not-allowed peer-disabled:opacity-45
-            text-body hover:bg-soft`}>
+            text-body hover:bg-surface/70 hover:text-ink`}>
             {courseToolLabels[type]}
           </span>
         </label>
@@ -180,7 +181,7 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
         <>
           <fieldset className="space-y-1.5" aria-label="阅读时长来源">
             <legend className="text-[13px] font-medium text-ink">目标来源</legend>
-            <div className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-soft/60 p-1">
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-line/70 bg-soft/80 p-1">
               {[
                 ['catalog', '按课程读取'],
                 ['url', '按章节链接'],
@@ -195,7 +196,7 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
                     onChange={() => onOptionsChange({ ...options, readMode: value })}
                     className="peer sr-only"
                   />
-                  <span className="flex h-8 items-center justify-center rounded-md px-2 text-[13px] font-medium text-body transition-colors duration-150 hover:bg-white/70 peer-checked:bg-white peer-checked:text-brand peer-checked:shadow-sm peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-brand/30 peer-disabled:cursor-not-allowed peer-disabled:opacity-45">
+                  <span className="flex h-8 items-center justify-center rounded-lg px-2 text-[13px] font-medium text-body transition-colors duration-150 hover:text-ink peer-checked:bg-surface peer-checked:text-brand peer-checked:shadow-xs peer-focus-visible:outline-none peer-focus-visible:ring-4 peer-focus-visible:ring-brand/20 peer-disabled:cursor-not-allowed peer-disabled:opacity-45">
                     {label}
                   </span>
                 </label>
@@ -211,7 +212,7 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
             <>
               <div className="space-y-1.5">
                 <Label htmlFor="read-urls">章节链接（有多条时每行一条）</Label>
-                <textarea
+                <Textarea
                   id="read-urls"
                   rows={4}
                   value={options.readUrls ?? ''}
@@ -221,7 +222,7 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
                   aria-invalid={!!(options.readUrls?.trim() && readUrlErrors.urls)}
                   aria-describedby="read-urls-hint"
                   spellCheck={false}
-                  className="w-full rounded-lg border border-line bg-white px-3 py-2 font-mono text-xs leading-relaxed text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15 disabled:cursor-not-allowed disabled:bg-soft"
+                  className="font-mono text-xs leading-relaxed"
                 />
                 <p
                   id="read-urls-hint"

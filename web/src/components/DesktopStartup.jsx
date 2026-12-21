@@ -343,7 +343,7 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
                     {notesExpanded ? updateLabels.hideNotes : updateLabels.showNotes}
                   </button>
                   {notesExpanded && (
-                    <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-line bg-white/80 p-3">
+                    <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-line bg-surface/85 p-3">
                       <MarkdownContent content={updateInfo.notes} compact />
                     </div>
                   )}
@@ -381,7 +381,7 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
       <div className="w-full max-w-md text-center">
         <img src="/logo.png" alt="超星学习通" className="mx-auto mb-4 h-20 w-20" />
         <h1 className="mb-8 text-xl font-semibold tracking-tight">超星学习通 · 自动化学习助手</h1>
-        <section role={failed ? 'alert' : 'status'} aria-live={failed ? 'assertive' : 'polite'} className="rounded-2xl border border-line bg-white p-8 shadow-lift">
+        <section role={failed ? 'alert' : 'status'} aria-live={failed ? 'assertive' : 'polite'} className="rounded-2xl border border-line bg-surface p-8 shadow-lift">
           {failed ? <AlertCircle className="mx-auto mb-4 h-8 w-8 text-danger" aria-hidden="true" />
             : <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-brand" aria-hidden="true" />}
           <h2 className="text-lg font-semibold">{title}</h2>

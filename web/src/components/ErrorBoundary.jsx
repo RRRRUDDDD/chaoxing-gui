@@ -30,7 +30,7 @@ class ErrorBoundary extends React.Component {
         <section
           role="alert"
           aria-live="assertive"
-          className="w-full max-w-md rounded-2xl border border-line bg-white p-8 text-center shadow-lift"
+          className="w-full max-w-md rounded-2xl border border-line bg-surface p-8 text-center shadow-lift"
         >
           <AlertCircle className="mx-auto mb-4 h-8 w-8 text-danger" aria-hidden="true" />
           <h1 className="text-lg font-semibold text-ink">界面遇到意外错误</h1>

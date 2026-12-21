@@ -12,7 +12,7 @@ import Select from './ui/Select';
 import { courseToolLabels, validateMinutes } from './CourseToolSettings';
 
 const kinds = { video: '视频', audio: '音频', document: '文档', read: '阅读', file: '文件', homework: '作业' };
-const sectionCls = 'rounded-xl border border-line bg-white p-5 shadow-card';
+const sectionCls = 'rounded-xl border border-line bg-surface p-5 shadow-card';
 const numberInputCls = '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
 const invalidInputCls = 'border-danger focus:border-danger focus:ring-danger/15';
 

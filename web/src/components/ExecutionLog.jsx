@@ -5,7 +5,7 @@ import { LOG_LIMIT } from '../lib/taskPolling';
 import { logRole } from '../lib/uiText';
 import { filterLogs, formatLogsForCopy, logLevel, logTime } from '../lib/logPresentation';
 
-const levelColors = { error: 'text-red-300', warning: 'text-amber-300', success: 'text-green-300' };
+const levelColors = { error: 'text-red-300', warning: 'text-amber-300', success: 'text-emerald-300' };
 const copyNotice = '已遮盖常见敏感字段，分享前仍需检查';
 
 const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
@@ -25,7 +25,7 @@ const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
       seq: log.seq,
       time: logTime(log.timestamp),
       level: normalizedLevel,
-      color: levelColors[normalizedLevel] || 'text-gray-300',
+      color: levelColors[normalizedLevel] || 'text-terminal-ink',
       message: log.message,
     };
   }), [filtered]);
@@ -59,7 +59,7 @@ const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
   };
 
   return (
-    <section aria-label="日志工具" className="min-w-0 rounded-xl border border-line bg-white shadow-card">
+    <section aria-label="日志工具" className="min-w-0 rounded-xl border border-line bg-surface shadow-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5">
         <h2 className="flex items-center gap-2 text-[15px] font-semibold">
           <ScrollText className="h-4 w-4 text-brand" aria-hidden="true" />
@@ -71,7 +71,7 @@ const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-xs text-body">级别
             <select aria-label="日志级别" value={level} onChange={(event) => setLevel(event.target.value)}
-              className="h-9 rounded-lg border border-line bg-white px-2 focus-visible:ring-4 focus-visible:ring-brand/20">
+              className="h-9 rounded-lg border border-line bg-surface px-2.5 text-ink transition-[border-color,box-shadow] duration-150 hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15">
               <option value="all">全部</option>
               <option value="warnings">错误与警告</option>
               <option value="errors">仅错误</option>
@@ -79,7 +79,7 @@ const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
           </label>
           <input type="search" aria-label="搜索日志" placeholder="搜索日志关键词" value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="h-9 min-w-0 flex-1 basis-40 rounded-lg border border-line px-3 text-xs placeholder:text-faint focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20" />
+            className="h-9 min-w-0 flex-1 basis-40 rounded-lg border border-line bg-surface px-3 text-xs text-ink placeholder:text-faint transition-[border-color,box-shadow] duration-150 hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15" />
           <Button variant="outline" size="sm" onClick={copy} disabled={!filtered.length || copying}>
             {copying ? '复制中' : '复制当前结果'}
           </Button>
@@ -104,11 +104,11 @@ const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
             const container = event.currentTarget;
             if (!manuallyPaused.current) setFollowing(container.scrollHeight - container.scrollTop - container.clientHeight <= 24);
           }}
-          className="min-h-[8rem] max-h-[clamp(16rem,48vh,42rem)] overflow-y-auto overscroll-contain rounded-lg bg-gray-900 p-4 font-mono text-xs leading-relaxed [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/30">
-          {!displayLogs.length ? <p className="text-gray-300">{logs.length ? '没有匹配的日志，请调整级别或关键词。' : '等待日志输出...'}</p> : displayLogs.map((log) => (
+          className="min-h-[8rem] max-h-[clamp(16rem,48vh,42rem)] overflow-y-auto overscroll-contain rounded-lg border border-terminal-border bg-terminal p-4 font-mono text-xs leading-relaxed text-terminal-ink [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/30">
+          {!displayLogs.length ? <p className="text-terminal-muted">{logs.length ? '没有匹配的日志，请调整级别或关键词。' : '等待日志输出...'}</p> : displayLogs.map((log) => (
             <div key={log.seq} className="mb-0.5 whitespace-pre-wrap">
-              <span className="mr-2 text-gray-400 tnum">[{log.time}]</span>
-              <span className="mr-2 text-gray-400">[{log.level}]</span>
+              <span className="mr-2 text-terminal-muted tnum">[{log.time}]</span>
+              <span className="mr-2 text-terminal-muted">[{log.level}]</span>
               <span className={log.color}>{log.message}</span>
             </div>
           ))}
@@ -118,7 +118,7 @@ const ExecutionLog = memo(function ExecutionLog({ logs, truncated }) {
           <div className="space-y-2">
             <textarea aria-label="手动复制日志" readOnly value={manualText} rows={6}
               onFocus={(event) => event.target.select()}
-              className="w-full rounded-lg border border-line p-3 font-mono text-xs focus-visible:ring-4 focus-visible:ring-brand/20" />
+              className="w-full rounded-lg border border-line bg-surface p-3 font-mono text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15" />
             <Button size="sm" variant="ghost" onClick={() => setManualText(null)}>关闭手动复制</Button>
           </div>
         )}

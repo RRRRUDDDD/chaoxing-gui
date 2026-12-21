@@ -90,11 +90,11 @@ export function CloseChoiceDialog() {
 
   if (promptId === null) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 px-4" onMouseDown={(event) => {
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/55 px-4 backdrop-blur-[2px] animate-fade-in" onMouseDown={(event) => {
       if (event.target === event.currentTarget) void choose('cancel');
     }}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}
-        className="w-full max-w-sm rounded-2xl border border-line bg-white p-6 shadow-lift">
+        className="w-full max-w-sm rounded-2xl border border-line bg-surface p-6 shadow-lift animate-pop-in">
         <h2 id={titleId} className="text-base font-semibold">关闭窗口</h2>
         <p className="mt-1 text-sm text-body">选择关闭窗口后的操作。</p>
         <div className="mt-5 space-y-2">

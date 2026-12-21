@@ -3,6 +3,7 @@ import Button from './ui/Button';
 import Input from './ui/Input';
 import Label from './ui/Label';
 import Select from './ui/Select';
+import Textarea from './ui/Textarea';
 import NumberInput from './ui/NumberInput';
 import ConfirmDialog from './ui/ConfirmDialog';
 import SettingsDisclosure from './SettingsDisclosure';
@@ -118,7 +119,7 @@ export const CloseActionSetting = () => {
   };
 
   return (
-    <section className="rounded-xl border border-line p-4 space-y-4">
+    <section className="rounded-xl bg-soft/50 p-4 space-y-4">
       <SectionHeader icon={AppWindow} title="桌面与更新" description="窗口关闭方式、当前版本与手动检查更新" />
       <div className="space-y-1.5">
         <Label htmlFor="close-action">关闭窗口时</Label>
@@ -229,14 +230,14 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="tiku-config">题库配置</Label>
-          <textarea
+          <Textarea
             id="tiku-config"
             rows={10}
             spellCheck={false}
             placeholder={'[\n  {\n    "name": "示例题库",\n    "url": "https://example.com/search",\n    "method": "get",\n    "data": { "question": "${title}" },\n    "handler": "return (res)=> res.code === 1 ? [res.question, res.answer] : undefined"\n  }\n]'}
             value={settings.tiku_config?.config || ''}
             onChange={(e) => handleTikuChange('config', e.target.value)}
-            className="flex w-full rounded-lg border border-line bg-white px-3 py-2 font-mono text-xs text-ink placeholder:text-faint hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+            className="font-mono text-xs"
           />
           <p className="text-xs leading-relaxed text-faint">
             留空则不自动答题；编辑时不会请求订阅链接，修改后会自动保存。格式与{' '}
@@ -308,7 +309,7 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
             />
           </div>
         </div>
-        <div className="rounded-xl border border-line bg-soft/40 p-3.5 space-y-2">
+        <div className="rounded-xl bg-soft/50 p-3.5 space-y-2">
           <label htmlFor="include-homework" className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink">
             <input
               id="include-homework"
@@ -329,7 +330,7 @@ export const TikuSettings = ({ settings, onChange, onFieldValidity, onOpenAI }) 
             </p>
           )}
         </div>
-        <section className="rounded-xl border border-line bg-soft/40 p-3.5 space-y-3" aria-label="批改反馈重做与分批设置">
+        <section className="rounded-xl bg-soft/50 p-3.5 space-y-3" aria-label="批改反馈重做与分批设置">
           <div className="space-y-1">
             <h4 className="text-[13px] font-semibold text-ink">批改反馈重做与分批答题</h4>
             <p className="text-[11px] leading-snug text-faint">
@@ -432,7 +433,7 @@ export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }
     >
       <div className="space-y-5">
         {onOpenAI && (
-          <section className="rounded-xl border border-line p-4">
+          <section className="rounded-xl bg-soft/50 p-4">
             <SectionHeader icon={Sparkles} title="AI 题库与工作台" description="管理 AI 模型、本地题库、错题复习与学习工作台" />
             <Button
               type="button"
@@ -504,7 +505,7 @@ export const AppSettings = ({ settings, onChange, onOpenAI, aiDisabled = false }
           </div>
         </div>
 
-        <section className="rounded-xl border border-line p-4">
+        <section className="rounded-xl bg-soft/50 p-4">
           <SectionHeader icon={Power} title="完成后关机" description="刷取任务结束后自动关闭计算机" />
           <div className="space-y-1.5">
             <label htmlFor="shutdown-on-complete" className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-body">

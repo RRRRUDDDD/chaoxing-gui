@@ -328,18 +328,18 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
   return (
     <div className="course-page min-h-screen bg-canvas">
       {/* 顶栏 */}
-      <header className="sticky top-0 z-20 border-b border-line bg-white/85 backdrop-blur">
-        <div className="page-shell flex h-16 items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand">
-              <GraduationCap className="h-5 w-5 text-white" aria-hidden="true" />
+      <header className="sticky top-0 z-20 border-b border-line bg-surface/90 backdrop-blur-md">
+        <div className="page-shell flex h-14 items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand shadow-xs">
+              <GraduationCap className="h-4.5 w-4.5 text-white" aria-hidden="true" />
             </div>
             <div>
-              <p className="text-[15px] font-semibold leading-tight">超星学习通</p>
-              <p className="text-xs leading-tight text-faint">课程管理</p>
+              <p className="text-sm font-semibold leading-tight text-ink">超星学习通</p>
+              <p className="text-[11px] leading-tight text-faint">课程管理</p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             {onOpenTutor && (
               <Button
                 variant="ghost"
@@ -357,7 +357,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
             <RepositoryLink />
             {displayName && (
               <span
-                className="hidden max-w-[10rem] truncate text-xs text-faint sm:inline"
+                className="hidden max-w-[10rem] truncate rounded-md bg-soft/70 px-2 py-1 text-xs text-body sm:inline"
                 title={displayName}
               >
                 {displayName}
@@ -400,12 +400,12 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
           {/* 左:课程列表 */}
           <section
             aria-label="课程列表"
-            className="course-list flex min-h-0 flex-col rounded-xl border border-line bg-white shadow-card animate-stagger-up"
+            className="course-list flex min-h-0 flex-col rounded-xl border border-line bg-surface shadow-card animate-stagger-up"
             style={{ animationDelay: '80ms' }}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
               <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                <BookOpen className="h-4.5 w-4.5 text-brand" aria-hidden="true" />
+                <BookOpen className="h-4 w-4 text-brand" aria-hidden="true" />
                 课程列表
                 <span className="ml-1 rounded-full bg-soft px-2 py-0.5 text-xs text-faint tnum">
                   已选 {selectedCount} / 共 {courses.length}
@@ -422,7 +422,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="搜索课程"
                     aria-label="搜索课程"
-                    className="h-8 w-44 rounded-lg border border-line bg-white pl-8 pr-3 text-[13px] placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+                    className="h-8 w-44 rounded-lg border border-line bg-surface pl-8 pr-3 text-[13px] text-ink placeholder:text-faint transition-[border-color,box-shadow] duration-150 hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
                   />
                 </div>
               </div>
@@ -491,7 +491,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
             className="course-config flex min-h-0 flex-col gap-3 animate-stagger-up"
             style={{ animationDelay: '160ms' }}
           >
-            <div className="course-parameters flex min-h-0 flex-1 flex-col rounded-xl border border-line bg-white shadow-card">
+            <div className="course-parameters flex min-h-0 flex-1 flex-col rounded-xl border border-line bg-surface shadow-card">
               <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-3.5">
                 <SlidersHorizontal className="h-4 w-4 text-brand" aria-hidden="true" />
                 <h2 className="text-[15px] font-semibold">本次任务 · {courseToolLabels[taskType]}</h2>
@@ -563,7 +563,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
               </div>
             </div>
 
-            <div className="course-actions shrink-0 space-y-2.5 rounded-xl border border-line bg-white p-4 shadow-card">
+            <div className="course-actions shrink-0 space-y-2.5 rounded-xl border border-line bg-surface p-4 shadow-card">
               <Button className="w-full" size="lg" onClick={handleStartStudy} disabled={!canStart}>
                 {starting ? (
                   <>
