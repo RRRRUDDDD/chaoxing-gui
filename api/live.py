@@ -3,9 +3,29 @@ import json
 import time
 from urllib.parse import urlencode
 
-from api.logger import logger
+from api.logger import logger, truncated
 
 from api.config import GlobalConst as gc
+
+
+def _is_live_finish_success(text: str) -> bool:
+    """判断直播时长提交接口响应是否成功（兼容旧纯文本与新 JSON 格式）。"""
+    cleaned = str(text or "").strip()
+    if cleaned == "@success":
+        return True
+    try:
+        payload = json.loads(cleaned)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if str(payload.get("legacy") or "").strip() == "@success":
+        return True
+    result = payload.get("result")
+    data = payload.get("data")
+    if result in (1, "1", True) and (not isinstance(data, dict) or data.get("accepted") is not False):
+        return True
+    return False
 
 
 class Live:
@@ -43,8 +63,11 @@ class Live:
         try:
             response = session.get(url, headers=self.headers, timeout=10)
             response.raise_for_status()
-            logger.debug(f"直播时长提交响应: {response.text}")
-            return response.text.strip() == "@success"  # 响应为@success表示提交成功
+            if _is_live_finish_success(response.text):
+                logger.debug("直播时长提交响应: {}", truncated(response.text, limit=500))
+                return True
+            logger.debug("直播时长提交未成功，响应摘要: {}", truncated(response.text, limit=500))
+            return False
         except Exception as e:
             logger.error(f"提交直播时长失败: {str(e)}")
             return False

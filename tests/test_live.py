@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
-from api.live import Live
+from api.live import Live, _is_live_finish_success
 
 
 def make_live(stream_name="直播流-1", vdoid="vd-1"):
@@ -45,6 +45,39 @@ class LiveRequestUrlTests(unittest.TestCase):
         live = make_live(stream_name="")
         self.assertFalse(live.do_finish())
         live.session.get.assert_not_called()
+
+    def test_do_finish_response_parsing_handles_legacy_json_and_failures(self):
+        success_payloads = [
+            "@success",
+            "  @success \n",
+            '{"result":1,"msg":"","legacy":"@success","data":{"accepted":true,"live":{"id":1}}}',
+            '{"result":1,"msg":"","data":{"accepted":true}}',
+            '{"result":"1","msg":"ok"}',
+            '{"result":true,"data":{}}',
+            '{"result":0,"legacy":"@success"}',
+        ]
+        for body in success_payloads:
+            with self.subTest(success_body=body):
+                self.assertTrue(_is_live_finish_success(body))
+                live = make_live()
+                live.session.get.return_value = Mock(text=body)
+                self.assertTrue(live.do_finish())
+
+        failure_payloads = [
+            "",
+            "error",
+            "<html>502 Bad Gateway</html>",
+            '{"result":0,"msg":"failed"}',
+            '{"result":1,"msg":"","data":{"accepted":false}}',
+            '{"result":false,"data":{"accepted":true}}',
+            '["@success"]',
+        ]
+        for body in failure_payloads:
+            with self.subTest(failure_body=body):
+                self.assertFalse(_is_live_finish_success(body))
+                live = make_live()
+                live.session.get.return_value = Mock(text=body)
+                self.assertFalse(live.do_finish())
 
 
 if __name__ == "__main__":
