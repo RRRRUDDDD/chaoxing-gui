@@ -190,3 +190,72 @@ class WorkResultTests(unittest.TestCase):
         self.assertEqual(result['redo_url'], '/mooc-ans/work/redo?id=4')
         self.assertTrue(result['has_question_feedback'])
         self.assertEqual([(q['id'], q['status']) for q in result['questions']], [('q1', 'right'), ('q2', 'wrong')])
+
+    def test_parse_detail_meta_supports_redo_test_remaining_tag_and_retest_params(self):
+        from api.work_result import parse_detail_meta
+
+        html = """
+        <div class="testTit_status">未达到及格线</div>
+        <a class="jb_btn_bg" onclick="redoTest()">重做 <i>(剩余 2 次)</i></a>
+        <input type="hidden" id="courseId" name="courseId" value="200001">
+        <input type="hidden" id="classId" value="300001">
+        <input type="hidden" name="workId" value="500001">
+        <input type="hidden" name="jobid" value="work-500001">
+        <script>
+            var workAnswerId = "600001";
+            let knowledgeid = '700001';
+            const originJobId = "work-500001";
+            var enc = "secretEncValue";
+            var cpi = 400001;
+        </script>
+        """
+        meta = parse_detail_meta(html, score=45)
+        self.assertFalse(meta['passed'])
+        self.assertTrue(meta['can_redo'])
+        self.assertEqual(meta['remaining_redos'], 2)
+        self.assertIsNone(meta['redo_url'])
+        self.assertTrue(meta['uses_retest'])
+        self.assertEqual(
+            meta['retest_params'],
+            {
+                'courseId': '200001',
+                'classId': '300001',
+                'workId': '500001',
+                'workAnswerId': '600001',
+                'knowledgeid': '700001',
+                'jobid': 'work-500001',
+                'originJobId': 'work-500001',
+                'enc': 'secretEncValue',
+                'cpi': '400001',
+            },
+        )
+
+    def test_check_merges_detail_retest_params_with_reader_fallback(self):
+        detail = """
+        <div class="testTit_status">未及格</div>
+        <a class="jb_btn_bg" onclick="redoTest()">重做 <i>(剩余 1 次)</i></a>
+        <input type="hidden" id="knowledgeid" value="99">
+        <script>var enc = "pageEnc";</script>
+        <div class="TiMu singleQuesId" data="q1">
+            <div class="newAnswerBx"><span class="marking_cuo"></span><div class="answerCon">我的答案：A</div></div>
+        </div>
+        """
+        reader = self.reader([records((1, 0)), records((1, 40)), detail])
+        reader.capture_baseline()
+        result = reader.check()
+        self.assertTrue(result['can_redo'])
+        self.assertEqual(result['remaining_redos'], 1)
+        self.assertIsNone(result['redo_url'])
+        self.assertTrue(result['uses_retest'])
+        self.assertEqual(
+            result['retest_params'],
+            {
+                'courseId': '1',
+                'classId': '2',
+                'cpi': '3',
+                'workId': '4',
+                'workAnswerId': '5',
+                'knowledgeid': '99',
+                'enc': 'pageEnc',
+            },
+        )

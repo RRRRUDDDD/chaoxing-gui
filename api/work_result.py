@@ -123,10 +123,74 @@ def parse_detail(text):
 
 
 _REDO_TEXT_RE = re.compile(r'重做|重新作答|再做一次|重新测验')
-_REMAINING_REDO_RE = re.compile(r'(?:剩余(?:重做|作答)?(?:次数)?|还可(?:重做|作答)|可重做)\s*[:：]?\s*(\d+)\s*次?')
+_REMAINING_REDO_RE = re.compile(r'(?:剩余(?:重做|作答)?(?:次数)?|还剩(?:重做|作答)?(?:次数)?|还可(?:重做|作答)|可重做)\s*[:：]?\s*(\d+)\s*次?')
 _PASS_SCORE_RE = re.compile(r'及格(?:分|线|标准)\s*[:：]?\s*(\d+(?:\.\d+)?)')
 _FULL_SCORE_RE = re.compile(r'(?:满分|总分)\s*[:：]?\s*(\d+(?:\.\d+)?)')
 _ONCLICK_URL_RE = re.compile(r"""['"]((?:https?://[^'"]+|/mooc-ans/[^'"]+))['"]""")
+_RETEST_PARAM_KEYS = (
+    'courseId',
+    'classId',
+    'workId',
+    'workAnswerId',
+    'knowledgeid',
+    'jobid',
+    'originJobId',
+    'enc',
+    'cpi',
+)
+_RETEST_PARAM_ALIASES = {
+    'courseId': ('courseId', 'courseid'),
+    'classId': ('classId', 'clazzId', 'classid', 'clazzid'),
+    'workId': ('workId', 'workid', 'workRelationId'),
+    'workAnswerId': ('workAnswerId', 'workanswerid', 'answerId'),
+    'knowledgeid': ('knowledgeid', 'knowledgeId'),
+    'jobid': ('jobid', 'jobId'),
+    'originJobId': ('originJobId', 'originjobid'),
+    'enc': ('enc',),
+    'cpi': ('cpi',),
+}
+_RETEST_SCRIPT_RES = {
+    alias: re.compile(rf"""\b(?:var|let|const)\s+{re.escape(alias)}\s*=\s*(?:['"]([^'"]*)['"]|(\d+))""")
+    for aliases in _RETEST_PARAM_ALIASES.values()
+    for alias in aliases
+}
+
+
+def _extract_retest_params(soup: BeautifulSoup) -> dict[str, str]:
+    """从批改页隐藏表单项或 <script> 变量中提取 /mooc-ans/work/retest 所需参数。"""
+    input_values: dict[str, str] = {}
+    for inp in soup.find_all('input'):
+        raw_val = str(inp.get('value') or '').strip()
+        if not raw_val:
+            continue
+        for attr in ('name', 'id'):
+            key = str(inp.get(attr) or '').strip()
+            if key and key not in input_values:
+                input_values[key] = raw_val
+
+    script_text = '\n'.join(
+        script.string or script.get_text() or ''
+        for script in soup.find_all('script')
+    )
+
+    extracted: dict[str, str] = {}
+    for canonical, aliases in _RETEST_PARAM_ALIASES.items():
+        value = ''
+        for alias in aliases:
+            if alias in input_values:
+                value = input_values[alias]
+                break
+        if not value and script_text:
+            for alias in aliases:
+                match = _RETEST_SCRIPT_RES[alias].search(script_text)
+                if match:
+                    candidate = (match.group(1) if match.group(1) is not None else match.group(2) or '').strip()
+                    if candidate:
+                        value = candidate
+                        break
+        if value:
+            extracted[canonical] = value
+    return extracted
 
 
 def parse_detail_meta(text, *, score=None):
@@ -162,17 +226,20 @@ def parse_detail_meta(text, *, score=None):
     # 3. Redo entry button/link detection
     redo_button = None
     redo_url = None
+    uses_retest = False
     for el in soup.find_all(['a', 'button']):
         classes = ' '.join(el.get('class') or ()).lower()
         if el.has_attr('disabled') or 'disabled' in classes:
             continue
         onclick = str(el.get('onclick') or '')
+        onclick_lower = onclick.lower()
         href = str(el.get('href') or '').strip()
         label = el.get_text(' ', strip=True)
         is_redo = (
-            'reediter' in onclick.lower()
-            or 'redo' in onclick.lower()
-            or 'rework' in onclick.lower()
+            'reediter' in onclick_lower
+            or 'redotest' in onclick_lower
+            or 'redo' in onclick_lower
+            or 'rework' in onclick_lower
             or 'reedit' in classes
             or 'redobtn' in classes
             or bool(_REDO_TEXT_RE.search(label))
@@ -185,7 +252,11 @@ def parse_detail_meta(text, *, score=None):
                 url_match = _ONCLICK_URL_RE.search(onclick)
                 if url_match:
                     redo_url = url_match.group(1)
+            if not redo_url and 'redotest' in onclick_lower:
+                uses_retest = True
             break
+
+    retest_params = _extract_retest_params(soup)
 
     if remaining_redos is not None:
         can_redo = remaining_redos > 0
@@ -197,6 +268,8 @@ def parse_detail_meta(text, *, score=None):
         'can_redo': can_redo,
         'remaining_redos': remaining_redos,
         'redo_url': redo_url,
+        'uses_retest': uses_retest,
+        'retest_params': retest_params,
     }
 
 
@@ -210,6 +283,21 @@ class WorkResultReader:
             'courseId': str(course.get('courseId', '')), 'classId': str(course.get('clazzId', '')),
             'cpi': str(course.get('cpi', '')), 'workId': str(form.get('workId') or form.get('workRelationId') or ''),
             'workAnswerId': str(form.get('workAnswerId') or ''), 'api': '1', 'mooc2': '1', 'ut': 's',
+        }
+        self._retest_fallback = {
+            key: val
+            for key, val in {
+                'courseId': self.params['courseId'],
+                'classId': self.params['classId'],
+                'cpi': self.params['cpi'],
+                'workId': self.params['workId'],
+                'workAnswerId': self.params['workAnswerId'],
+                'knowledgeid': str(form.get('knowledgeid') or form.get('knowledgeId') or ''),
+                'jobid': str(form.get('jobid') or ''),
+                'originJobId': str(form.get('originJobId') or ''),
+                'enc': str(form.get('enc') or ''),
+            }.items()
+            if val
         }
         self.baseline = None
 
@@ -245,6 +333,7 @@ class WorkResultReader:
             'unknown': None, 'reason': '无法确认本次提交对应的作答记录',
             'questions': [], 'has_question_feedback': False,
             'passed': None, 'can_redo': False, 'remaining_redos': None, 'redo_url': None,
+            'uses_retest': False, 'retest_params': {},
         }
         if self.cancelled():
             return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
@@ -283,6 +372,12 @@ class WorkResultReader:
                     result['can_redo'] = list_meta['can_redo']
                     result['remaining_redos'] = list_meta['remaining_redos']
                     result['redo_url'] = list_meta['redo_url']
+                    result['uses_retest'] = bool(list_meta.get('uses_retest'))
+                    if list_meta.get('retest_params') or list_meta.get('uses_retest'):
+                        result['retest_params'] = {
+                            **self._retest_fallback,
+                            **(list_meta.get('retest_params') or {}),
+                        }
                     try:
                         detail_html = self._read(_DETAIL, times=str(times), isdisplaytable='0',
                                                  firstHeader='2', isWork='false', workSystem='0', archive='false')
@@ -302,6 +397,13 @@ class WorkResultReader:
                             result['can_redo'] = True
                         if detail_meta['redo_url']:
                             result['redo_url'] = detail_meta['redo_url']
+                        if detail_meta.get('uses_retest'):
+                            result['uses_retest'] = True
+                        if detail_meta.get('retest_params') or detail_meta.get('uses_retest'):
+                            merged_retest = dict(self._retest_fallback)
+                            merged_retest.update(list_meta.get('retest_params') or {})
+                            merged_retest.update(detail_meta.get('retest_params') or {})
+                            result['retest_params'] = merged_retest
                     except InterruptedError:
                         return {**result, 'result_status': 'cancelled', 'reason': '已停止成绩回查'}
                     except Exception:

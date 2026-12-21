@@ -22,7 +22,7 @@ from api.cipher import AESCipher
 from api.config import GlobalConst as gc
 from api.cookies import save_cookies
 from api.logger import truncated
-from api.privacy import register_secret
+from api.privacy import redact, register_secret
 from api.quiz_retry import OBJECTIVE_TYPES, QuizRetryState, canonical_objective_answer
 from api.review_sync import (
     format_answer_for_bank,
@@ -1322,6 +1322,84 @@ class Chaoxing:
                 return False
         return True
 
+    def _retest_work(self, _session, params: dict, cancel_check=None) -> Optional[str]:
+        """调用 /mooc-ans/work/retest 申请新一轮作答，不做盲目重试以免重复扣减重做次数。"""
+        if _is_cancelled(cancel_check) or not isinstance(params, dict):
+            return None
+
+        work_id = str(params.get("workId") or "").strip()
+        work_answer_id = str(params.get("workAnswerId") or "").strip()
+        if not work_id or not work_answer_id:
+            logger.warning("申请测验重做缺少必填参数 workId/workAnswerId，停止自动重做")
+            return None
+
+        allowed_keys = (
+            "courseId",
+            "classId",
+            "workId",
+            "workAnswerId",
+            "knowledgeid",
+            "jobid",
+            "originJobId",
+            "enc",
+            "cpi",
+        )
+        data = {
+            key: str(params[key]).strip()
+            for key in allowed_keys
+            if params.get(key) is not None and str(params[key]).strip()
+        }
+
+        resp = None
+        try:
+            resp = self._get_past_captcha(
+                _session,
+                "https://mooc1.chaoxing.com/mooc-ans/work/retest",
+                cancel_check,
+                params=data,
+                timeout=20,
+            )
+            if _is_cancelled(cancel_check) or resp is None:
+                return None
+            if getattr(resp, "status_code", None) != 200:
+                logger.warning(
+                    "申请测验重做失败（HTTP {}），摘要={}",
+                    getattr(resp, "status_code", "Unknown"),
+                    redact(truncated(getattr(resp, "text", ""))),
+                )
+                return None
+            try:
+                res = resp.json()
+            except ValueError as exc:
+                logger.warning(
+                    "申请测验重做响应解析失败: {}, 摘要={}",
+                    redact(exc),
+                    redact(truncated(getattr(resp, "text", ""))),
+                )
+                return None
+        except Exception as exc:
+            if not _is_cancelled(cancel_check):
+                logger.warning("申请测验重做请求异常: {}", redact(exc))
+            return None
+        finally:
+            if resp is not None and callable(getattr(resp, "close", None)):
+                resp.close()
+
+        if not isinstance(res, dict) or not res.get("status"):
+            msg = res.get("msg") if isinstance(res, dict) else ""
+            logger.warning("平台拒绝测验重做申请: {}", redact(msg or "unknown"))
+            return None
+
+        target_url = str(res.get("url") or "").strip()
+        if not target_url:
+            logger.warning("申请测验重做成功但未返回答题页链接")
+            return None
+        if target_url.startswith("http://") or target_url.startswith("https://"):
+            return target_url
+        if not target_url.startswith("/"):
+            target_url = "/" + target_url
+        return f"https://mooc1.chaoxing.com{target_url}"
+
     def _run_failed_quiz_retries(
         self,
         _session,
@@ -1384,8 +1462,37 @@ class Chaoxing:
                 return result
 
             redo_url = result.get("redo_url")
+            retest_params = result.get("retest_params") if isinstance(result.get("retest_params"), dict) else {}
+            uses_retest = bool(result.get("uses_retest"))
             if isinstance(redo_url, str) and redo_url.strip():
-                fetch_url = redo_url if redo_url.startswith("http") else f"https://mooc1.chaoxing.com{redo_url}"
+                redo_clean = redo_url.strip()
+                fetch_url = (
+                    redo_clean
+                    if redo_clean.startswith(("http://", "https://"))
+                    else f"https://mooc1.chaoxing.com{redo_clean if redo_clean.startswith('/') else '/' + redo_clean}"
+                )
+                fetch_params = {}
+            elif retest_params or uses_retest:
+                merged_retest = {
+                    k: v
+                    for k, v in {
+                        "courseId": work_params.get("courseid"),
+                        "classId": work_params.get("clazzId"),
+                        "workId": work_params.get("workId"),
+                        "knowledgeid": work_params.get("knowledgeid"),
+                        "jobid": work_params.get("jobid"),
+                        "originJobId": work_params.get("originJobId"),
+                        "enc": work_params.get("enc"),
+                        "cpi": work_params.get("cpi"),
+                    }.items()
+                    if v is not None and str(v).strip()
+                }
+                merged_retest.update(retest_params)
+                retest_url = self._retest_work(_session, merged_retest, cancel_check)
+                if not retest_url:
+                    logger.warning("第 {}/{} 次自动重做申请失败，中止自动重做", retry_idx, max_retries)
+                    return result
+                fetch_url = retest_url
                 fetch_params = {}
             else:
                 fetch_url = work_url

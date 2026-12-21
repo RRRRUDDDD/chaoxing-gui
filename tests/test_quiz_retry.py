@@ -313,6 +313,117 @@ class TestStudyWorkAutoRetryFlow(unittest.TestCase):
         # Must NOT submit a retry once cancelled
         self.assertEqual(session.post.call_count, 1)
 
+    def test_retry_calls_retest_endpoint_when_no_direct_redo_url(self):
+        tiku = self._make_tiku(auto_retry=True, max_retry=1)
+        tiku.query = Mock(side_effect=lambda q: {"q1": "A", "q2": "B", "q3": "AB"}[q["id"]])
+        tiku._query = Mock(side_effect=lambda q: {"q1": "A", "q2": "C", "q3": "ABC"}[q["id"]])
+
+        client = Chaoxing(account=Account("offline", "secret"), tiku=tiku)
+        client.rate_limiter = Mock()
+        self.addCleanup(client.close)
+
+        retest_resp = Mock(status_code=200, text='{"status": true, "url": "/mooc-ans/work/doHomeWorkNew?redo=1"}')
+        retest_resp.json.return_value = {"status": True, "url": "/mooc-ans/work/doHomeWorkNew?redo=1"}
+        quiz_resp = Mock(text="<form>quiz</form>", status_code=200)
+
+        get_calls = []
+
+        def fake_get_past_captcha(session, url, cancel_check=None, **kwargs):
+            get_calls.append((url, kwargs))
+            if url.endswith("/mooc-ans/work/retest"):
+                return retest_resp
+            return quiz_resp
+
+        session = Mock()
+        session.post.return_value = Mock(status_code=200)
+        session.post.return_value.json.return_value = {"status": True, "msg": "ok"}
+
+        check_results = iter([
+            {
+                "submitted": True, "result_status": "confirmed", "score": 40.0,
+                "passed": False, "can_redo": True, "remaining_redos": 2,
+                "redo_url": None, "uses_retest": True,
+                "retest_params": {
+                    "courseId": "1", "classId": "2", "cpi": "3",
+                    "workId": "w1", "workAnswerId": "wa1", "knowledgeid": "k", "enc": "e",
+                },
+                "has_question_feedback": True,
+                "questions": [
+                    {"id": "q1", "status": "right", "my_answer": "A"},
+                    {"id": "q2", "status": "wrong", "my_answer": "B"},
+                    {"id": "q3", "status": "half", "my_answer": "AB"},
+                ],
+            },
+            {
+                "submitted": True, "result_status": "confirmed", "score": 100.0,
+                "passed": True, "can_redo": False, "remaining_redos": 1,
+                "redo_url": None, "uses_retest": False, "retest_params": {},
+                "has_question_feedback": True,
+                "questions": [],
+            },
+        ])
+
+        job = {"jobid": "work-1", "enc": "e"}
+        with patch.object(client.session_manager, "get_session", return_value=session), \
+             patch.object(client, "_get_past_captcha", side_effect=fake_get_past_captcha), \
+             patch("api.base.decode_questions_info", side_effect=lambda _: {"workId": "w1", "workAnswerId": "wa1", "questions": _sample_questions()}), \
+             patch("api.base.WorkResultReader") as mock_reader:
+            mock_reader.return_value.check.side_effect = lambda: next(check_results)
+            res = client.study_work({"courseId": "1", "clazzId": "2", "cpi": "3"}, job, {"knowledgeid": "k", "ktoken": "t", "cpi": "3"})
+
+        self.assertEqual(res, StudyResult.SUCCESS)
+        self.assertEqual(session.post.call_count, 2)
+        self.assertEqual(len(get_calls), 3)
+        self.assertEqual(get_calls[1][0], "https://mooc1.chaoxing.com/mooc-ans/work/retest")
+        self.assertEqual(get_calls[1][1]["params"]["workId"], "w1")
+        self.assertEqual(get_calls[1][1]["params"]["workAnswerId"], "wa1")
+        self.assertEqual(get_calls[1][1]["timeout"], 20)
+        self.assertEqual(get_calls[2][0], "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1")
+        self.assertEqual(job["work_result"]["score"], 100.0)
+
+    def test_retry_stops_gracefully_when_retest_rejected_or_missing_ids(self):
+        tiku = self._make_tiku(auto_retry=True, max_retry=2, answers_fn=lambda q: "A")
+        client = Chaoxing(account=Account("offline", "secret"), tiku=tiku)
+        client.rate_limiter = Mock()
+        self.addCleanup(client.close)
+
+        rejected_resp = Mock(status_code=200, text='{"status": false, "msg": "重做次数已用完"}')
+        rejected_resp.json.return_value = {"status": False, "msg": "重做次数已用完"}
+        initial_result = {
+            "submitted": True, "result_status": "confirmed", "score": 30.0,
+            "passed": False, "can_redo": True, "remaining_redos": 1,
+            "redo_url": None, "uses_retest": True,
+            "retest_params": {"courseId": "1", "classId": "2", "workId": "w1", "workAnswerId": "wa1"},
+            "has_question_feedback": True,
+            "questions": [{"id": "q1", "status": "wrong", "my_answer": "A"}],
+        }
+        submitted_questions = _sample_questions()[:1]
+        submitted_questions[0]["answerField"]["answerq1"] = "A"
+
+        with patch.object(client, "_get_past_captcha", return_value=rejected_resp) as get_past, \
+             patch.object(client, "_fetch_work_page") as fetch_work, \
+             patch.object(client, "_post_work_form") as post_form:
+            out = client._run_failed_quiz_retries(
+                Mock(),
+                {"courseId": "1", "clazzId": "2", "cpi": "3"},
+                {"jobid": "work-1"},
+                "https://mooc1.chaoxing.com/mooc-ans/api/work",
+                {"workId": "w1"},
+                submitted_questions,
+                initial_result,
+                None,
+            )
+
+        self.assertIs(out, initial_result)
+        get_past.assert_called_once()
+        fetch_work.assert_not_called()
+        post_form.assert_not_called()
+
+        # Missing required workAnswerId must not even call the endpoint.
+        with patch.object(client, "_get_past_captcha") as get_past_missing:
+            self.assertIsNone(client._retest_work(Mock(), {"workId": "w1"}))
+        get_past_missing.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
