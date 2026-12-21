@@ -299,8 +299,7 @@ impl UpdaterState {
                 guard.checked_at_unix = None;
             }
             guard.rate_limited_until = Some(Instant::now() + backoff);
-            guard.rate_limited_until_unix =
-                Some(now_unix_secs().saturating_add(backoff.as_secs()));
+            guard.rate_limited_until_unix = Some(now_unix_secs().saturating_add(backoff.as_secs()));
             guard.to_persisted()
         };
         self.persist_snapshot(&snapshot);
@@ -829,9 +828,13 @@ where
         .check_lock
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((source, cached)) =
-        updater_state.try_cached_check(endpoint, current_version, install_mode, force, cooldown_secs)
-    {
+    if let Some((source, cached)) = updater_state.try_cached_check(
+        endpoint,
+        current_version,
+        install_mode,
+        force,
+        cooldown_secs,
+    ) {
         log(&format!(
             "[updater] reusing cached update check ({source}; version={})",
             cached
@@ -3084,10 +3087,8 @@ mod tests {
     fn persisted_cache_reuses_snapshot_across_restarts_and_honors_force_etag_304() {
         let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
         let expected_hash = "f".repeat(64);
-        let cache_dir = std::env::temp_dir().join(format!(
-            "cx-updater-cache-restart-{}",
-            std::process::id()
-        ));
+        let cache_dir =
+            std::env::temp_dir().join(format!("cx-updater-cache-restart-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache_dir);
 
         let mut asset_routes = HashMap::new();
@@ -3197,10 +3198,8 @@ mod tests {
     fn persisted_rate_limit_backoff_skips_api_across_restarts() {
         let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
         let expected_hash = "1".repeat(64);
-        let cache_dir = std::env::temp_dir().join(format!(
-            "cx-updater-cache-ratelimit-{}",
-            std::process::id()
-        ));
+        let cache_dir =
+            std::env::temp_dir().join(format!("cx-updater-cache-ratelimit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache_dir);
 
         let mut api_routes = HashMap::new();

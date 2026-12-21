@@ -1356,9 +1356,18 @@ mod tests {
         let log = LogFile::new(path.clone());
         log.append_and_flush("[host] readable check");
         let line = std::fs::read_to_string(&path).unwrap();
-        assert!(line.starts_with('[') && line.contains("T") && line.contains("Z] [host] readable check"), "got: {line}");
+        assert!(
+            line.starts_with('[')
+                && line.contains("T")
+                && line.contains("Z] [host] readable check"),
+            "got: {line}"
+        );
         let ts_part = &line[1..25];
-        assert_eq!(ts_part.len(), 24, "expected YYYY-MM-DDTHH:MM:SS.mmmZ, got {ts_part}");
+        assert_eq!(
+            ts_part.len(),
+            24,
+            "expected YYYY-MM-DDTHH:MM:SS.mmmZ, got {ts_part}"
+        );
         assert_eq!(&ts_part[4..5], "-");
         assert_eq!(&ts_part[7..8], "-");
         assert_eq!(&ts_part[10..11], "T");
