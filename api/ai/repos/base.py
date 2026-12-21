@@ -190,6 +190,7 @@ CREATE TABLE IF NOT EXISTS AgentSessions (
   Id TEXT PRIMARY KEY,
   Title TEXT NOT NULL,
   MessagesJson TEXT NOT NULL DEFAULT '[]',
+  Summary TEXT NOT NULL DEFAULT '',
   UpdatedAt TEXT NOT NULL,
   CreateTime TEXT NOT NULL
 );
@@ -240,6 +241,9 @@ class DatabaseManager:
             conn = holder.conn
             try:
                 conn.executescript(_SCHEMA_SQL)
+                sess_cols = {row["name"] for row in conn.execute("PRAGMA table_info(AgentSessions)").fetchall()}
+                if "Summary" not in sess_cols:
+                    conn.execute("ALTER TABLE AgentSessions ADD COLUMN Summary TEXT NOT NULL DEFAULT ''")
                 exists = conn.execute("SELECT COUNT(1) FROM Folders WHERE Id = 0").fetchone()[0]
                 if not exists:
                     conn.execute("INSERT INTO Folders (Id, Name, ParentId) VALUES (0, '默认文件夹', 0)")

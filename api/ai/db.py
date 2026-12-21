@@ -323,8 +323,12 @@ class AIDB:
         session_id: str,
         messages: List[Dict[str, Any]],
         title: Optional[str] = None,
+        summary: Optional[str] = None,
     ) -> Dict[str, Any]:
-        return self.sessions.update_agent_session(session_id, messages, title=title)
+        return self.sessions.update_agent_session(session_id, messages, title=title, summary=summary)
+
+    def delete_agent_message(self, session_id: str, index: int) -> Dict[str, Any]:
+        return self.sessions.delete_agent_message(session_id, index)
 
     def rename_agent_session(self, session_id: str, title: str) -> Dict[str, Any]:
         return self.sessions.rename_agent_session(session_id, title)

@@ -175,6 +175,61 @@ class TestRateLimiterAndRetry(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             limiter.wait_before_request(cancel_check=cancel_soon)
 
+    def test_call_model_cancels_during_retry_sleep_and_429_backoff(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test"}
+        model = {"id": "openai/gpt-4o", "modelId": "gpt-4o", "displayName": "GPT-4o"}
+
+        # 1) Cancel during general retry sleep
+        cancel_ev = threading.Event()
+        session = MagicMock()
+
+        def fail_then_cancel(*_args, **_kwargs):
+            threading.Timer(0.05, cancel_ev.set).start()
+            return _mock_response(503, {"error": {"message": "busy"}})
+
+        session.post.side_effect = fail_then_cancel
+        limiter = ProviderRateLimiter(concurrency=2)
+        started = time.monotonic()
+        with self.assertRaises(ModelCallError) as ctx:
+            call_model(
+                platform,
+                model,
+                [{"role": "user", "content": "hi"}],
+                retry_count=2,
+                session=session,
+                rate_limiter=limiter,
+                cancel_check=cancel_ev.is_set,
+            )
+        elapsed = time.monotonic() - started
+        self.assertIn("已取消", str(ctx.exception))
+        self.assertFalse(ctx.exception.retryable)
+        self.assertLess(elapsed, 0.35)
+
+        # 2) Cancel during 429 cooldown wait
+        cancel_ev2 = threading.Event()
+        session2 = MagicMock()
+
+        def fail_429(*_args, **_kwargs):
+            threading.Timer(0.05, cancel_ev2.set).start()
+            return _mock_response(429, {"error": {"message": "rate limit"}}, headers={"Retry-After": "10"})
+
+        session2.post.side_effect = fail_429
+        limiter2 = ProviderRateLimiter(concurrency=2)
+        started2 = time.monotonic()
+        with self.assertRaises(ModelCallError) as ctx2:
+            call_model(
+                platform,
+                model,
+                [{"role": "user", "content": "hi"}],
+                retry_count=2,
+                session=session2,
+                rate_limiter=limiter2,
+                cancel_check=cancel_ev2.is_set,
+            )
+        elapsed2 = time.monotonic() - started2
+        self.assertIn("已取消", str(ctx2.exception))
+        self.assertLess(elapsed2, 0.5)
+
 
 class TestErrorClassificationAndKeyRedaction(unittest.TestCase):
     def test_classify_llm_error_redacts_echoed_api_key(self):
@@ -281,6 +336,171 @@ class TestOllamaDiscovery(unittest.TestCase):
         self.assertEqual(models[0]["displayName"], "qwen2.5:7b (7.6B)")
         self.assertTrue(models[1]["hasVision"])
         self.assertTrue(models[2]["enableThinking"])
+
+
+def _mock_sse_response(lines, *, status_code: int = 200, content_type: str = "text/event-stream; charset=utf-8"):
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.ok = 200 <= status_code < 300
+    resp.headers = {"Content-Type": content_type}
+    resp.iter_lines.return_value = iter(lines)
+    resp.text = "\n".join(lines)
+    return resp
+
+
+class TestLLMStreaming(unittest.TestCase):
+    def test_openai_chat_stream_reasoning_content_and_fragmented_tool_calls(self):
+        platform = {"id": "deepseek", "baseUrl": "https://api.deepseek.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
+        model = {"id": "deepseek/deepseek-reasoner", "modelId": "deepseek-reasoner", "displayName": "DeepSeek R1"}
+        sse_lines = [
+            'data: {"choices":[{"delta":{"reasoning_content":"先分析"}}]}',
+            'data: {"choices":[{"delta":{"reasoning_content":"再作答"}}]}',
+            'data: {"choices":[{"delta":{"content":"你好，"}}]}',
+            'data: {"choices":[{"delta":{"content":"世界！"}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"chaoxing_list_courses","arguments":"{\\"a\\""}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":": 1}"}}]}}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":20,"total_tokens":70}}',
+            "data: [DONE]",
+        ]
+        session = MagicMock()
+        session.post.return_value = _mock_sse_response(sse_lines)
+        deltas = []
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda kind, chunk: deltas.append((kind, chunk)),
+        )
+        self.assertEqual(res.reasoning, "先分析再作答")
+        self.assertEqual(res.content, "你好，世界！")
+        self.assertEqual(res.usage["total_tokens"], 70)
+        self.assertEqual(res.tool_calls, [{"id": "call_1", "name": "chaoxing_list_courses", "arguments": {"a": 1}}])
+        self.assertEqual(deltas, [("reasoning", "先分析"), ("reasoning", "再作答"), ("text", "你好，"), ("text", "世界！")])
+
+    def test_anthropic_stream_thinking_text_and_tool_use(self):
+        platform = {"id": "anthropic", "baseUrl": "https://api.anthropic.com/v1", "apiKey": "sk-ant", "apiProtocol": "anthropic"}
+        model = {"id": "anthropic/claude-3-7-sonnet", "modelId": "claude-3-7-sonnet", "displayName": "Claude"}
+        sse_lines = [
+            "event: message_start",
+            'data: {"type":"message_start","message":{"usage":{"input_tokens":88}}}',
+            "event: content_block_start",
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}',
+            "event: content_block_delta",
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"思考中"}}',
+            "event: content_block_start",
+            'data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}',
+            "event: content_block_delta",
+            'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"答案是 A"}}',
+            "event: content_block_start",
+            'data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_1","name":"ai_search_bank"}}',
+            "event: content_block_delta",
+            'data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"keyword\\":\\"高数\\"}"}}',
+            "event: message_delta",
+            'data: {"type":"message_delta","usage":{"output_tokens":32}}',
+        ]
+        session = MagicMock()
+        session.post.return_value = _mock_sse_response(sse_lines)
+        deltas = []
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda kind, chunk: deltas.append((kind, chunk)),
+        )
+        self.assertEqual(res.reasoning, "思考中")
+        self.assertEqual(res.content, "答案是 A")
+        self.assertEqual(res.usage, {"input_tokens": 88, "output_tokens": 32})
+        self.assertEqual(res.tool_calls, [{"id": "tu_1", "name": "ai_search_bank", "arguments": {"keyword": "高数"}}])
+        self.assertEqual(deltas, [("reasoning", "思考中"), ("text", "答案是 A")])
+
+    def test_openai_responses_stream_reasoning_text_and_function_call(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_responses"}
+        model = {"id": "openai/o3-mini", "modelId": "o3-mini", "displayName": "o3-mini"}
+        sse_lines = [
+            'data: {"type":"response.reasoning_summary_text.delta","delta":"推理步骤"}',
+            'data: {"type":"response.output_text.delta","delta":"最终结论"}',
+            'data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","call_id":"call_r1","type":"function_call","name":"ai_get_study_overview"}}',
+            'data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{}"}',
+            'data: {"type":"response.completed","response":{"usage":{"input_tokens":40,"output_tokens":15,"total_tokens":55}}}',
+        ]
+        session = MagicMock()
+        session.post.return_value = _mock_sse_response(sse_lines)
+        deltas = []
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda kind, chunk: deltas.append((kind, chunk)),
+        )
+        self.assertEqual(res.reasoning, "推理步骤")
+        self.assertEqual(res.content, "最终结论")
+        self.assertEqual(res.usage["total_tokens"], 55)
+        self.assertEqual(res.tool_calls, [{"id": "call_r1", "name": "ai_get_study_overview", "arguments": {}}])
+        self.assertEqual(deltas, [("reasoning", "推理步骤"), ("text", "最终结论")])
+
+    def test_stream_mid_flight_cancellation_and_non_sse_fallback(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
+        model = {"id": "openai/gpt-4o", "modelId": "gpt-4o", "displayName": "GPT-4o"}
+
+        # 1) Mid-stream cancellation closes response immediately
+        cancel_ev = threading.Event()
+        stream_resp = _mock_sse_response([
+            'data: {"choices":[{"delta":{"content":"第一段"}}]}',
+            'data: {"choices":[{"delta":{"content":"不应读取"}}]}',
+        ])
+        session = MagicMock()
+        session.post.return_value = stream_resp
+
+        def on_delta(_kind, _chunk):
+            cancel_ev.set()
+
+        with self.assertRaises(ModelCallError) as ctx:
+            call_model(
+                platform,
+                model,
+                [{"role": "user", "content": "hi"}],
+                retry_count=0,
+                session=session,
+                rate_limiter=ProviderRateLimiter(concurrency=2),
+                cancel_check=cancel_ev.is_set,
+                on_delta=on_delta,
+            )
+        self.assertIn("已取消", str(ctx.exception))
+        stream_resp.close.assert_called()
+
+        # 2) Non-SSE content-type gracefully falls back to _call_once
+        session2 = MagicMock()
+        non_sse_resp = _mock_response(
+            200,
+            {"choices": [{"message": {"content": "非流式兜底响应"}}]},
+            headers={"Content-Type": "application/json"},
+        )
+        fallback_resp = _mock_response(
+            200,
+            {"choices": [{"message": {"content": "非流式兜底响应"}}]},
+            headers={"Content-Type": "application/json"},
+        )
+        session2.post.side_effect = [non_sse_resp, fallback_resp]
+        res2 = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session2,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda _k, _c: None,
+        )
+        self.assertEqual(res2.content, "非流式兜底响应")
+        self.assertEqual(session2.post.call_count, 2)
 
 
 if __name__ == "__main__":

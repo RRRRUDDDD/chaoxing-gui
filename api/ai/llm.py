@@ -485,6 +485,441 @@ def _to_responses_tools(tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return converted
 
 
+def _build_protocol_request(
+    platform: Dict[str, Any],
+    model: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    *,
+    temperature: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    stream: bool = False,
+    include_stream_usage: bool = True,
+) -> Tuple[str, str, Dict[str, str], Dict[str, Any], str, str]:
+    protocol = _resolve_protocol(platform, model)
+    runtime_model = str(model.get("modelId") or model.get("id") or "").strip()
+    if not runtime_model:
+        raise ModelCallError("模型 ID 为空", retryable=False)
+    api_key = str(platform.get("apiKey") or "").strip()
+    base_url = str(platform.get("baseUrl") or "").strip()
+    if not base_url:
+        raise ModelCallError(f"平台 {platform.get('displayName', '')} 未配置接口地址", retryable=False)
+
+    temp = model.get("temperature", 0.2) if temperature is None else temperature
+    limit = int(model.get("maxTokens", 4096) if max_tokens is None else max_tokens)
+    enable_thinking = bool(model.get("enableThinking", False))
+    thinking_effort = str(model.get("thinkingEffort") or "medium").strip().lower()
+
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if isinstance(platform.get("customHeaders"), dict):
+        for k, v in platform["customHeaders"].items():
+            if k and v is not None:
+                headers[str(k)] = str(v)
+
+    if protocol == "anthropic":
+        endpoint = _normalize_endpoint(base_url, "/messages")
+        if api_key:
+            headers["x-api-key"] = api_key
+        headers.setdefault("anthropic-version", "2023-06-01")
+        system_prompt, anthropic_msgs = _to_anthropic_payload(messages)
+        payload: Dict[str, Any] = {
+            "model": runtime_model,
+            "max_tokens": limit,
+            "messages": anthropic_msgs,
+        }
+        if stream:
+            payload["stream"] = True
+        if system_prompt:
+            payload["system"] = system_prompt
+        if tools:
+            anth_tools = _to_anthropic_tools(tools)
+            if anth_tools:
+                payload["tools"] = anth_tools
+        if enable_thinking:
+            budget = max(1024, min(limit - 256, 4096))
+            if limit > 1280:
+                payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        else:
+            payload["temperature"] = temp
+    elif protocol == "openai_responses":
+        endpoint = _normalize_endpoint(base_url, "/responses")
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        instructions, input_items = _to_openai_responses_input(messages)
+        payload = {
+            "model": runtime_model,
+            "input": input_items,
+            "max_output_tokens": limit,
+        }
+        if stream:
+            payload["stream"] = True
+        if instructions:
+            payload["instructions"] = instructions
+        if tools:
+            resp_tools = _to_responses_tools(tools)
+            if resp_tools:
+                payload["tools"] = resp_tools
+        if enable_thinking:
+            payload["reasoning"] = {"effort": thinking_effort}
+        else:
+            payload["temperature"] = temp
+    else:
+        endpoint = _normalize_endpoint(base_url, "/chat/completions")
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload = {
+            "model": runtime_model,
+            "messages": _to_openai_chat_messages(messages),
+            "stream": bool(stream),
+            "max_tokens": limit,
+        }
+        if stream and include_stream_usage:
+            payload["stream_options"] = {"include_usage": True}
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        lower_model = runtime_model.lower()
+        is_o_series = lower_model.startswith(("o1", "o3", "o4")) or "reasoner" in lower_model
+        if enable_thinking:
+            if not is_o_series:
+                payload["reasoning_effort"] = thinking_effort
+        else:
+            payload["temperature"] = temp
+
+    return protocol, endpoint, headers, payload, runtime_model, api_key
+
+
+def _close_response_quietly(resp: Any) -> None:
+    try:
+        resp.close()
+    except Exception as exc:
+        logger.debug("关闭流式 HTTP 响应连接失败: {}", redact(exc))
+
+
+def _emit_delta(on_delta: Optional[Callable[[str, str], None]], kind: str, chunk: str) -> None:
+    if not chunk or on_delta is None:
+        return
+    try:
+        on_delta(kind, chunk)
+    except Exception as exc:
+        logger.debug("流式回调执行失败: {}", redact(exc))
+
+
+def _call_once_stream(
+    platform: Dict[str, Any],
+    model: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    *,
+    timeout: int = 45,
+    temperature: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    session: Optional[requests.Session] = None,
+    on_delta: Optional[Callable[[str, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> ModelCallResult:
+    protocol, endpoint, headers, payload, runtime_model, api_key = _build_protocol_request(
+        platform,
+        model,
+        messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        tools=tools,
+        stream=True,
+        include_stream_usage=True,
+    )
+    started = time.monotonic()
+    http = session or requests
+    resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True)
+
+    # Some OpenAI-compatible relays reject `stream_options` with 400/422; retry once without it.
+    if (
+        protocol == "openai_chat"
+        and not resp.ok
+        and resp.status_code in (400, 422)
+        and "stream_options" in payload
+    ):
+        err_preview = ""
+        try:
+            err_preview = (resp.text or "").lower()
+        except Exception:
+            err_preview = ""
+        if "stream_options" in err_preview or "unknown" in err_preview or "unrecognized" in err_preview:
+            _close_response_quietly(resp)
+            payload.pop("stream_options", None)
+            resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True)
+
+    if not resp.ok:
+        try:
+            raise _format_http_error(resp, api_key=api_key)
+        finally:
+            _close_response_quietly(resp)
+
+    resp_headers = getattr(resp, "headers", None) or {}
+    ctype = ""
+    if hasattr(resp_headers, "get"):
+        ctype = str(resp_headers.get("Content-Type") or resp_headers.get("content-type") or "").lower()
+
+    if "text/event-stream" not in ctype:
+        _close_response_quietly(resp)
+        return _call_once(
+            platform,
+            model,
+            messages,
+            timeout=timeout,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            session=session,
+        )
+
+    content_parts: List[str] = []
+    reasoning_parts: List[str] = []
+    usage: Dict[str, Any] = {}
+    tool_acc: Dict[Any, Dict[str, Any]] = {}
+    tool_order: List[Any] = []
+    emitted_any = False
+    current_event = ""
+
+    def _ensure_tool_slot(key: Any, *, tc_id: str = "", name: str = "") -> Dict[str, Any]:
+        slot = tool_acc.get(key)
+        if slot is None:
+            slot = {"id": tc_id or f"call_{len(tool_order) + 1}", "name": name, "arguments_parts": []}
+            tool_acc[key] = slot
+            tool_order.append(key)
+        else:
+            if tc_id:
+                slot["id"] = tc_id
+            if name:
+                slot["name"] = name
+        return slot
+
+    try:
+        for raw_line in resp.iter_lines(decode_unicode=True):
+            if cancel_check is not None and cancel_check():
+                raise ModelCallError("任务已取消", retryable=False)
+            if raw_line is None:
+                continue
+            line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
+            line = line.strip()
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                current_event = line[6:].strip()
+                continue
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str:
+                continue
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data_str)
+            except Exception:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+
+            if chunk.get("error"):
+                msg, err_code, retryable = _analyze_llm_error(None, chunk, "", api_key)
+                raise ModelCallError(msg, retryable=retryable, error_code=err_code)
+
+            if protocol == "anthropic":
+                etype = str(chunk.get("type") or current_event or "")
+                if etype == "message_start":
+                    msg_usage = (chunk.get("message") or {}).get("usage")
+                    if isinstance(msg_usage, dict):
+                        usage.update(msg_usage)
+                elif etype == "content_block_start":
+                    idx = chunk.get("index", len(tool_order))
+                    block = chunk.get("content_block") or {}
+                    btype = block.get("type")
+                    if btype == "tool_use":
+                        _ensure_tool_slot(
+                            idx,
+                            tc_id=str(block.get("id") or f"call_{idx + 1}"),
+                            name=str(block.get("name") or ""),
+                        )
+                        emitted_any = True
+                    elif btype == "text" and block.get("text"):
+                        t = str(block["text"])
+                        content_parts.append(t)
+                        _emit_delta(on_delta, "text", t)
+                        emitted_any = True
+                    elif btype == "thinking" and block.get("thinking"):
+                        th = str(block["thinking"])
+                        reasoning_parts.append(th)
+                        _emit_delta(on_delta, "reasoning", th)
+                        emitted_any = True
+                elif etype == "content_block_delta":
+                    idx = chunk.get("index", 0)
+                    delta = chunk.get("delta") or {}
+                    dtype = delta.get("type")
+                    if dtype == "text_delta":
+                        t = str(delta.get("text") or "")
+                        if t:
+                            content_parts.append(t)
+                            _emit_delta(on_delta, "text", t)
+                            emitted_any = True
+                    elif dtype == "thinking_delta":
+                        th = str(delta.get("thinking") or "")
+                        if th:
+                            reasoning_parts.append(th)
+                            _emit_delta(on_delta, "reasoning", th)
+                            emitted_any = True
+                    elif dtype == "input_json_delta":
+                        pj = str(delta.get("partial_json") or "")
+                        if pj:
+                            slot = _ensure_tool_slot(idx)
+                            slot["arguments_parts"].append(pj)
+                            emitted_any = True
+                elif etype == "message_delta":
+                    delta_usage = chunk.get("usage")
+                    if isinstance(delta_usage, dict):
+                        usage.update(delta_usage)
+
+            elif protocol == "openai_responses":
+                etype = str(chunk.get("type") or current_event or "")
+                if etype == "response.output_text.delta":
+                    t = str(chunk.get("delta") or "")
+                    if t:
+                        content_parts.append(t)
+                        _emit_delta(on_delta, "text", t)
+                        emitted_any = True
+                elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                    th = str(chunk.get("delta") or "")
+                    if th:
+                        reasoning_parts.append(th)
+                        _emit_delta(on_delta, "reasoning", th)
+                        emitted_any = True
+                elif etype == "response.output_item.added":
+                    item = chunk.get("item") or {}
+                    if item.get("type") == "function_call":
+                        key = item.get("id") or chunk.get("item_id") or chunk.get("output_index", len(tool_order))
+                        _ensure_tool_slot(
+                            key,
+                            tc_id=str(item.get("call_id") or item.get("id") or f"call_{len(tool_order) + 1}"),
+                            name=str(item.get("name") or ""),
+                        )
+                        emitted_any = True
+                elif etype == "response.function_call_arguments.delta":
+                    key = chunk.get("item_id") if chunk.get("item_id") in tool_acc else chunk.get("output_index", 0)
+                    slot = _ensure_tool_slot(key)
+                    d_args = str(chunk.get("delta") or "")
+                    if d_args:
+                        slot["arguments_parts"].append(d_args)
+                        emitted_any = True
+                elif etype == "response.function_call_arguments.done":
+                    key = chunk.get("item_id") if chunk.get("item_id") in tool_acc else chunk.get("output_index", 0)
+                    slot = _ensure_tool_slot(key)
+                    if not slot["arguments_parts"] and chunk.get("arguments"):
+                        slot["arguments_parts"].append(str(chunk["arguments"]))
+                        emitted_any = True
+                elif etype == "response.completed":
+                    resp_obj = chunk.get("response") or {}
+                    if isinstance(resp_obj.get("usage"), dict):
+                        usage.update(resp_obj["usage"])
+                    if not content_parts and resp_obj.get("output_text"):
+                        t = str(resp_obj["output_text"])
+                        content_parts.append(t)
+                        _emit_delta(on_delta, "text", t)
+                        emitted_any = True
+
+            else:
+                if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                    usage.update(chunk["usage"])
+                choices = chunk.get("choices") or []
+                if not choices or not isinstance(choices[0], dict):
+                    continue
+                delta = choices[0].get("delta") or {}
+                if not isinstance(delta, dict):
+                    continue
+                r_chunk = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                if isinstance(r_chunk, str) and r_chunk:
+                    reasoning_parts.append(r_chunk)
+                    _emit_delta(on_delta, "reasoning", r_chunk)
+                    emitted_any = True
+                c_chunk = _join_text_parts(delta.get("content"))
+                if c_chunk:
+                    content_parts.append(c_chunk)
+                    _emit_delta(on_delta, "text", c_chunk)
+                    emitted_any = True
+                for tc in delta.get("tool_calls") or []:
+                    if not isinstance(tc, dict):
+                        continue
+                    idx = tc.get("index", len(tool_order))
+                    fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                    slot = _ensure_tool_slot(
+                        idx,
+                        tc_id=str(tc.get("id") or ""),
+                        name=str(fn.get("name") or ""),
+                    )
+                    if fn.get("arguments"):
+                        slot["arguments_parts"].append(str(fn["arguments"]))
+                    emitted_any = True
+    except ModelCallError:
+        raise
+    except Exception as exc:
+        if cancel_check is not None and cancel_check():
+            raise ModelCallError("任务已取消", retryable=False) from exc
+        if not emitted_any:
+            logger.debug("流式解析失败且尚未产出有效内容，自动回退非流式调用: {}", redact(exc))
+            return _call_once(
+                platform,
+                model,
+                messages,
+                timeout=timeout,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                tools=tools,
+                session=session,
+            )
+        raise ModelCallError(f"流式响应读取中断: {redact(exc)}", retryable=True) from exc
+    finally:
+        _close_response_quietly(resp)
+
+    if not emitted_any:
+        return _call_once(
+            platform,
+            model,
+            messages,
+            timeout=timeout,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            session=session,
+        )
+
+    tool_calls: List[Dict[str, Any]] = []
+    for key in tool_order:
+        slot = tool_acc[key]
+        name = str(slot.get("name") or "").strip()
+        if not name:
+            continue
+        raw_args = "".join(slot.get("arguments_parts") or [])
+        tool_calls.append({
+            "id": str(slot.get("id") or f"call_{len(tool_calls) + 1}"),
+            "name": name,
+            "arguments": _parse_tool_arguments(raw_args),
+        })
+
+    content = "".join(content_parts).strip()
+    reasoning = "".join(reasoning_parts).strip()
+    content, reasoning = _extract_think_tags(content, reasoning)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    return ModelCallResult(
+        content=content,
+        reasoning=reasoning,
+        model_id=str(model.get("id") or runtime_model),
+        model_name=str(model.get("displayName") or runtime_model),
+        platform_name=str(platform.get("displayName") or platform.get("name") or ""),
+        duration_ms=elapsed_ms,
+        usage=usage,
+        tool_calls=tool_calls,
+    )
+
+
 def _call_once(
     platform: Dict[str, Any],
     model: Dict[str, Any],
@@ -683,6 +1118,27 @@ def _call_once(
     )
 
 
+def _cancellable_sleep(
+    seconds: float,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> None:
+    remaining = max(0.0, float(seconds))
+    if cancel_check is None:
+        if remaining > 0:
+            time.sleep(remaining)
+        return
+    if cancel_check():
+        raise ModelCallError("任务已取消", retryable=False)
+    deadline = time.monotonic() + remaining
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(0.05, left))
+        if cancel_check():
+            raise ModelCallError("任务已取消", retryable=False)
+
+
 def call_model(
     platform: Dict[str, Any],
     model: Dict[str, Any],
@@ -696,6 +1152,7 @@ def call_model(
     session: Optional[requests.Session] = None,
     rate_limiter: Optional[ProviderRateLimiter] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    on_delta: Optional[Callable[[str, str], None]] = None,
 ) -> ModelCallResult:
     limiter = rate_limiter if rate_limiter is not None else default_rate_limiters.get_for_platform(platform)
     configured_retries = max(0, int(retry_count))
@@ -705,9 +1162,24 @@ def call_model(
     rate_limit_attempt = 0
 
     while True:
+        if cancel_check is not None and cancel_check():
+            raise ModelCallError("任务已取消", retryable=False)
         try:
             with limiter.acquire_slot():
                 limiter.wait_before_request(cancel_check=cancel_check)
+                if on_delta is not None:
+                    return _call_once_stream(
+                        platform,
+                        model,
+                        messages,
+                        timeout=timeout,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        tools=tools,
+                        session=session,
+                        on_delta=on_delta,
+                        cancel_check=cancel_check,
+                    )
                 return _call_once(
                     platform,
                     model,
@@ -721,6 +1193,8 @@ def call_model(
         except InterruptedError as exc:
             raise ModelCallError("任务已取消", retryable=False) from exc
         except ModelCallError as exc:
+            if cancel_check is not None and cancel_check():
+                raise ModelCallError("任务已取消", retryable=False) from exc
             if exc.status_code == 429 and exc.retryable:
                 delay = limiter.record_rate_limit(exc.retry_after, attempt=rate_limit_attempt)
                 if rate_limit_attempt >= max_rate_limit_retries:
@@ -744,19 +1218,19 @@ def call_model(
                 model.get("displayName"),
                 redact(exc),
             )
-            time.sleep(min(2.0, 0.4 * general_attempt))
+            _cancellable_sleep(min(2.0, 0.4 * general_attempt), cancel_check)
         except requests.Timeout as exc:
             general_attempt += 1
             err = ModelCallError(f"请求超时（{timeout}秒）", retryable=True)
             if general_attempt >= max_general_attempts:
                 raise err from exc
-            time.sleep(min(2.0, 0.4 * general_attempt))
+            _cancellable_sleep(min(2.0, 0.4 * general_attempt), cancel_check)
         except requests.RequestException as exc:
             general_attempt += 1
             err = ModelCallError(f"网络请求失败: {redact(exc)}", retryable=True)
             if general_attempt >= max_general_attempts:
                 raise err from exc
-            time.sleep(min(2.0, 0.4 * general_attempt))
+            _cancellable_sleep(min(2.0, 0.4 * general_attempt), cancel_check)
 
 
 def validate_ollama_base_url(base_url: str) -> str:

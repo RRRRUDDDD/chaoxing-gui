@@ -112,6 +112,62 @@ class TestAIDBConnectionManagement(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_agent_session_summary_120_cap_migration_and_delete_message(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "legacy_sessions.db")
+            # Simulate a pre-Phase-4 database lacking the Summary column on AgentSessions
+            raw = sqlite3.connect(db_path)
+            raw.execute(
+                """
+                CREATE TABLE AgentSessions (
+                  Id TEXT PRIMARY KEY,
+                  Title TEXT NOT NULL,
+                  MessagesJson TEXT NOT NULL DEFAULT '[]',
+                  UpdatedAt TEXT NOT NULL,
+                  CreateTime TEXT NOT NULL
+                )
+                """
+            )
+            raw.execute(
+                "INSERT INTO AgentSessions (Id, Title, MessagesJson, UpdatedAt, CreateTime) VALUES (?, ?, '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                ("legacy-1", "旧会话"),
+            )
+            raw.commit()
+            raw.close()
+
+            with AIDB(db_path) as db:
+                migrated = db.get_agent_session("legacy-1")
+                self.assertIsNotNone(migrated)
+                self.assertEqual(migrated["summary"], "")
+
+                # Verify 120-message retention cap (raised from 60)
+                many_msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg-{i}"} for i in range(130)]
+                updated = db.update_agent_session("legacy-1", many_msgs, summary="已掌握微积分基础")
+                self.assertEqual(len(updated["messages"]), 120)
+                self.assertEqual(updated["messages"][0]["content"], "msg-10")
+                self.assertEqual(updated["summary"], "已掌握微积分基础")
+
+                # Verify deleting a user turn removes the user+assistant Q&A pair
+                s2 = db.create_agent_session("双轮对话")
+                db.update_agent_session(
+                    s2["id"],
+                    [
+                        {"role": "user", "content": "第一问"},
+                        {"role": "assistant", "content": "第一答"},
+                        {"role": "user", "content": "第二问"},
+                        {"role": "assistant", "content": "第二答"},
+                    ],
+                )
+                after_del = db.delete_agent_message(s2["id"], 0)
+                self.assertEqual([m["content"] for m in after_del["messages"]], ["第二问", "第二答"])
+
+                # Clearing session resets both messages and summary
+                cleared = db.clear_agent_session("legacy-1")
+                self.assertEqual(cleared["messages"], [])
+                self.assertEqual(cleared["summary"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
