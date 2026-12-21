@@ -285,6 +285,10 @@ class JobProcessor:
             task.point.pop("_job_results", None)
             task.point.pop("_task_stats", None)
         self.failed_tasks: list[ChapterTask] = []
+        self.blocked_tasks: list[ChapterTask] = []
+        self.serial_mode = any(bool(task.point.get("need_unlock")) for task in tasks)
+        self._pending_serial: list[ChapterTask] = sorted(tasks) if self.serial_mode else []
+        self._serial_lock = threading.Lock()
         self.task_queue: PriorityQueue[ChapterTask] = PriorityQueue()
         self.retry_queue: PriorityQueue[ChapterTask] = PriorityQueue()
         self.threads: list[threading.Thread] = []
@@ -313,14 +317,22 @@ class JobProcessor:
         self._started = True
         if not self.tasks:
             return CourseResult(())
-        for task in self.tasks:
-            self.task_queue.put(task)
+        if self.serial_mode:
+            logger.info(
+                "课程 {} 包含待解锁章节，自动切换为顺序章节调度模式",
+                self.course.get("title", ""),
+            )
+            self._schedule_next_serial(refresh=False)
+        else:
+            for task in self.tasks:
+                self.task_queue.put(task)
         watcher = None
         self._job_executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="chaoxing-job")
         try:
             watcher = self._start_cancel_watcher()
             self._retry_worker = self._start_thread(self.retry_thread, "chaoxing-retry")
-            for i in range(min(self.worker_num, len(self.tasks))):
+            worker_count = 1 if self.serial_mode else min(self.worker_num, len(self.tasks))
+            for i in range(worker_count):
                 self._workers.append(self._start_thread(self.worker_thread, f"chaoxing-worker-{i + 1}"))
             self.task_queue.join()
             self.retry_queue.join()
@@ -382,7 +394,124 @@ class JobProcessor:
         self.threads.append(thread)
         return thread
 
-    def _finish_task(self, task):
+    def _refresh_serial_points(self, pending: list[ChapterTask]) -> None:
+        if not pending or not any(bool(task.point.get("need_unlock")) for task in pending):
+            return
+        try:
+            with _session_context(self.chaoxing):
+                point_list = self.chaoxing.get_course_point(
+                    self.course["courseId"],
+                    self.course["clazzId"],
+                    self.course["cpi"],
+                )
+        except Exception as exc:
+            logger.warning("刷新章节锁定状态失败: {} - {}", self.course.get("title", ""), exc)
+            return
+
+        points = point_list.get("points") if isinstance(point_list, dict) else None
+        if not isinstance(points, list):
+            logger.warning("刷新章节锁定状态返回格式异常: {}", self.course.get("title", ""))
+            return
+
+        points_by_id = {
+            str(item.get("id")): item
+            for item in points
+            if isinstance(item, dict) and item.get("id") is not None
+        }
+        for task in pending:
+            point_id = task.point.get("id")
+            if point_id is None:
+                continue
+            latest = points_by_id.get(str(point_id))
+            if latest is None:
+                continue
+            for key, value in latest.items():
+                if not str(key).startswith("_"):
+                    task.point[key] = value
+            task.point["need_unlock"] = bool(latest.get("need_unlock", False))
+
+    def _schedule_next_serial(self, *, refresh: bool = False) -> None:
+        with self._serial_lock:
+            if not self._pending_serial:
+                return
+            if self.cancelled() or self._stop.is_set():
+                remaining = list(self._pending_serial)
+                self._pending_serial.clear()
+                is_cancelled = self.cancelled()
+            else:
+                remaining = None
+                is_cancelled = False
+
+        if remaining is not None:
+            for task in remaining:
+                task.result = _cancel_chapter(task.point) if is_cancelled else ChapterResult.ERROR
+                self._finish_task(task, schedule_next=False)
+            return
+
+        if refresh:
+            with self._serial_lock:
+                snapshot = list(self._pending_serial)
+            self._refresh_serial_points(snapshot)
+
+        blocked_to_finish: list[ChapterTask] = []
+        cancelled_to_finish: list[ChapterTask] = []
+        stopped_to_finish: list[ChapterTask] = []
+        with self._serial_lock:
+            if not self._pending_serial:
+                return
+            if self.cancelled():
+                cancelled_to_finish = list(self._pending_serial)
+                self._pending_serial.clear()
+            elif self._stop.is_set():
+                stopped_to_finish = list(self._pending_serial)
+                self._pending_serial.clear()
+            else:
+                for index, task in enumerate(self._pending_serial):
+                    if not task.point.get("need_unlock"):
+                        self.task_queue.put(self._pending_serial.pop(index))
+                        return
+                blocked_to_finish = list(self._pending_serial)
+                self._pending_serial.clear()
+
+        if cancelled_to_finish:
+            for task in cancelled_to_finish:
+                task.result = _cancel_chapter(task.point)
+                self._finish_task(task, schedule_next=False)
+            return
+
+        if stopped_to_finish:
+            for task in stopped_to_finish:
+                task.result = ChapterResult.ERROR
+                self._finish_task(task, schedule_next=False)
+            return
+
+        if blocked_to_finish:
+            notopen_action = self.config.get("notopen_action")
+            course_title = self.course.get("title", "")
+            if notopen_action == "continue":
+                logger.warning(
+                    "课程 {} 仍有 {} 个章节处于锁定状态，按 notopen_action=continue 跳过",
+                    course_title,
+                    len(blocked_to_finish),
+                )
+                for task in blocked_to_finish:
+                    task.result = ChapterResult.SKIPPED
+                    _skip_unfinished_jobs(task.point)
+                    self.blocked_tasks.append(task)
+                    self._finish_task(task, schedule_next=False)
+            else:
+                logger.error(
+                    "课程 {} 仍有 {} 个章节处于锁定状态（前置章节未完成或解锁条件未满足），停止继续等待",
+                    course_title,
+                    len(blocked_to_finish),
+                )
+                for task in blocked_to_finish:
+                    task.point["_error"] = "前置章节未完成或解锁条件未满足，章节仍处于锁定状态"
+                    task.result = ChapterResult.ERROR
+                    self.blocked_tasks.append(task)
+                    self._finish_task(task, schedule_next=False)
+
+    def _finish_task(self, task, *, schedule_next: bool = True):
         _chapter_counts(task.point, task.result)
         if task.result == ChapterResult.ERROR:
             self.failed_tasks.append(task)
@@ -392,6 +521,8 @@ class JobProcessor:
                 callback(self.course, task.point, task.result)
             except Exception as exc:
                 logger.error("更新章节结果失败: {}", exc)
+        if schedule_next and self.serial_mode:
+            self._schedule_next_serial(refresh=True)
 
     def worker_thread(self):
         try:

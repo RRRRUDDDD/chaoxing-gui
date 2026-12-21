@@ -234,6 +234,156 @@ class SchedulerTests(unittest.TestCase):
         with patch('builtins.input', return_value=''), patch('builtins.print'):
             self.assertEqual(main.filter_courses([COURSE], None, interactive=True), [COURSE])
 
+    def test_locked_course_runs_serially_and_refreshes_lock_state(self):
+        ch1 = point(1, need_unlock=False)
+        ch2 = point(2, need_unlock=True)
+        ch3 = point(3, need_unlock=True)
+        tasks = [main.ChapterTask(0, ch1), main.ChapterTask(1, ch2), main.ChapterTask(2, ch3)]
+        order = []
+        active = 0
+        max_active = 0
+        active_lock = threading.Lock()
+        client = Mock(session_manager=None)
+
+        def refresh_points(course_id, clazz_id, cpi):
+            if len(order) == 1:
+                return {'points': [
+                    {**ch1, 'has_finished': True, 'need_unlock': False},
+                    {**ch2, 'need_unlock': False},
+                    {**ch3, 'need_unlock': True},
+                ]}
+            return {'points': [
+                {**ch1, 'has_finished': True, 'need_unlock': False},
+                {**ch2, 'has_finished': True, 'need_unlock': False},
+                {**ch3, 'need_unlock': False},
+            ]}
+
+        client.get_course_point.side_effect = refresh_points
+
+        def process(_client, _course, pt, _speed, _cfg, **_kwargs):
+            nonlocal active, max_active
+            with active_lock:
+                active += 1
+                max_active = max(max_active, active)
+                order.append(pt['id'])
+            try:
+                self.assertFalse(pt.get('need_unlock'))
+                return main.ChapterResult.SUCCESS
+            finally:
+                with active_lock:
+                    active -= 1
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=4))
+        self.assertTrue(processor.serial_mode)
+        with patch('api.study_runner.process_chapter', side_effect=process):
+            result = processor.run()
+        self.assertTrue(result.success)
+        self.assertEqual(order, ['1', '2', '3'])
+        self.assertEqual(max_active, 1)
+        self.assertEqual(client.get_course_point.call_count, 2)
+        client.get_course_point.assert_called_with('course-1', 'class-1', 'cpi')
+        self.assertFalse(processor.blocked_tasks)
+
+    def test_locked_course_still_checks_has_finished_chapters(self):
+        # 保留 #657 防线：即使章节有 has_finished=True，也必须进入 process_chapter 检查待办任务
+        ch1 = point(1, has_finished=True, need_unlock=False)
+        ch2 = point(2, need_unlock=True)
+        tasks = [main.ChapterTask(0, ch1), main.ChapterTask(1, ch2)]
+        client = Mock(session_manager=None)
+        client.get_course_point.return_value = {'points': [ch1, {**ch2, 'need_unlock': False}]}
+        visited = []
+
+        def process(_client, _course, pt, _speed, _cfg, **_kwargs):
+            visited.append(pt['id'])
+            return main.ChapterResult.SUCCESS
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=3))
+        with patch('api.study_runner.process_chapter', side_effect=process):
+            result = processor.run()
+        self.assertTrue(result.success)
+        self.assertEqual(visited, ['1', '2'])
+
+    def test_locked_course_converges_when_prerequisite_fails_according_to_notopen_action(self):
+        for action in ('continue', 'retry'):
+            with self.subTest(action=action):
+                ch1 = point(1, need_unlock=False)
+                ch2 = point(2, need_unlock=True)
+                tasks = [main.ChapterTask(0, ch1), main.ChapterTask(1, ch2)]
+                callback = Mock()
+                client = Mock(session_manager=None)
+                client.get_course_point.return_value = {'points': [ch1, {**ch2, 'need_unlock': True}]}
+
+                processor = main.JobProcessor(
+                    client, COURSE, tasks,
+                    config(jobs=3, notopen_action=action, chapter_result_callback=callback),
+                )
+                processor.max_tries = 1
+                with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.ERROR) as run:
+                    result = processor.run()
+
+                # 只执行了前置章，未对持续锁定的第 2 章做无效重试
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(client.get_course_point.call_count, 1)
+                self.assertFalse(result.success)
+                self.assertEqual(processor.blocked_tasks, [tasks[1]])
+                if action == 'continue':
+                    self.assertEqual(tasks[1].result, main.ChapterResult.SKIPPED)
+                    self.assertEqual(result.skipped, [tasks[1]])
+                    self.assertEqual(result.failed, [tasks[0]])
+                else:
+                    self.assertEqual(tasks[1].result, main.ChapterResult.ERROR)
+                    self.assertEqual(result.failed, [tasks[0], tasks[1]])
+                    self.assertIn('锁定', tasks[1].point.get('_error', ''))
+
+    def test_unlocked_course_keeps_concurrent_workers(self):
+        tasks = [main.ChapterTask(i, point(i + 1, need_unlock=False)) for i in range(2)]
+        both_started = threading.Barrier(2, timeout=2)
+        client = Mock(session_manager=None)
+
+        def process(*_args, **_kwargs):
+            both_started.wait()
+            return main.ChapterResult.SUCCESS
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=2))
+        self.assertFalse(processor.serial_mode)
+        processor.max_tries = 1
+        with patch('api.study_runner.process_chapter', side_effect=process):
+            result = processor.run()
+        self.assertTrue(result.success)
+        client.get_course_point.assert_not_called()
+
+    def test_locked_course_cancel_skips_remaining_without_refresh(self):
+        cancel = threading.Event()
+        ch1 = point(1, need_unlock=False)
+        ch2 = point(2, need_unlock=True)
+        tasks = [main.ChapterTask(0, ch1), main.ChapterTask(1, ch2)]
+        client = Mock(session_manager=None)
+
+        def process(_client, _course, pt, _speed, _cfg, **_kwargs):
+            cancel.set()
+            return main.ChapterResult.SKIPPED
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=3, cancel_check=cancel.is_set))
+        with patch('api.study_runner.process_chapter', side_effect=process):
+            result = processor.run()
+        self.assertEqual(result.skipped, [tasks[0], tasks[1]])
+        self.assertEqual(result.failed, [])
+        client.get_course_point.assert_not_called()
+
+    def test_locked_course_refresh_failure_still_converges_cleanly(self):
+        ch1 = point(1, need_unlock=False)
+        ch2 = point(2, need_unlock=True)
+        tasks = [main.ChapterTask(0, ch1), main.ChapterTask(1, ch2)]
+        client = Mock(session_manager=None)
+        client.get_course_point.side_effect = RuntimeError('network error')
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=3, notopen_action='continue'))
+        with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.SUCCESS):
+            result = processor.run()
+        self.assertEqual(result.completed, [tasks[0]])
+        self.assertEqual(result.skipped, [tasks[1]])
+        self.assertEqual(processor.blocked_tasks, [tasks[1]])
+
 
 if __name__ == '__main__':
     unittest.main()

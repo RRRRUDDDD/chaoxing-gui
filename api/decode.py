@@ -167,18 +167,13 @@ def _extract_points_from_chapter(chapter_unit) -> List[Dict[str, Any]]:
         point_id = id_match.group(1)
         point_title = point.select_one("a.clicktitle").text.replace("\n", "").strip()
         
-        # 提取任务数量
-        job_count = 1  # 默认为1
-        need_unlock = False
-        if point.select_one("input.knowledgeJobCount"):
-            job_count = point.select_one("input.knowledgeJobCount").attrs["value"]
-        elif point.select_one("span.bntHoverTips") and "解锁" in point.select_one("span.bntHoverTips").text:
-            need_unlock = True
-            
-        # 判断是否已完成
-        is_finished = False
-        if point.select_one("span.bntHoverTips") and "已完成" in point.select_one("span.bntHoverTips").text:
-            is_finished = True
+        # 提取任务数量与锁定/完成状态（锁定标记与 knowledgeJobCount 独立判断）
+        job_count_input = point.select_one("input.knowledgeJobCount")
+        job_count = job_count_input.get("value", 1) if job_count_input else 1
+        status_tip = point.select_one("span.bntHoverTips")
+        status_text = status_tip.get_text(strip=True) if status_tip else ""
+        need_unlock = "解锁" in status_text
+        is_finished = "已完成" in status_text
             
         point_detail = {
             "id": point_id,
