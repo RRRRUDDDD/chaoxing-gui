@@ -344,6 +344,10 @@ def _is_video_or_audio_card(card: Dict[str, Any]) -> bool:
     )
 
 
+_IGNORED_CARD_TYPES = frozenset({"chaoxingclass", ""})
+_IGNORED_CARD_MODULES = frozenset({"insertclasstask"})
+
+
 def _process_attachment_cards(
     cards: List[Dict[str, Any]],
     force_video_time: bool = False,
@@ -416,9 +420,28 @@ def _process_attachment_cards(
             work_job = _process_work_task(card)
             if work_job:
                 job_list.append(work_job)
+        elif card_type == "read":
+            read_job = _process_read_task(card)
+            if read_job:
+                job_list.append(read_job)
         else:
-            logger.warning(f"Unknown card type: {card_type}")
-            logger.warning(card)
+            prop = card.get("property") if isinstance(card.get("property"), dict) else {}
+            prop_module = str(prop.get("module", "") or "").strip()
+            jobid = card.get("jobid", "")
+            if card_type in _IGNORED_CARD_TYPES or prop_module.lower() in _IGNORED_CARD_MODULES:
+                logger.debug(
+                    "跳过非自动处理卡片类型: {} (module={}, jobid={})",
+                    card_type or "<empty>",
+                    prop_module or "<none>",
+                    jobid or "<none>",
+                )
+            else:
+                logger.warning(
+                    "Unknown card type: {} (module={}, jobid={})",
+                    card_type,
+                    prop_module or "<none>",
+                    jobid or "<none>",
+                )
 
     return job_list
 
@@ -445,14 +468,15 @@ def _process_live_task(card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 def _process_read_task(card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """处理阅读类型任务"""
-    read_flag = _normalize_bool(card.get("property", {}).get("read", False))
-    if not (card.get("type") == "read" and not read_flag):
+    prop = card.get("property") if isinstance(card.get("property"), dict) else {}
+    read_flag = _normalize_bool(prop.get("read", False))
+    if not (str(card.get("type", "") or "").lower() == "read" and not read_flag):
         return None
         
     return {
-        "title": card.get("property", {}).get("title", ""),
+        "title": prop.get("title", ""),
         "type": "read",
-        "id": card.get("property", {}).get("id", ""),
+        "id": prop.get("id", ""),
         "jobid": card.get("jobid", ""),
         "jtoken": card.get("jtoken", ""),
         "mid": card.get("mid", ""),

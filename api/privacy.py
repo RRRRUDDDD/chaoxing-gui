@@ -13,7 +13,10 @@ _lock = threading.RLock()
 _FIELDS = r'(?:password|passwd|pwd|cookies?|set-cookie|authorization|api[_-]?key|key|tokens?|[a-z_]*token|secret|uuid|newuuid|produceuuid|enc|aienc|newenc|produceenc|qrccontentenc|username|account|_?uid|fid|cpi|clazzid|classid|courseid|tg_chat_id|chat_id)'
 _SENSITIVE = re.compile(_FIELDS, re.I)
 _ASSIGNMENT = re.compile(rf'''(?i)(["']?\b{_FIELDS}["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}}\]]+)''')
-_URL = re.compile(r'''https?://[^\s<>"']+''', re.I)
+_URL = re.compile(
+    r'''(?:https?://[^\s<>"']+|(?<![A-Za-z0-9:/])//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d{1,5})?/[^\s<>"']*)''',
+    re.I,
+)
 
 
 def register_secret(value):
@@ -50,7 +53,6 @@ def redact(value):
                   lambda m: m[1] + '[redacted cookies]', text)
     text = re.sub(rf'''(?is)(["']?\b{_FIELDS}["']?\s*[:=]\s*)[{{\[].*''',
                   lambda m: m[1] + '[redacted container]', text)
-    text = _ASSIGNMENT.sub(lambda m: m[1] + '[redacted]', text)
 
     def hide_url(match):
         try:
@@ -60,6 +62,7 @@ def redact(value):
             return '[redacted URL]'
 
     text = _URL.sub(hide_url, text)
+    text = _ASSIGNMENT.sub(lambda m: m[1] + '[redacted]', text)
     return re.sub(r'(?<!\d)1[3-9]\d{9}(?!\d)', '[redacted account]', text)
 
 

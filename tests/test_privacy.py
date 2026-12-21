@@ -93,3 +93,23 @@ class PrivacyTests(unittest.TestCase):
         store.finish(task_id, 'error', error='canary-password')
         self.assertNotIn('canary-password', str(store.get_status(task_id)))
         self.assertNotIn('canary-password', str(store.get_details(task_id)))
+
+    def test_protocol_relative_urls_are_redacted_without_breaking_comments_or_paths(self):
+        self.assertEqual(
+            privacy.redact("card url='//noteyd.chaoxing.com/screen/note_note/note/detail?id=42&token=abc'"),
+            "card url='https://noteyd.chaoxing.com/[redacted]'",
+        )
+        self.assertEqual(
+            privacy.redact("//p.ananas.chaoxing.com:443/star3/origin/img.png"),
+            "https://p.ananas.chaoxing.com/[redacted]",
+        )
+        # 普通注释、纯相对路径、无路径文件名及非 http scheme 不被误伤
+        for safe_text in (
+            "// this is a comment",
+            "//config.py",
+            "//v1.2/segment",
+            "///local.host/path",
+            "foo//example.com/bar",
+        ):
+            with self.subTest(safe_text=safe_text):
+                self.assertEqual(privacy.redact(safe_text), safe_text)

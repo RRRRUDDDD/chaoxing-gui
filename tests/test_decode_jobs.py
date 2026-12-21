@@ -191,6 +191,66 @@ class DecodeJobsTests(unittest.TestCase):
                 self.assertEqual(info["passed_jobs"], [])
         self.assertTrue(decode_course_card("章节未开放")[1]["notOpen"])
 
+    def test_read_card_with_job_true_is_parsed_into_pending_jobs(self):
+        cards = [
+            {
+                "type": "read",
+                "job": True,
+                "jobid": "read-job-1",
+                "jtoken": "jt-1",
+                "mid": "m-1",
+                "otherInfo": "nodeId_1&courseId=99",
+                "enc": "enc-1",
+                "aid": 1001,
+                "property": {"id": "read-id-1", "title": "拓展阅读", "read": False},
+            },
+            {
+                "type": "read",
+                "job": True,
+                "jobid": "read-job-done",
+                "property": {"id": "read-id-done", "title": "已完成阅读", "read": True},
+            },
+        ]
+        pending, info = decode_course_card(card_page(cards))
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["type"], "read")
+        self.assertEqual(pending[0]["jobid"], "read-job-1")
+        self.assertEqual(pending[0]["id"], "read-id-1")
+        self.assertEqual(pending[0]["title"], "拓展阅读")
+        self.assertEqual(pending[0]["otherinfo"], "nodeId_1")
+        self.assertEqual(info["passed_jobs"], [{"type": "read", "jobid": "read-job-done", "id": "read-id-done"}])
+
+    def test_ignored_and_unknown_cards_do_not_warn_dump_full_card_dict(self):
+        cards = [
+            {
+                "type": "chaoxingClass",
+                "job": True,
+                "jobid": "cls-1",
+                "property": {"module": "insertclasstask", "secretPayload": "should-not-be-dumped"},
+            },
+            {
+                "type": "customWidget",
+                "job": True,
+                "jobid": "unk-1",
+                "property": {"module": "custommod", "secretPayload": "raw-dict-canary"},
+            },
+        ]
+        with patch("api.decode.logger") as mock_logger:
+            pending, _ = decode_course_card(card_page(cards))
+        self.assertEqual(pending, [])
+        mock_logger.debug.assert_called_once()
+        debug_text = " ".join(str(a) for a in mock_logger.debug.call_args.args)
+        self.assertIn("chaoxingclass", debug_text)
+        self.assertIn("cls-1", debug_text)
+        self.assertNotIn("should-not-be-dumped", debug_text)
+
+        mock_logger.warning.assert_called_once()
+        warn_text = " ".join(str(a) for a in mock_logger.warning.call_args.args)
+        self.assertIn("customwidget", warn_text)
+        self.assertIn("custommod", warn_text)
+        self.assertIn("unk-1", warn_text)
+        self.assertNotIn("raw-dict-canary", warn_text)
+
 
 class DecodeJobResultIntegrationTests(unittest.TestCase):
     def setUp(self):
