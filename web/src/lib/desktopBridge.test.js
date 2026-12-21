@@ -79,6 +79,7 @@ describe('desktop bridge', () => {
     await desktopBridge.readPreferences();
     await desktopBridge.writePreferences('exit');
     await desktopBridge.checkUpdate();
+    await desktopBridge.checkUpdate({ force: true });
     await desktopBridge.installUpdate('https://example.test/setup.exe', '1.4.0', 'a'.repeat(64));
     await desktopBridge.cancelUpdateDownload();
     await desktopBridge.openReleasePage();
@@ -91,6 +92,7 @@ describe('desktop bridge', () => {
       ['close_prompt_shown', { promptId: 5 }], ['close_choice', { action: 'tray', remember: true }],
       ['preferences_read'], ['preferences_write', { closeAction: 'exit' }],
       ['check_update'],
+      ['check_update', { force: true }],
       ['install_update', { downloadUrl: 'https://example.test/setup.exe', version: '1.4.0', sha256: 'a'.repeat(64) }],
       ['cancel_update_download'], ['open_release_page'],
     ]);

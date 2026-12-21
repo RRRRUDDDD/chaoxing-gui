@@ -103,7 +103,7 @@ export const CloseActionSetting = () => {
           setUpdateError(result.error || updateLabels.error);
         }
       } else {
-        const info = await desktopBridge.checkUpdate();
+        const info = await desktopBridge.checkUpdate({ force: true });
         if (info) {
           setUpdateMessage(`发现新版本 v${info.version}`);
         } else {

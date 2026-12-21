@@ -130,7 +130,7 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
       setCancelNotice('');
     }
     try {
-      const info = await desktopBridge.checkUpdate();
+      const info = manual ? await desktopBridge.checkUpdate({ force: true }) : await desktopBridge.checkUpdate();
       if (!mountedRef.current) return { status: 'unmounted' };
       if (info) {
         setUpdateInfo(info);

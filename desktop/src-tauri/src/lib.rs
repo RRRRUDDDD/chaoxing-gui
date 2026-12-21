@@ -65,7 +65,9 @@ pub fn run() {
                 preferences_dir,
             )));
             app.manage(CloseGate::default());
-            app.manage(Arc::new(updater::UpdaterState::new()));
+            app.manage(Arc::new(updater::UpdaterState::new_with_cache_dir(
+                preferences_dir,
+            )));
             let notice = Arc::new(Mutex::new(None));
             app.manage(StartupNotice(notice.clone()));
 
@@ -721,6 +723,13 @@ async fn preferences_write(
     .map_err(|_| "无法保存关闭方式，请重试".to_string())?
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CheckUpdateArgs {
+    #[serde(default)]
+    force: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct UpdateArgs {
@@ -730,7 +739,8 @@ struct UpdateArgs {
 }
 
 /// Check for a newer release on GitHub. Returns `Ok(None)` when the current
-/// version is already the latest.
+/// version is already the latest. Accepts an optional `{ "force": true }`
+/// argument (defaults to `false`) while remaining backwards-compatible with `{}`.
 #[tauri::command]
 async fn check_update(
     window: tauri::WebviewWindow,
@@ -738,12 +748,15 @@ async fn check_update(
     updater_state: tauri::State<'_, Arc<updater::UpdaterState>>,
     ipc: tauri::ipc::Request<'_>,
 ) -> Result<Option<updater::UpdateInfo>, String> {
-    let _: EmptyArgs = command_args(&window, &ipc)?;
+    let args: CheckUpdateArgs = command_args(&window, &ipc)?;
     let state = state.inner().clone();
     let updater_state = updater_state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || updater::fetch_latest(&state, &updater_state))
-        .await
-        .map_err(|_| "更新检查执行失败".to_string())?
+    let force = args.force;
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::fetch_latest_with_force(&state, &updater_state, force)
+    })
+    .await
+    .map_err(|_| "更新检查执行失败".to_string())?
 }
 
 /// Download the installer for the given version, verify its SHA256 digest,
@@ -966,6 +979,30 @@ mod command_tests {
         ] {
             assert!(
                 decode_args::<UpdateArgs>(&body(rejected.clone())).is_err(),
+                "accepted {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_update_envelope_is_backward_compatible_and_accepts_optional_force() {
+        let body = tauri::ipc::InvokeBody::Json;
+        let empty = decode_args::<CheckUpdateArgs>(&body(json!({}))).expect("empty args ok");
+        assert!(!empty.force);
+        let explicit_false =
+            decode_args::<CheckUpdateArgs>(&body(json!({"force": false}))).expect("force false ok");
+        assert!(!explicit_false.force);
+        let explicit_true =
+            decode_args::<CheckUpdateArgs>(&body(json!({"force": true}))).expect("force true ok");
+        assert!(explicit_true.force);
+        for rejected in [
+            json!([]),
+            json!([true]),
+            json!({"force": "yes"}),
+            json!({"force": true, "extra": 1}),
+        ] {
+            assert!(
+                decode_args::<CheckUpdateArgs>(&body(rejected.clone())).is_err(),
                 "accepted {rejected}"
             );
         }

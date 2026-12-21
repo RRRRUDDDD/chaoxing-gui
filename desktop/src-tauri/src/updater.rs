@@ -31,6 +31,19 @@ const MIN_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(60);
 const DEFAULT_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(600);
 const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(3600);
 
+/// Persistent disk cache filename stored in the preferences directory (sibling
+/// of `data/`, never inside `data/` so legacy migration stays unaffected).
+pub const UPDATE_CACHE_FILE: &str = "update-cache.json";
+
+/// Upper bound when reading `update-cache.json` from disk.
+const MAX_CACHE_BYTES: u64 = 512 * 1024;
+
+/// Cooldown for automatic startup checks before hitting external endpoints again.
+const AUTO_CHECK_COOLDOWN_SECS: u64 = 6 * 60 * 60;
+
+/// Short-term debounce window to coalesce duplicate rapid calls.
+const CHECK_DEBOUNCE: Duration = Duration::from_secs(10);
+
 /// Allowed prefix for release page URLs opened in the system browser.
 const ALLOWED_RELEASE_PAGE_PREFIX: &str = "https://github.com/RRRRUDDDD/chaoxing-gui/releases/";
 
@@ -54,7 +67,7 @@ const MAX_CHECKSUM_BYTES: usize = 256 * 1024;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
 
 /// Installation mode detected from the executable directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InstallMode {
     Portable,
@@ -89,13 +102,113 @@ pub enum InstallOutcome {
     Cancelled,
 }
 
-/// In-memory cache for GitHub API conditional requests (`ETag`) and rate-limit
-/// backoff so repeated checks avoid exhausting the 60 req/hr unauthenticated quota.
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// On-disk snapshot persisted to `update-cache.json` so restarts reuse ETag,
+/// cooldown state, rate-limit backoff deadlines, and the latest release metadata.
+#[derive(Clone, Default, Serialize, serde::Deserialize)]
+struct PersistedUpdateCache {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    endpoint: String,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    checked_at_unix: Option<u64>,
+    #[serde(default)]
+    rate_limited_until_unix: Option<u64>,
+    #[serde(default)]
+    latest_release: Option<GitHubRelease>,
+    #[serde(default)]
+    latest_version: Option<String>,
+    #[serde(default)]
+    latest_info: Option<UpdateInfo>,
+}
+
+/// In-memory & disk-backed cache for GitHub API conditional requests (`ETag`),
+/// cooldown snapshots, short-term debounce, and rate-limit backoff so repeated
+/// checks and app restarts avoid exhausting the 60 req/hr unauthenticated quota.
 #[derive(Default)]
 struct ApiCache {
+    endpoint: String,
     etag: Option<String>,
     release: Option<GitHubRelease>,
+    checked_at_unix: Option<u64>,
     rate_limited_until: Option<Instant>,
+    rate_limited_until_unix: Option<u64>,
+    latest_version: Option<String>,
+    latest_info: Option<UpdateInfo>,
+    last_check_monotonic: Option<Instant>,
+    last_check_endpoint: String,
+    last_check_version: String,
+    last_check_mode: Option<InstallMode>,
+    last_check_result: Option<Option<UpdateInfo>>,
+}
+
+impl ApiCache {
+    fn from_persisted(persisted: PersistedUpdateCache) -> Self {
+        let now_unix = now_unix_secs();
+        let (rate_limited_until, rate_limited_until_unix) = match persisted.rate_limited_until_unix
+        {
+            Some(until_unix) if until_unix > now_unix => {
+                let remaining = (until_unix - now_unix).min(MAX_RATE_LIMIT_BACKOFF.as_secs());
+                (
+                    Some(Instant::now() + Duration::from_secs(remaining)),
+                    Some(until_unix),
+                )
+            }
+            _ => (None, None),
+        };
+        Self {
+            endpoint: persisted.endpoint,
+            etag: persisted.etag,
+            release: persisted.latest_release,
+            checked_at_unix: persisted.checked_at_unix,
+            rate_limited_until,
+            rate_limited_until_unix,
+            latest_version: persisted.latest_version,
+            latest_info: persisted.latest_info,
+            ..Self::default()
+        }
+    }
+
+    fn to_persisted(&self) -> PersistedUpdateCache {
+        PersistedUpdateCache {
+            version: 1,
+            endpoint: self.endpoint.clone(),
+            etag: self.etag.clone(),
+            checked_at_unix: self.checked_at_unix,
+            rate_limited_until_unix: self.rate_limited_until_unix,
+            latest_release: self.release.clone(),
+            latest_version: self.latest_version.clone(),
+            latest_info: self.latest_info.clone(),
+        }
+    }
+}
+
+fn load_persisted_cache(path: &Path) -> ApiCache {
+    let Ok(file) = std::fs::File::open(path) else {
+        return ApiCache::default();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_CACHE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_CACHE_BYTES
+    {
+        return ApiCache::default();
+    }
+    match serde_json::from_slice::<PersistedUpdateCache>(&bytes) {
+        Ok(persisted) if persisted.version == 1 => ApiCache::from_persisted(persisted),
+        _ => ApiCache::default(),
+    }
 }
 
 /// Shared Tauri-managed state tracking active update downloads, phase locking,
@@ -106,6 +219,8 @@ pub struct UpdaterState {
     phase: Mutex<UpdatePhase>,
     last_checked: Mutex<Option<UpdateInfo>>,
     api_cache: Mutex<ApiCache>,
+    cache_path: Option<PathBuf>,
+    check_lock: Mutex<()>,
 }
 
 impl Default for UpdaterState {
@@ -122,31 +237,161 @@ impl UpdaterState {
             phase: Mutex::new(UpdatePhase::Idle),
             last_checked: Mutex::new(None),
             api_cache: Mutex::new(ApiCache::default()),
+            cache_path: None,
+            check_lock: Mutex::new(()),
         }
     }
 
-    fn cached_api_entry(&self) -> (Option<String>, Option<GitHubRelease>) {
+    /// Create an `UpdaterState` backed by `<dir>/update-cache.json`, loading any
+    /// previously persisted ETag, release snapshot, and rate-limit backoff.
+    pub fn new_with_cache_dir(dir: &Path) -> Self {
+        let path = dir.join(UPDATE_CACHE_FILE);
+        let initial_cache = load_persisted_cache(&path);
+        Self {
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            in_progress: AtomicBool::new(false),
+            phase: Mutex::new(UpdatePhase::Idle),
+            last_checked: Mutex::new(initial_cache.latest_info.clone()),
+            api_cache: Mutex::new(initial_cache),
+            cache_path: Some(path),
+            check_lock: Mutex::new(()),
+        }
+    }
+
+    fn persist_snapshot(&self, snapshot: &PersistedUpdateCache) {
+        if let Some(ref path) = self.cache_path {
+            let _ = crate::session_store::write_atomic(path, snapshot);
+        }
+    }
+
+    fn cached_api_entry(&self, endpoint: &str) -> (Option<String>, Option<GitHubRelease>) {
         let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.endpoint.is_empty() && guard.endpoint != endpoint {
+            return (None, None);
+        }
         (guard.etag.clone(), guard.release.clone())
     }
 
-    fn store_api_release(&self, etag: Option<String>, release: GitHubRelease) {
-        let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.etag = etag;
-        guard.release = Some(release);
-        guard.rate_limited_until = None;
+    fn store_api_release(&self, endpoint: &str, etag: Option<String>, release: GitHubRelease) {
+        let snapshot = {
+            let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.endpoint = endpoint.to_string();
+            guard.etag = etag;
+            guard.release = Some(release);
+            guard.rate_limited_until = None;
+            guard.rate_limited_until_unix = None;
+            guard.to_persisted()
+        };
+        self.persist_snapshot(&snapshot);
     }
 
-    fn mark_api_rate_limited(&self, backoff: Duration) {
-        let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.rate_limited_until = Some(Instant::now() + backoff);
+    fn mark_api_rate_limited(&self, endpoint: &str, backoff: Duration) {
+        let snapshot = {
+            let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.endpoint.is_empty() || guard.endpoint == endpoint {
+                guard.endpoint = endpoint.to_string();
+            } else {
+                guard.endpoint = endpoint.to_string();
+                guard.etag = None;
+                guard.release = None;
+                guard.latest_version = None;
+                guard.latest_info = None;
+                guard.checked_at_unix = None;
+            }
+            guard.rate_limited_until = Some(Instant::now() + backoff);
+            guard.rate_limited_until_unix =
+                Some(now_unix_secs().saturating_add(backoff.as_secs()));
+            guard.to_persisted()
+        };
+        self.persist_snapshot(&snapshot);
     }
 
-    fn is_api_rate_limited(&self) -> bool {
+    fn is_api_rate_limited(&self, endpoint: &str) -> bool {
         let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.endpoint.is_empty() && guard.endpoint != endpoint {
+            return false;
+        }
         guard
             .rate_limited_until
             .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn record_check_success(
+        &self,
+        endpoint: &str,
+        current_version: &str,
+        install_mode: InstallMode,
+        latest_version: String,
+        info: Option<UpdateInfo>,
+    ) {
+        let snapshot = {
+            let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.endpoint = endpoint.to_string();
+            guard.checked_at_unix = Some(now_unix_secs());
+            guard.latest_version = Some(latest_version);
+            if let Some(ref resolved) = info {
+                guard.latest_info = Some(resolved.clone());
+            } else {
+                guard.latest_info = None;
+            }
+            guard.last_check_monotonic = Some(Instant::now());
+            guard.last_check_endpoint = endpoint.to_string();
+            guard.last_check_version = current_version.to_string();
+            guard.last_check_mode = Some(install_mode);
+            guard.last_check_result = Some(info);
+            guard.to_persisted()
+        };
+        self.persist_snapshot(&snapshot);
+    }
+
+    fn try_cached_check(
+        &self,
+        endpoint: &str,
+        current_version: &str,
+        install_mode: InstallMode,
+        force: bool,
+        cooldown_secs: u64,
+    ) -> Option<(&'static str, Option<UpdateInfo>)> {
+        if force {
+            return None;
+        }
+        let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+
+        // 1. Short-term in-memory debounce coalesces rapid duplicate calls.
+        if let Some(last_at) = guard.last_check_monotonic {
+            if last_at.elapsed() < CHECK_DEBOUNCE
+                && guard.last_check_endpoint == endpoint
+                && guard.last_check_version == current_version
+                && guard.last_check_mode == Some(install_mode)
+            {
+                if let Some(ref cached_result) = guard.last_check_result {
+                    return Some(("debounce", cached_result.clone()));
+                }
+            }
+        }
+
+        // 2. Persistent startup cooldown avoids hitting external endpoints on every restart.
+        if cooldown_secs > 0 && guard.endpoint == endpoint {
+            if let Some(checked_at) = guard.checked_at_unix {
+                let now = now_unix_secs();
+                if now >= checked_at && now.saturating_sub(checked_at) < cooldown_secs {
+                    if let Some(ref latest_ver) = guard.latest_version {
+                        if !is_newer(latest_ver, current_version) {
+                            return Some(("disk-cache-up-to-date", None));
+                        }
+                        if let Some(ref info) = guard.latest_info {
+                            if info.install_mode == install_mode {
+                                let mut cloned = info.clone();
+                                cloned.current_version = current_version.to_string();
+                                return Some(("disk-cache-available", Some(cloned)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        None
     }
 
     pub fn current_phase(&self) -> UpdatePhase {
@@ -387,7 +632,7 @@ fn parse_sha256_for_asset(
 }
 
 /// Shape of the GitHub releases API response, only the fields we use.
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 struct GitHubRelease {
     #[serde(rename = "tag_name")]
     tag: String,
@@ -403,7 +648,7 @@ struct GitHubRelease {
     assets: Vec<GitHubAsset>,
 }
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
 struct GitHubAsset {
     name: String,
     #[serde(rename = "browser_download_url")]
@@ -429,7 +674,7 @@ struct ReleaseArtifactEntry {
 }
 
 /// What the frontend receives from `check_update`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     /// The latest version tag without leading 'v', e.g. "1.5.0".
@@ -536,21 +781,74 @@ pub fn fetch_latest(
     state: &crate::BackendState,
     updater_state: &UpdaterState,
 ) -> Result<Option<UpdateInfo>, String> {
+    fetch_latest_with_force(state, updater_state, false)
+}
+
+/// Fetch the latest release info with optional `force` bypass of the startup
+/// cooldown. Even when `force == true`, persisted `ETag` (`If-None-Match`) and
+/// rate-limit backoff deadlines are honored.
+pub fn fetch_latest_with_force(
+    state: &crate::BackendState,
+    updater_state: &UpdaterState,
+    force: bool,
+) -> Result<Option<UpdateInfo>, String> {
     let endpoint = resolve_update_endpoint();
     let fallback_base = (endpoint == GITHUB_API_LATEST).then_some(GITHUB_WEB_RELEASES_BASE);
     let install_mode = detect_install_mode();
-    let result = fetch_latest_with_fallback(
+    let result = fetch_latest_checked(
         &endpoint,
         fallback_base,
         CURRENT_VERSION,
         install_mode,
-        Some(updater_state),
+        updater_state,
+        force,
+        AUTO_CHECK_COOLDOWN_SECS,
         |line| {
             state.host_log(line);
         },
     )?;
     updater_state.record_checked(result.clone());
     Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_latest_checked<F>(
+    endpoint: &str,
+    web_releases_base: Option<&str>,
+    current_version: &str,
+    install_mode: InstallMode,
+    updater_state: &UpdaterState,
+    force: bool,
+    cooldown_secs: u64,
+    mut log: F,
+) -> Result<Option<UpdateInfo>, String>
+where
+    F: FnMut(&str),
+{
+    let _check_guard = updater_state
+        .check_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((source, cached)) =
+        updater_state.try_cached_check(endpoint, current_version, install_mode, force, cooldown_secs)
+    {
+        log(&format!(
+            "[updater] reusing cached update check ({source}; version={})",
+            cached
+                .as_ref()
+                .map(|info| info.version.as_str())
+                .unwrap_or("up-to-date")
+        ));
+        return Ok(cached);
+    }
+    fetch_latest_with_fallback(
+        endpoint,
+        web_releases_base,
+        current_version,
+        install_mode,
+        Some(updater_state),
+        log,
+    )
 }
 
 #[cfg(test)]
@@ -603,7 +901,7 @@ fn fetch_release_from_api<F>(
 where
     F: FnMut(&str),
 {
-    let cached = updater_state.map(UpdaterState::cached_api_entry);
+    let cached = updater_state.map(|s| s.cached_api_entry(endpoint));
     let mut request = agent
         .get(endpoint)
         .set("Accept", "application/vnd.github+json")
@@ -640,7 +938,7 @@ where
             let release: GitHubRelease = serde_json::from_str(&body)
                 .map_err(|e| ApiFetchError::Fatal(format!("更新响应格式错误: {e}")))?;
             if let Some(state) = updater_state {
-                state.store_api_release(etag, release.clone());
+                state.store_api_release(endpoint, etag, release.clone());
             }
             Ok(release)
         }
@@ -652,7 +950,7 @@ where
                     .is_some_and(|v| v == "0");
                 let backoff = parse_rate_limit_backoff(&response);
                 if let Some(state) = updater_state {
-                    state.mark_api_rate_limited(backoff);
+                    state.mark_api_rate_limited(endpoint, backoff);
                 }
                 let message = if remaining_zero || status == 429 {
                     format!("GitHub API 触发频率限制 (HTTP {status})")
@@ -1440,21 +1738,52 @@ where
     let agent = updater_agent()?;
 
     if let Some(base) = web_releases_base {
-        if updater_state.is_some_and(UpdaterState::is_api_rate_limited) {
+        if updater_state.is_some_and(|s| s.is_api_rate_limited(endpoint)) {
             log("[updater] GitHub API is rate-limited in this session; using web release fallback");
-            return fetch_latest_from_web_releases(
+            let result = fetch_latest_from_web_releases(
                 &agent,
                 base,
                 current_version,
                 install_mode,
                 &mut log,
-            );
+            )?;
+            if let Some(state) = updater_state {
+                let latest_ver = result
+                    .as_ref()
+                    .map(|info| info.version.clone())
+                    .unwrap_or_else(|| current_version.to_string());
+                state.record_check_success(
+                    endpoint,
+                    current_version,
+                    install_mode,
+                    latest_ver,
+                    result.clone(),
+                );
+            }
+            return Ok(result);
         }
     }
 
     match fetch_release_from_api(&agent, endpoint, updater_state, &mut log) {
         Ok(release) => {
-            build_update_info_from_release(&agent, release, current_version, install_mode, &mut log)
+            let latest_ver = normalize_tag(&release.tag).to_string();
+            let result = build_update_info_from_release(
+                &agent,
+                release,
+                current_version,
+                install_mode,
+                &mut log,
+            )?;
+            if let Some(state) = updater_state {
+                state.record_check_success(
+                    endpoint,
+                    current_version,
+                    install_mode,
+                    latest_ver,
+                    result.clone(),
+                );
+            }
+            Ok(result)
         }
         Err(ApiFetchError::Fatal(msg)) => Err(msg),
         Err(ApiFetchError::FallbackEligible(api_err)) => {
@@ -1464,8 +1793,28 @@ where
             log(&format!(
                 "[updater] primary API check failed ({api_err}); falling back to web release page"
             ));
-            fetch_latest_from_web_releases(&agent, base, current_version, install_mode, &mut log)
-                .map_err(|fallback_err| format!("{api_err}；备用更新通道也失败: {fallback_err}"))
+            let result = fetch_latest_from_web_releases(
+                &agent,
+                base,
+                current_version,
+                install_mode,
+                &mut log,
+            )
+            .map_err(|fallback_err| format!("{api_err}；备用更新通道也失败: {fallback_err}"))?;
+            if let Some(state) = updater_state {
+                let latest_ver = result
+                    .as_ref()
+                    .map(|info| info.version.clone())
+                    .unwrap_or_else(|| current_version.to_string());
+                state.record_check_success(
+                    endpoint,
+                    current_version,
+                    install_mode,
+                    latest_ver,
+                    result.clone(),
+                );
+            }
+            Ok(result)
         }
     }
 }
@@ -2729,5 +3078,234 @@ mod tests {
         assert!(md.contains("2. Second item"), "{md}");
         assert!(md.contains("> Important note"), "{md}");
         assert!(!md.contains("ignored"), "{md}");
+    }
+
+    #[test]
+    fn persisted_cache_reuses_snapshot_across_restarts_and_honors_force_etag_304() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "f".repeat(64);
+        let cache_dir = std::env::temp_dir().join(format!(
+            "cx-updater-cache-restart-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        let mut asset_routes = HashMap::new();
+        asset_routes.insert(
+            "/SHA256SUMS.txt".to_string(),
+            MockResponse::text(format!("{expected_hash}  {installer_name}\n")),
+        );
+        let asset_server = MockServer::start(asset_routes);
+
+        let release_json = serde_json::json!({
+            "tag_name": "v9.9.0",
+            "html_url": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v9.9.0",
+            "body": "## Persisted Release",
+            "assets": [
+                {
+                    "name": installer_name,
+                    "browser_download_url": asset_server.url(&format!("/{installer_name}")),
+                    "size": 54321
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": asset_server.url("/SHA256SUMS.txt"),
+                    "size": 128
+                }
+            ]
+        })
+        .to_string();
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::json(release_json).with_header("ETag", "\"v9.9.0-disk\""),
+        );
+        let api_server = MockServer::start(api_routes);
+        let endpoint = api_server.url("/releases/latest");
+
+        // Run 1: cold start hits API once and writes update-cache.json.
+        let state1 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let first = fetch_latest_checked(
+            &endpoint,
+            None,
+            "1.5.1",
+            InstallMode::Nsis,
+            &state1,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("cold start fetch succeeds")
+        .expect("update should be available");
+        assert_eq!(first.version, "9.9.0");
+        assert_eq!(api_server.request_count(), 1);
+        assert!(cache_dir.join(UPDATE_CACHE_FILE).is_file());
+
+        // Run 2: simulated app restart loads update-cache.json and reuses snapshot without network.
+        let state2 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let mut logs2 = Vec::new();
+        let second = fetch_latest_checked(
+            &endpoint,
+            None,
+            "1.5.1",
+            InstallMode::Nsis,
+            &state2,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |line| logs2.push(line.to_string()),
+        )
+        .expect("warm restart fetch succeeds")
+        .expect("cached update should be returned");
+        assert_eq!(second.version, "9.9.0");
+        assert_eq!(second.sha256, expected_hash);
+        assert_eq!(
+            api_server.request_count(),
+            1,
+            "startup cooldown must avoid external requests"
+        );
+        assert!(
+            logs2.iter().any(|l| l.contains("disk-cache-available")),
+            "expected disk cache reuse log, got {logs2:?}"
+        );
+
+        // Run 3: manual check (`force = true`) bypasses cooldown but sends persisted If-None-Match -> 304.
+        let mut logs3 = Vec::new();
+        let third = fetch_latest_checked(
+            &endpoint,
+            None,
+            "1.5.1",
+            InstallMode::Nsis,
+            &state2,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |line| logs3.push(line.to_string()),
+        )
+        .expect("forced check succeeds")
+        .expect("304 should reuse persisted release");
+        assert_eq!(third.version, "9.9.0");
+        assert_eq!(api_server.request_count(), 2);
+        assert!(
+            logs3.iter().any(|l| l.contains("304 Not Modified")),
+            "expected 304 log on forced check, got {logs3:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn persisted_rate_limit_backoff_skips_api_across_restarts() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "1".repeat(64);
+        let cache_dir = std::env::temp_dir().join(format!(
+            "cx-updater-cache-ratelimit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::status(403, "rate limited").with_header("X-RateLimit-Remaining", "0"),
+        );
+        let api_server = MockServer::start(api_routes);
+        let endpoint = api_server.url("/releases/latest");
+
+        let mut web_routes = HashMap::new();
+        web_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::redirect("/releases/tag/v9.9.0"),
+        );
+        web_routes.insert(
+            "/releases/tag/v9.9.0".to_string(),
+            MockResponse::html(
+                r#"<html><body><div class="markdown-body"><p>Fallback</p></div></body></html>"#,
+            ),
+        );
+        web_routes.insert(
+            "/releases/download/v9.9.0/SHA256SUMS.txt".to_string(),
+            MockResponse::text(format!("{expected_hash}  {installer_name}\n")),
+        );
+        let web_server = MockServer::start(web_routes);
+        let web_base = web_server.url("/releases");
+
+        // Run 1 hits 403, persists backoff deadline, and falls back to web.
+        let state1 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let first = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "1.5.1",
+            InstallMode::Nsis,
+            &state1,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("run 1 should recover via web fallback")
+        .expect("update should be available");
+        assert_eq!(first.version, "9.9.0");
+        assert_eq!(api_server.request_count(), 1);
+
+        // Run 2 (fresh UpdaterState after restart, even with force=true) skips API completely.
+        let state2 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let second = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "1.5.1",
+            InstallMode::Nsis,
+            &state2,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("run 2 should bypass rate-limited API directly")
+        .expect("update should be available");
+        assert_eq!(second.version, "9.9.0");
+        assert_eq!(
+            api_server.request_count(),
+            1,
+            "persisted 403 backoff must prevent re-hitting API after restart"
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn rapid_duplicate_auto_checks_coalesce_via_debounce_without_extra_requests() {
+        let release_json = serde_json::json!({
+            "tag_name": "v1.5.1",
+            "html_url": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.5.1",
+            "body": "current",
+            "assets": []
+        })
+        .to_string();
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::json(release_json),
+        );
+        let api_server = MockServer::start(api_routes);
+        let endpoint = api_server.url("/releases/latest");
+
+        // Even with cooldown_secs = 0 (no 6h disk cooldown), 10s debounce + check_lock coalesce calls.
+        let state = Arc::new(UpdaterState::new());
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let st = state.clone();
+            let ep = endpoint.clone();
+            handles.push(std::thread::spawn(move || {
+                fetch_latest_checked(&ep, None, "1.5.1", InstallMode::Nsis, &st, false, 0, |_| {})
+            }));
+        }
+        for handle in handles {
+            let res = handle.join().expect("thread finished").expect("check ok");
+            assert!(res.is_none());
+        }
+        assert_eq!(
+            api_server.request_count(),
+            1,
+            "concurrent/rapid duplicate checks must coalesce into a single API call"
+        );
     }
 }

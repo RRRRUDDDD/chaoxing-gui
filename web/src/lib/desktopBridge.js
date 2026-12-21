@@ -21,7 +21,9 @@ export const desktopBridge = Object.freeze({
   closeChoice: (action, remember) => invoke('close_choice', { action, remember }),
   readPreferences: () => invoke('preferences_read'),
   writePreferences: (closeAction) => invoke('preferences_write', { closeAction }),
-  checkUpdate: () => invoke('check_update'),
+  checkUpdate: (options) => (options && typeof options.force === 'boolean'
+    ? invoke('check_update', { force: options.force })
+    : invoke('check_update')),
   installUpdate: (downloadUrl, version, sha256 = '') => invoke('install_update', { downloadUrl, version, sha256 }),
   cancelUpdateDownload: () => invoke('cancel_update_download'),
   openReleasePage: () => invoke('open_release_page'),
