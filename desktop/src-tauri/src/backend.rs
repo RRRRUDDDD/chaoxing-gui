@@ -341,6 +341,37 @@ impl BackendState {
     pub fn host_log(&self, line: &str) {
         self.host_log.append(line);
     }
+
+    pub fn host_log_flush(&self, line: &str) {
+        self.host_log.append_and_flush(line);
+    }
+}
+
+/// Format a Unix epoch millisecond timestamp into a readable UTC ISO-8601 string:
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+fn format_utc_timestamp_millis(epoch_millis: u128) -> String {
+    let total_secs = (epoch_millis / 1000) as i64;
+    let millis = (epoch_millis % 1000) as u32;
+    let secs_of_day = total_secs.rem_euclid(86_400) as u32;
+    let days_since_epoch = total_secs.div_euclid(86_400);
+
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil_from_days algorithm (exact for proleptic Gregorian dates).
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
 /// Append-only log opened once and shared by writer threads. Past the size
@@ -377,15 +408,13 @@ impl LogFile {
         Some((file, size))
     }
 
-    pub fn append(&self, line: &str) {
-        let ts = std::time::SystemTime::now()
+    fn append_inner(&self, line: &str, flush: bool) {
+        let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or(0);
-        let entry = format!(
-            "[{ts}] {line}
-"
-        );
+        let ts = format_utc_timestamp_millis(millis);
+        let entry = format!("[{ts}] {line}\n");
         let mut current = self.file.lock().unwrap_or_else(|e| e.into_inner());
         // Opening is retried on the next line if the directory is unavailable.
         if current.is_none() {
@@ -405,8 +434,19 @@ impl LogFile {
         if let Some((file, size)) = current.as_mut() {
             if file.write_all(entry.as_bytes()).is_ok() {
                 *size += entry.len() as u64;
+                if flush {
+                    let _ = file.flush();
+                }
             }
         }
+    }
+
+    pub fn append(&self, line: &str) {
+        self.append_inner(line, false);
+    }
+
+    pub fn append_and_flush(&self, line: &str) {
+        self.append_inner(line, true);
     }
 }
 
@@ -909,6 +949,7 @@ pub fn stop_backend_on_exit(state: &Arc<BackendState>) {
     let Some((mut child, job)) = claim_for_stop(state) else {
         return;
     };
+    state.host_log_flush("[backend] stopping (exit)");
     if let Some(child) = child.as_mut() {
         child.stdin.take(); // drop = EOF → backend watchdog os._exit(0)
     }
@@ -1269,7 +1310,7 @@ mod tests {
     fn log_file_rotates_once_past_the_limit_and_keeps_one_copy() {
         let dir = std::env::temp_dir().join(format!("chaoxing-log-{}", random_hex(8).unwrap()));
         let path = dir.join("nested").join("backend.log");
-        let log = LogFile::with_limit(path.clone(), 64);
+        let log = LogFile::with_limit(path.clone(), 84);
         log.append("first line that fills most of the limit ........");
         log.append("second line crosses the limit");
         let rotated = dir.join("nested").join("backend.log.1");
@@ -1291,8 +1332,60 @@ mod tests {
             !previous.contains("first line"),
             "more than one old copy kept"
         );
-        assert!(current.len() as u64 <= 64 + 80 && previous.len() as u64 <= 64 + 80);
+        assert!(current.len() as u64 <= 84 + 90 && previous.len() as u64 <= 84 + 90);
         drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_log_formats_readable_utc_iso8601_timestamps() {
+        assert_eq!(format_utc_timestamp_millis(0), "1970-01-01T00:00:00.000Z");
+        // 2024-02-29T23:59:59.999Z (leap day)
+        assert_eq!(
+            format_utc_timestamp_millis(1_709_251_199_999),
+            "2024-02-29T23:59:59.999Z"
+        );
+        // 2026-12-21T04:30:15.123Z
+        assert_eq!(
+            format_utc_timestamp_millis(1_797_827_415_123),
+            "2026-12-21T04:30:15.123Z"
+        );
+
+        let dir = std::env::temp_dir().join(format!("chaoxing-ts-{}", random_hex(8).unwrap()));
+        let path = dir.join("host.log");
+        let log = LogFile::new(path.clone());
+        log.append_and_flush("[host] readable check");
+        let line = std::fs::read_to_string(&path).unwrap();
+        assert!(line.starts_with('[') && line.contains("T") && line.contains("Z] [host] readable check"), "got: {line}");
+        let ts_part = &line[1..25];
+        assert_eq!(ts_part.len(), 24, "expected YYYY-MM-DDTHH:MM:SS.mmmZ, got {ts_part}");
+        assert_eq!(&ts_part[4..5], "-");
+        assert_eq!(&ts_part[7..8], "-");
+        assert_eq!(&ts_part[10..11], "T");
+        assert_eq!(&ts_part[13..14], ":");
+        assert_eq!(&ts_part[16..17], ":");
+        assert_eq!(&ts_part[19..20], ".");
+        assert_eq!(&ts_part[23..24], "Z");
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_backend_on_exit_synchronously_records_stopping_exit_line() {
+        let dir = std::env::temp_dir().join(format!("chaoxing-exitlog-{}", random_hex(8).unwrap()));
+        let state = Arc::new(BackendState::new(dir.join("data"), dir.join("logs")));
+        stop_backend_on_exit(&state);
+        let content = std::fs::read_to_string(dir.join("logs").join("host.log")).unwrap();
+        assert!(
+            content.contains("[backend] stopping (exit)"),
+            "expected synchronous stopping (exit) record, got: {content:?}"
+        );
+        // Let the background reaper finish before removing temp dir.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while *state.phase.lock().unwrap() != BackendPhase::Stopped && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -84,6 +84,62 @@ sys.stdout.write(text)
 
         ensure_utf8_streams(None, object(), BrokenStream())
 
+    def test_tiku_query_and_apply_work_answer_truncate_and_deduplicate_long_logs(self):
+        from unittest.mock import Mock, patch
+        from api.answer import Tiku
+        from api.base import Account, Chaoxing
+        from api.logger import logger
+
+        long_title = "材料题干：" + ("甲" * 1200)
+        long_answer = "简答正文：" + ("乙" * 1200)
+
+        tiku = Tiku()
+        tiku.DISABLE = False
+        tiku.name = "测试题库"
+        tiku._query = Mock(return_value=long_answer)
+
+        records = []
+        sink_id = logger.add(lambda msg: records.append((msg.record["level"].name, msg.record["message"])), level="DEBUG")
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                from api.tiku_base import CacheDAO
+
+                cache_dao = CacheDAO(os.path.join(tmpdir, "cache.json"))
+                with patch.object(CacheDAO, "get_shared", return_value=cache_dao):
+                    q = {
+                        "id": "q-long",
+                        "title": long_title,
+                        "type": "shortanswer",
+                        "options": "",
+                        "answerField": {"answerq-long": "", "answertypeq-long": "4"},
+                    }
+                    res = tiku.query(q)
+                    self.assertEqual(res, long_answer)
+                    tiku_logs = list(records)
+                    self.assertTrue(tiku_logs)
+                    for level, msg in tiku_logs:
+                        self.assertIn("[truncated", msg)
+                        if level == "INFO":
+                            self.assertLess(len(msg), 600)
+                        elif level == "DEBUG":
+                            self.assertLess(len(msg), 650)
+
+                    client = Chaoxing(account=Account("logtest", "secret"), tiku=tiku)
+                    self.addCleanup(client.close)
+                    records.clear()
+                    found = client._apply_work_answer(q, res, "")
+                    self.assertTrue(found)
+            logger.complete()
+        finally:
+            logger.remove(sink_id)
+
+        info_messages = [msg for level, msg in records if level == "INFO"]
+        self.assertEqual(len(info_messages), 1, f"expected 1 deduplicated INFO line, got: {info_messages}")
+        self.assertIn("[truncated", info_messages[0])
+        self.assertLess(len(info_messages[0]), 600)
+        self.assertNotIn("甲" * 500, info_messages[0])
+        self.assertNotIn("乙" * 500, info_messages[0])
+
 
 if __name__ == "__main__":
     unittest.main()

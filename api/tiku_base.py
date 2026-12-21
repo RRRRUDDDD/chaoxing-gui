@@ -22,7 +22,7 @@ from re import sub
 from typing import Callable, Optional
 
 from api.answer_check import check_answer, match_answer
-from api.logger import logger
+from api.logger import logger, truncated
 from api.ocr import ocr_image_to_text
 from api.privacy import redact, register_config
 
@@ -420,7 +420,7 @@ class Tiku:
         q_info = dict(q_info)
 
         # 预处理, 去除【单选题】这样与标题无关的字段
-        logger.debug("原始标题：{}", q_info["title"])
+        logger.debug("原始标题：{}", truncated(q_info["title"], limit=500))
 
         # 检测并处理题目中的图片链接：使用本地 OCR 将公式图片转为文本
         apply_ocr_to_title_if_needed(q_info)
@@ -429,7 +429,7 @@ class Tiku:
 
         q_info["title"] = sub(r"^\d+", "", q_info["title"])
         q_info["title"] = sub(r"（\d+\.\d+分）$", "", q_info["title"])
-        logger.debug("处理后标题：{}", q_info["title"])
+        logger.debug("处理后标题：{}", truncated(q_info["title"], limit=500))
 
         # 先过缓存
         cache_dao = CacheDAO.get_shared()
@@ -439,12 +439,21 @@ class Tiku:
                 answer = None
         if answer:
             self.query_diagnostics = [{"source": "cache", "status": "selected"}]
-            logger.info("从缓存中获取答案：{} -> {}", q_info["title"], answer)
+            logger.info(
+                "从缓存中获取答案：{} -> {}",
+                truncated(q_info["title"], limit=200),
+                truncated(answer, limit=240),
+            )
             return answer.strip()
         answer = self._query(q_info)
         if answer and answer.strip():
             answer = answer.strip()
-            logger.info("从{}获取答案：{} -> {}", self.name, q_info["title"], answer)
+            logger.info(
+                "从{}获取答案：{} -> {}",
+                self.name,
+                truncated(q_info["title"], limit=200),
+                truncated(answer, limit=240),
+            )
 
             valid = (
                 match_answer(answer, q_info, self.true_list, self.false_list).answer is not None
@@ -457,7 +466,7 @@ class Tiku:
             logger.info("从{}获取到的答案类型与题目类型不符，已舍弃", self.name)
             return None
 
-        logger.error("从{}获取答案失败：{}", self.name, q_info["title"])
+        logger.error("从{}获取答案失败：{}", self.name, truncated(q_info["title"], limit=240))
         return None
 
     def _query(self, q_info: dict) -> Optional[str]:
@@ -481,7 +490,7 @@ class Tiku:
             return False
         logger.error(
             "无法判断答案 -> {} 对应的是正确还是错误, 请自行判断并加入配置文件重启脚本, 本次将会随机选择选项",
-            answer,
+            truncated(answer, limit=240),
         )
         return random.choice([True, False])
 

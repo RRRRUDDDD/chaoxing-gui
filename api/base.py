@@ -1187,19 +1187,23 @@ class Chaoxing:
                 q["answerField"].update(matched.fields)
 
             if not answer:
-                logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
+                logger.warning("找到答案但答案未能匹配 -> {}\t随机选择答案", truncated(res, limit=240))
                 answer = _random_answer(q, q["options"], origin_html)
                 q[f'answerSource{q["id"]}'] = "random"
                 q["_answer_origin"] = "random"
                 q["_raw_answer"] = answer
             else:
-                logger.info(f"成功获取到答案：{answer}")
                 q[f'answerSource{q["id"]}'] = "cover"
                 q["_answer_origin"] = source_label or "tiku"
                 q["_raw_answer"] = str(res)
                 found = True
         q["answerField"][f'answer{q["id"]}'] = answer
-        logger.info(f'{q["title"]} 填写答案为 {answer}')
+        title_preview = truncated(q["title"], limit=200)
+        answer_preview = truncated(answer, limit=240)
+        if found:
+            logger.info("{} 命中题库并填写答案：{}", title_preview, answer_preview)
+        else:
+            logger.info("{} 填写答案为：{}", title_preview, answer_preview)
         return found
 
     def _handle_work_question(self, q, cancel_check, origin_html) -> bool:
