@@ -1,10 +1,11 @@
 """Web search enhancement for AI question answering."""
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -12,9 +13,112 @@ from api.logger import logger
 from api.privacy import redact
 
 MAX_RESULTS = 5
-SEARCH_TIMEOUT_S = 20
+SEARCH_TIMEOUT_S = (5, 10)
 CACHE_TTL_S = 300.0
 CACHE_MAX_ENTRIES = 50
+HARD_COOLDOWN_S = 1800.0
+SOFT_COOLDOWN_S = 180.0
+SOFT_FAILURE_THRESHOLD = 3
+
+_HARD_HTTP_STATUSES = frozenset({401, 402, 403, 429, 432})
+_HARD_HTTP_RE = re.compile(r"\bHTTP\s+(401|402|403|429|432)\b", re.IGNORECASE)
+_HARD_ERROR_KEYWORDS = ("usage limit", "quota", "invalid api key")
+
+_PROVIDER_KEY_FIELDS = {
+    "tavily": "tavilyApiKey",
+    "brave": "braveApiKey",
+    "exa": "exaApiKey",
+    "zhipu": "zhipuApiKey",
+    "you": "youApiKey",
+    "deepseek": "deepseekApiKey",
+}
+
+
+class _SearchHttpError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _key_fingerprint(api_key: str) -> str:
+    cleaned = str(api_key or "").strip()
+    if not cleaned:
+        return ""
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+
+
+def _is_hard_search_error(exc: Exception) -> bool:
+    if isinstance(exc, _SearchHttpError) and exc.status_code in _HARD_HTTP_STATUSES:
+        return True
+    msg = str(exc or "")
+    if _HARD_HTTP_RE.search(msg):
+        return True
+    lower = msg.lower()
+    return any(keyword in lower for keyword in _HARD_ERROR_KEYWORDS)
+
+
+class _CircuitBreaker:
+    """Thread-safe per-(provider, key_fingerprint) circuit breaker."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # key -> {"failures": int, "open_until": float, "reason": str}
+        self._state: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def check_open(self, key: Tuple[str, str]) -> Optional[Tuple[float, str]]:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._state.get(key)
+            if not entry:
+                return None
+            open_until = float(entry.get("open_until") or 0.0)
+            if open_until > now:
+                return open_until - now, str(entry.get("reason") or "")
+            if open_until > 0.0:
+                # Cooldown expired: allow a half-open probe request.
+                entry["open_until"] = 0.0
+            return None
+
+    def record_success(self, key: Tuple[str, str]) -> None:
+        with self._lock:
+            self._state.pop(key, None)
+
+    def record_failure(
+        self,
+        key: Tuple[str, str],
+        *,
+        hard: bool,
+        reason: str,
+    ) -> Tuple[bool, float]:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._state.setdefault(key, {"failures": 0, "open_until": 0.0, "reason": ""})
+            entry["failures"] = int(entry.get("failures", 0)) + 1
+            entry["reason"] = reason
+            if hard:
+                entry["open_until"] = now + HARD_COOLDOWN_S
+                return True, HARD_COOLDOWN_S
+            if entry["failures"] >= SOFT_FAILURE_THRESHOLD:
+                entry["open_until"] = now + SOFT_COOLDOWN_S
+                return True, SOFT_COOLDOWN_S
+            return False, 0.0
+
+    def reset(self, provider: Optional[str] = None) -> None:
+        with self._lock:
+            if not provider:
+                self._state.clear()
+                return
+            norm = provider.strip().lower()
+            for key in [k for k in self._state if k[0] == norm]:
+                self._state.pop(key, None)
+
+
+_circuit_breaker = _CircuitBreaker()
+
+
+def reset_search_circuit_breaker(provider: Optional[str] = None) -> None:
+    """Clear search circuit breaker state (e.g. after updating search config or API key)."""
+    _circuit_breaker.reset(provider)
 
 
 class _SearchCache:
@@ -68,7 +172,7 @@ def _search_tavily(query: str, api_key: str, session: Optional[requests.Session]
         timeout=SEARCH_TIMEOUT_S,
     )
     if not resp.ok:
-        raise RuntimeError(f"Tavily HTTP {resp.status_code}: {resp.text[:200]}")
+        raise _SearchHttpError(f"Tavily HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code)
     data = resp.json()
     results: List[Dict[str, str]] = []
     if data.get("answer"):
@@ -95,7 +199,7 @@ def _search_brave(query: str, api_key: str, session: Optional[requests.Session])
         timeout=SEARCH_TIMEOUT_S,
     )
     if not resp.ok:
-        raise RuntimeError(f"Brave HTTP {resp.status_code}: {resp.text[:200]}")
+        raise _SearchHttpError(f"Brave HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code)
     data = resp.json()
     items = (data.get("web") or {}).get("results") or []
     return [
@@ -119,7 +223,7 @@ def _search_exa(query: str, api_key: str, session: Optional[requests.Session]) -
         timeout=SEARCH_TIMEOUT_S,
     )
     if not resp.ok:
-        raise RuntimeError(f"Exa HTTP {resp.status_code}: {resp.text[:200]}")
+        raise _SearchHttpError(f"Exa HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code)
     data = resp.json()
     return [
         {
@@ -142,7 +246,7 @@ def _search_zhipu(query: str, api_key: str, session: Optional[requests.Session])
         timeout=SEARCH_TIMEOUT_S,
     )
     if not resp.ok:
-        raise RuntimeError(f"智谱搜索 HTTP {resp.status_code}: {resp.text[:200]}")
+        raise _SearchHttpError(f"智谱搜索 HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code)
     data = resp.json()
     items = data.get("search_result") or data.get("results") or []
     return [
@@ -166,7 +270,7 @@ def _search_you(query: str, api_key: str, session: Optional[requests.Session]) -
         timeout=SEARCH_TIMEOUT_S,
     )
     if not resp.ok:
-        raise RuntimeError(f"You.com HTTP {resp.status_code}: {resp.text[:200]}")
+        raise _SearchHttpError(f"You.com HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code)
     data = resp.json()
     hits = data.get("hits") or []
     return [
@@ -201,7 +305,7 @@ def _search_deepseek(query: str, api_key: str, session: Optional[requests.Sessio
         timeout=SEARCH_TIMEOUT_S,
     )
     if not resp.ok:
-        raise RuntimeError(f"DeepSeek 检索 HTTP {resp.status_code}: {resp.text[:200]}")
+        raise _SearchHttpError(f"DeepSeek 检索 HTTP {resp.status_code}: {resp.text[:200]}", status_code=resp.status_code)
     data = resp.json()
     text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
     if not text:
@@ -225,23 +329,47 @@ def perform_web_search(
     if cached is not None:
         return dict(cached)
 
+    key_field = _PROVIDER_KEY_FIELDS.get(provider, "")
+    api_key = str(search_cfg.get(key_field) or "") if key_field else ""
+    breaker_key = (provider, _key_fingerprint(api_key))
+    open_state = _circuit_breaker.check_open(breaker_key)
+    if open_state is not None:
+        remaining_s, open_reason = open_state
+        logger.debug(
+            "AI 联网搜题熔断冷却中 ({}, 剩余 {}s): {}",
+            provider,
+            int(remaining_s),
+            open_reason,
+        )
+        return {
+            "status": "skipped",
+            "reason": "circuit_open",
+            "provider": provider,
+            "query": query,
+            "results": [],
+            "context": "",
+            "error": open_reason,
+            "durationMs": 0,
+        }
+
     started = time.monotonic()
     try:
         if provider == "tavily":
-            results = _search_tavily(query, str(search_cfg.get("tavilyApiKey") or ""), session)
+            results = _search_tavily(query, api_key, session)
         elif provider == "brave":
-            results = _search_brave(query, str(search_cfg.get("braveApiKey") or ""), session)
+            results = _search_brave(query, api_key, session)
         elif provider == "exa":
-            results = _search_exa(query, str(search_cfg.get("exaApiKey") or ""), session)
+            results = _search_exa(query, api_key, session)
         elif provider == "zhipu":
-            results = _search_zhipu(query, str(search_cfg.get("zhipuApiKey") or ""), session)
+            results = _search_zhipu(query, api_key, session)
         elif provider == "you":
-            results = _search_you(query, str(search_cfg.get("youApiKey") or ""), session)
+            results = _search_you(query, api_key, session)
         elif provider == "deepseek":
-            results = _search_deepseek(query, str(search_cfg.get("deepseekApiKey") or ""), session)
+            results = _search_deepseek(query, api_key, session)
         else:
             raise ValueError(f"未知搜索供应商: {provider}")
 
+        _circuit_breaker.record_success(breaker_key)
         duration_ms = int((time.monotonic() - started) * 1000)
         context = format_search_context(results)
         outcome = {
@@ -257,7 +385,21 @@ def perform_web_search(
     except Exception as exc:
         duration_ms = int((time.monotonic() - started) * 1000)
         err = redact(exc)
-        logger.warning("AI 联网搜题失败 ({}): {}", provider, err)
+        if not isinstance(exc, ValueError):
+            hard = _is_hard_search_error(exc)
+            tripped, cooldown_s = _circuit_breaker.record_failure(breaker_key, hard=hard, reason=err)
+            if tripped:
+                logger.warning(
+                    "AI 联网搜题失败 ({})，已触发{}熔断冷却 {}s: {}",
+                    provider,
+                    "配额/鉴权" if hard else "连续失败",
+                    int(cooldown_s),
+                    err,
+                )
+            else:
+                logger.warning("AI 联网搜题失败 ({}): {}", provider, err)
+        else:
+            logger.warning("AI 联网搜题失败 ({}): {}", provider, err)
         return {
             "status": "error",
             "provider": provider,

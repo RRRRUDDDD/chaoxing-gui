@@ -423,5 +423,99 @@ class TestBatchAnsweringAndDynamicPrompt(unittest.TestCase):
         self.assertTrue(all(r["ok"] and r["answer"] == "正确" and r["source"] == "ai" for r in results))
 
 
+class TestWebSearchCircuitBreaker(unittest.TestCase):
+    def setUp(self):
+        from api.ai import search as search_mod
+
+        self.search_mod = search_mod
+        search_mod.reset_search_circuit_breaker()
+        with search_mod._cache._lock:
+            search_mod._cache._store.clear()
+
+    def tearDown(self):
+        self.search_mod.reset_search_circuit_breaker()
+        with self.search_mod._cache._lock:
+            self.search_mod._cache._store.clear()
+
+    def test_hard_http_432_opens_circuit_and_recovers_on_key_change_or_reset(self):
+        from unittest.mock import Mock
+
+        session = Mock()
+        session.post.return_value = Mock(
+            ok=False,
+            status_code=432,
+            text='{"detail":{"error":"This request exceeds your plan\'s set usage limit."}}',
+        )
+        cfg_old = {"provider": "tavily", "tavilyApiKey": "tvly-secret-old-key"}
+
+        first = self.search_mod.perform_web_search("什么是操作系统的虚拟内存", cfg_old, session=session)
+        self.assertEqual(first["status"], "error")
+        self.assertEqual(session.post.call_count, 1)
+        self.assertEqual(session.post.call_args.kwargs["timeout"], self.search_mod.SEARCH_TIMEOUT_S)
+        self.assertEqual(self.search_mod.SEARCH_TIMEOUT_S, (5, 10))
+
+        # Plaintext API key must never be stored in breaker keys
+        for prov, fp in self.search_mod._circuit_breaker._state.keys():
+            self.assertEqual(prov, "tavily")
+            self.assertNotIn("tvly-secret-old-key", fp)
+
+        # Second call with same key is short-circuited without HTTP POST
+        second = self.search_mod.perform_web_search("什么是死锁", cfg_old, session=session)
+        self.assertEqual(second["status"], "skipped")
+        self.assertEqual(second["reason"], "circuit_open")
+        self.assertEqual(session.post.call_count, 1)
+
+        # Switching API key immediately resumes requests
+        session.post.return_value = Mock(
+            ok=True,
+            status_code=200,
+            json=lambda: {"answer": "新密钥正常返回", "results": []},
+        )
+        cfg_new = {"provider": "tavily", "tavilyApiKey": "tvly-secret-new-key"}
+        third = self.search_mod.perform_web_search("什么是死锁", cfg_new, session=session)
+        self.assertEqual(third["status"], "success")
+        self.assertEqual(session.post.call_count, 2)
+
+        # Resetting circuit breaker also unlocks the original key immediately
+        self.search_mod.reset_search_circuit_breaker()
+        fourth = self.search_mod.perform_web_search("什么是进程调度", cfg_old, session=session)
+        self.assertEqual(fourth["status"], "success")
+        self.assertEqual(session.post.call_count, 3)
+
+    def test_three_consecutive_timeouts_open_short_circuit_and_probe_after_cooldown(self):
+        from unittest.mock import Mock
+        import requests
+
+        now = [1000.0]
+        session = Mock()
+        session.post.side_effect = requests.ReadTimeout("read timed out")
+        cfg = {"provider": "tavily", "tavilyApiKey": "tvly-timeout-key"}
+
+        with patch.object(self.search_mod.time, "monotonic", side_effect=lambda: now[0]):
+            for idx in range(3):
+                res = self.search_mod.perform_web_search(f"超时题目{idx}", cfg, session=session)
+                self.assertEqual(res["status"], "error")
+            self.assertEqual(session.post.call_count, 3)
+
+            # 4th call within 180s cooldown skips HTTP
+            now[0] += 30.0
+            skipped = self.search_mod.perform_web_search("超时题目3", cfg, session=session)
+            self.assertEqual(skipped["status"], "skipped")
+            self.assertEqual(skipped["reason"], "circuit_open")
+            self.assertEqual(session.post.call_count, 3)
+
+            # After 180s cooldown expires, probe is allowed and clears breaker on success
+            now[0] += 181.0
+            session.post.side_effect = None
+            session.post.return_value = Mock(
+                ok=True,
+                status_code=200,
+                json=lambda: {"answer": "恢复正常", "results": []},
+            )
+            probed = self.search_mod.perform_web_search("超时题目4", cfg, session=session)
+            self.assertEqual(probed["status"], "success")
+            self.assertEqual(session.post.call_count, 4)
+
+
 if __name__ == "__main__":
     unittest.main()

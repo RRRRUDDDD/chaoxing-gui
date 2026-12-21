@@ -9,7 +9,7 @@ from flask import Blueprint, jsonify, request
 from api.ai.agent_runs import agent_run_manager
 from api.ai.config import SEARCH_PROVIDERS_META, default_platforms
 from api.ai.llm import ModelCallError, list_ollama_models, ollama_tags_url, test_model_connection
-from api.ai.search import perform_web_search
+from api.ai.search import perform_web_search, reset_search_circuit_breaker
 from api.ai.study_ai import (
     chat_with_tutor,
     check_practice_answer,
@@ -60,6 +60,7 @@ def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
         saved = cfg_store.save(params["config"])
     else:
         saved = cfg_store.update(params)
+    reset_search_circuit_breaker()
     # Sync local server state if enabled flag/port changed
     desired_running = bool(saved["engine"].get("localServerEnabled", False))
     desired_port = int(saved["engine"].get("localServerPort", 3005))
