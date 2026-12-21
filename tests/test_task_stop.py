@@ -234,7 +234,7 @@ class StudyOperationStopTests(OfflineStopTests):
              patch("api.base.time.sleep", side_effect=lambda delay: self.cancel.set()) as sleep:
             result = self.chaoxing.study_video(COURSE, self.video(), {}, cancel_check=self.cancel.is_set)
         self.assertEqual(result, StudyResult.SKIPPED)
-        self.assertEqual(reports.call_count, 2)
+        self.assertEqual(reports.call_count, 1)
         self.assertEqual(sleep.call_count, 1)
         self.assertLessEqual(sleep.call_args.args[0], 1)
         bars.return_value.close.assert_called_once_with()
@@ -257,7 +257,7 @@ class StudyOperationStopTests(OfflineStopTests):
         self.assertEqual(study.call_count, 1)
 
     def test_video_forbidden_backoff_stops_before_refreshing(self):
-        with patch.object(self.chaoxing, "video_progress_log", side_effect=[(False, 200), (False, 200), (False, 403)]), \
+        with patch.object(self.chaoxing, "video_progress_log", side_effect=[(False, 403)]), \
              patch.object(self.chaoxing, "_recover_after_forbidden", return_value=None) as recover:
             result = self.chaoxing.study_video(COURSE, self.video(playTime=1800000), {}, cancel_check=self.cancel.is_set)
         self.assertEqual(result, StudyResult.SKIPPED)
@@ -268,7 +268,7 @@ class StudyOperationStopTests(OfflineStopTests):
         with patch.object(self.chaoxing, 'video_progress_log', return_value=(True, 200)) as reports:
             result = self.chaoxing.study_video(COURSE, self.video(), {}, cancel_check=self.cancel.is_set)
         self.assertEqual(result, StudyResult.SUCCESS)
-        self.assertEqual(reports.call_count, 2)
+        self.assertEqual(reports.call_count, 1)
 
     def work(self):
         provider = Mock()

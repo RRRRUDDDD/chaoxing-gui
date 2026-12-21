@@ -300,7 +300,7 @@ class VideoAndVariantNormalizationTests(unittest.TestCase):
         self.assertEqual(job["rt"], "1")
         self.assertEqual(session.get.call_args.kwargs["params"]["isdrag"], "4")
 
-    def test_study_video_initial_duration_probe_uses_isdrag_4(self):
+    def test_study_video_reports_current_play_time_first_and_isdrag_4_at_duration(self):
         client = Chaoxing(account=Account("u", "p"), tiku=None)
         self.addCleanup(client.close)
         client.rate_limiter = Mock()
@@ -313,15 +313,112 @@ class VideoAndVariantNormalizationTests(unittest.TestCase):
             ),
             cookies=[],
         )
-        job = {"name": "v", "playTime": 0, "objectid": "o", "jobid": "j", "otherinfo": "n", "rt": "0.9"}
+        job = {"name": "v", "playTime": 50000, "objectid": "o", "jobid": "j", "otherinfo": "n", "rt": "0.9"}
         course = {"courseId": "c1", "clazzId": "cl1", "cpi": "p1"}
+        now = iter([100.0, 115.0, 115.0, 120.0, 120.0])
         with patch.object(client.session_manager, "get_session", return_value=session), \
              patch.object(client, "video_progress_log", side_effect=[(False, 200), (True, 200)]) as log, \
+             patch("api.base.time.time", side_effect=lambda: next(now)), \
+             patch("api.base._wait_for_cancel", return_value=False), \
              patch("api.base._open_progress", return_value=Mock()):
             res = client.study_video(course, job, {}, 1.0)
         self.assertEqual(res, StudyResult.SUCCESS)
         self.assertEqual(log.call_count, 2)
+        # First report sends current play_time (50s) with _isdrag=3, not duration with _isdrag=4.
+        self.assertEqual(log.call_args_list[0].args[6], 50)
+        self.assertEqual(log.call_args_list[0].kwargs.get("_isdrag"), 3)
+        # Completion report at duration (60s) uses _isdrag=4.
+        self.assertEqual(log.call_args_list[1].args[6], 60)
         self.assertEqual(log.call_args_list[1].kwargs.get("_isdrag"), 4)
+
+    def test_video_resume_time_resets_at_end_or_negative_and_keeps_middle(self):
+        self.assertEqual(Chaoxing._get_video_resume_time_seconds(0, 120), 0)
+        self.assertEqual(Chaoxing._get_video_resume_time_seconds(45500, 120), 45)
+        self.assertEqual(Chaoxing._get_video_resume_time_seconds(120000, 120), 0)
+        self.assertEqual(Chaoxing._get_video_resume_time_seconds(150000, 120), 0)
+        self.assertEqual(Chaoxing._get_video_resume_time_seconds(-5000, 120), 0)
+
+    def test_study_video_resets_play_time_to_zero_when_at_or_past_duration(self):
+        client = Chaoxing(account=Account("u", "p"), tiku=None)
+        self.addCleanup(client.close)
+        client.rate_limiter = Mock()
+        session = SimpleNamespace(
+            get=Mock(
+                return_value=Mock(
+                    status_code=200,
+                    json=Mock(return_value={"status": "success", "duration": 60, "dtoken": "dt"}),
+                )
+            ),
+            cookies=[],
+        )
+        job = {"name": "v", "playTime": 60000, "objectid": "o", "jobid": "j", "otherinfo": "n", "rt": "0.9"}
+        course = {"courseId": "c1", "clazzId": "cl1", "cpi": "p1"}
+        with patch.object(client.session_manager, "get_session", return_value=session), \
+             patch.object(client, "video_progress_log", return_value=(True, 200)) as log, \
+             patch("api.base._open_progress", return_value=Mock()):
+            res = client.study_video(course, job, {}, 1.0)
+        self.assertEqual(res, StudyResult.SUCCESS)
+        self.assertEqual(log.call_count, 1)
+        self.assertEqual(log.call_args_list[0].args[6], 0)
+        self.assertEqual(log.call_args_list[0].kwargs.get("_isdrag"), 3)
+
+    def test_study_video_403_recovery_normalizes_refreshed_playtime(self):
+        client = Chaoxing(account=Account("u", "p"), tiku=None)
+        self.addCleanup(client.close)
+        client.rate_limiter = Mock()
+        session = SimpleNamespace(
+            get=Mock(
+                return_value=Mock(
+                    status_code=200,
+                    json=Mock(return_value={"status": "success", "duration": 100, "dtoken": "old"}),
+                )
+            ),
+            cookies=[],
+        )
+        job = {"name": "v", "playTime": 20000, "objectid": "o", "jobid": "j", "otherinfo": "n", "rt": "0.9"}
+        course = {"courseId": "c1", "clazzId": "cl1", "cpi": "p1"}
+        with patch.object(client.session_manager, "get_session", return_value=session), \
+             patch.object(client, "video_progress_log", side_effect=[(False, 403), (True, 200)]) as log, \
+             patch.object(
+                 client,
+                 "_recover_after_forbidden",
+                 return_value={"dtoken": "new", "duration": 100, "playTime": 100000},
+             ), \
+             patch("api.base._wait_for_cancel", return_value=False), \
+             patch("api.base._open_progress", return_value=Mock()):
+            res = client.study_video(course, job, {}, 1.0)
+        self.assertEqual(res, StudyResult.SUCCESS)
+        self.assertEqual(log.call_count, 2)
+        self.assertEqual(log.call_args_list[1].args[6], 0)
+        self.assertEqual(log.call_args_list[1].kwargs.get("_isdrag"), 3)
+
+    def test_video_progress_log_handles_missing_is_passed_and_non_json(self):
+        client = Chaoxing(account=Account("u", "p"), tiku=None)
+        self.addCleanup(client.close)
+        client.video_log_limiter = Mock()
+        client.session_manager.set_cookies({"_uid": "uid1"})
+
+        for rt_val, body in (("0.9", b"{}"), ("", b"{}"), ("0.9", b"<html>not-json</html>")):
+            with self.subTest(rt=rt_val, body=body):
+                resp = requests.Response()
+                resp.status_code = 200
+                resp._content = body
+                resp.url = "https://mooc1.chaoxing.com/log"
+                session = Mock()
+                session.headers = {}
+                session.get.return_value = resp
+                job = {
+                    "jobid": "j1",
+                    "objectid": "o1",
+                    "otherinfo": "nodeId_1",
+                    "videoFaceCaptureEnc": "",
+                    "attDuration": "",
+                    "attDurationEnc": "",
+                    "rt": rt_val,
+                }
+                course = {"clazzId": "c1", "courseId": "k1", "cpi": "p1"}
+                passed, code = client.video_progress_log(session, course, job, {}, "tok", 120, 10, headers={})
+                self.assertEqual((passed, code), (False, 200))
 
     def test_cjk_radical_variants_match_regular_characters(self):
         question = {"type": "single", "options": "A. ⻛景如画\nB. ⻔庭若市\nC. ⻋水⻢龙"}

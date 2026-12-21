@@ -572,6 +572,23 @@ class Chaoxing:
             f"[{clazzId}][{userid}][{jobid}][{objectId}][{playingTime * 1000}][d_yHJ!$pdA~5][{duration * 1000}][0_{duration}]".encode()
         ).hexdigest()
 
+    @staticmethod
+    def _parse_video_log_passed(resp: requests.Response) -> bool:
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            logger.warning("解析视频进度响应失败: {}, 摘要={}", exc, truncated(resp.text))
+            return False
+        if not isinstance(payload, dict):
+            logger.warning("视频进度响应格式异常: {}", truncated(resp.text))
+            return False
+        return bool(payload.get("isPassed", False))
+
+    @staticmethod
+    def _get_video_resume_time_seconds(play_time_ms, duration_seconds: int) -> int:
+        play_time_seconds = int(play_time_ms) // 1000
+        return play_time_seconds if 0 <= play_time_seconds < duration_seconds else 0
+
     def video_progress_log(
             self,
             _session,
@@ -674,7 +691,7 @@ class Chaoxing:
                 if resp.status_code == 200:
                     _job['rt'] = str(rt)
                     logger.trace(truncated(resp.text))
-                    return resp.json()["isPassed"], 200
+                    return self._parse_video_log_passed(resp), 200
                 elif resp.status_code == 403:
                     logger.warning("出现403报错, 正常尝试切换rt")
 
@@ -692,7 +709,7 @@ class Chaoxing:
 
         if resp.status_code == 200:
             logger.trace(truncated(resp.text))
-            return resp.json()["isPassed"], 200
+            return self._parse_video_log_passed(resp), 200
 
         elif resp.status_code == 403:
             logger.debug(
@@ -779,8 +796,16 @@ class Chaoxing:
         # Time in the video (can be scaled with the speed factor): duration, play_time, last_log_time, wait_time
 
         duration = int(_video_info["duration"])
-        play_time = int(_job["playTime"]) // 1000
-        last_log_time = 0
+        raw_play_time = int(_job["playTime"]) // 1000
+        play_time = self._get_video_resume_time_seconds(_job["playTime"], duration)
+        if raw_play_time >= duration:
+            logger.info(
+                "视频续播点 {}s 已达到或超过总时长 {}s，按官方播放器规则从 0s 重新播放: {}",
+                raw_play_time,
+                duration,
+                _job["name"],
+            )
+        last_log_time = None
         last_iter = time.time()
         wait_time = int(random.uniform(30, 90))
 
@@ -798,27 +823,15 @@ class Chaoxing:
         try:
             forbidden_retry = 0
             max_forbidden_retry = 2
+            passed = False
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
-
-            passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration, play_time, _type,
-                                                    headers=headers, cancel_check=cancel_check)
-            if _is_cancelled(cancel_check):
-                return StudyResult.SKIPPED
-            passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration, duration, _type,
-                                                    headers=headers, cancel_check=cancel_check, _isdrag=4)
-            if _is_cancelled(cancel_check):
-                return StudyResult.SKIPPED
-
-            if passed:
-                logger.info("任务瞬间完成: {}", _job['name'])
-                return StudyResult.SUCCESS
 
             while not passed:
                 if _is_cancelled(cancel_check):
                     return StudyResult.SKIPPED
                 # Sometimes the last request needs to be sent several times to complete the task
-                if play_time - last_log_time >= wait_time or play_time == duration:
+                if last_log_time is None or play_time - last_log_time >= wait_time or play_time == duration:
                     passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration,
                                                             int(play_time), _type, headers=headers,
                                                             cancel_check=cancel_check,
@@ -845,8 +858,11 @@ class Chaoxing:
                             # otherwise every later report replays the stale value
                             # and keeps hitting 403 until the task is skipped.
                             duration = int(refreshed_meta.get("duration", duration))
-                            # The /ananas/status response has no playTime field, so
-                            # the in-flight play position always stays authoritative.
+                            if refreshed_meta.get("playTime") is not None:
+                                play_time = self._get_video_resume_time_seconds(
+                                    refreshed_meta["playTime"], duration
+                                )
+                            last_log_time = None
 
                             logger.debug("Refreshed token: {}, duration: {}", _dtoken, duration)
                             continue
@@ -856,6 +872,8 @@ class Chaoxing:
 
                     wait_time = int(random.uniform(30, 90))
                     last_log_time = play_time
+                    if passed:
+                        break
 
                 dt = (time.time() - last_iter) * _speed # Since uploading the progress takes time, we assume that the video is still playing in the background, so manually calculate the time elapsed is required
                 last_iter = time.time()

@@ -349,7 +349,7 @@ class ChaoxingCaptchaTests(unittest.TestCase):
             result = self.client.study_video(course, job, {}, 1)
         self.assertEqual(result, StudyResult.SUCCESS)
         self.assertEqual(session.get.call_count, 2)
-        self.assertEqual(log.call_count, 2)
+        self.assertEqual(log.call_count, 1)
 
 
 class CourseToolCaptchaTests(unittest.TestCase):
