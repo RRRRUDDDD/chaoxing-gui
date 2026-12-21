@@ -3,7 +3,7 @@ import Button from './ui/Button';
 import Label from './ui/Label';
 import Select from './ui/Select';
 import NumberInput from './ui/NumberInput';
-import { TikuSettings, AppSettings } from './AdvancedSettings';
+import { StudyPlaybackSettings, TikuSettings, AppSettings } from './AdvancedSettings';
 import CourseToolSettings, {
   TaskTypePicker, courseToolLabels, parseReadUrls, validateReadUrlOptions, validateVisits,
 } from './CourseToolSettings';
@@ -152,6 +152,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
           jobs: restored.jobs,
           notopen_action: restored.notopen_action,
           include_homework: restored.include_homework,
+          force_video_time: restored.force_video_time,
           tiku_config: {
             ...(prev.tiku_config || {}),
             ...(restored.tiku_config?.ai_enabled !== undefined ? { ai_enabled: restored.tiku_config.ai_enabled } : {}),
@@ -552,6 +553,8 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                       <option value="continue">跳过</option>
                     </Select>
                   </div>
+
+                  <StudyPlaybackSettings settings={settings} onChange={setSettings} />
 
                   <TikuSettings settings={settings} onChange={setSettings} onFieldValidity={setFieldValid} onOpenAI={onOpenAI ? handleOpenAI : undefined} />
                   </>}

@@ -6,7 +6,7 @@ vi.mock('../lib/desktopBridge', () => ({
   desktopBridge: bridge,
   isTauriDesktop: () => bridge.tauri,
 }));
-import { TikuSettings, AppSettings, CloseActionSetting } from './AdvancedSettings';
+import { StudyPlaybackSettings, TikuSettings, AppSettings, CloseActionSetting } from './AdvancedSettings';
 
 afterEach(() => {
   cleanup();
@@ -228,4 +228,35 @@ it('displays current version and supports manual update checks in desktop settin
 
   fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
   expect((await screen.findByRole('alert')).textContent).toContain('网络不可达');
+});
+
+it('renders force_video_time off by default and shows duration warning when enabled', () => {
+  const changed = vi.fn();
+  function PlaybackHarness() {
+    const [settings, setSettings] = useState({ force_video_time: false });
+    return (
+      <StudyPlaybackSettings
+        settings={settings}
+        onChange={(next) => {
+          setSettings(next);
+          changed(next);
+        }}
+      />
+    );
+  }
+  render(<PlaybackHarness />);
+
+  const toggle = screen.getByRole('checkbox', { name: '强制刷满音视频观看时长' });
+  expect(toggle.checked).toBe(false);
+  expect(screen.queryByRole('note')).toBeNull();
+
+  fireEvent.click(toggle);
+  expect(toggle.checked).toBe(true);
+  expect(changed).toHaveBeenLastCalledWith({ force_video_time: true });
+  expect(screen.getByRole('note').textContent).toContain('耗时提示');
+
+  fireEvent.click(toggle);
+  expect(toggle.checked).toBe(false);
+  expect(changed).toHaveBeenLastCalledWith({ force_video_time: false });
+  expect(screen.queryByRole('note')).toBeNull();
 });

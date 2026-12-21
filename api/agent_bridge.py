@@ -94,6 +94,7 @@ class ChaoxingAgentBridge:
         notopen_action=None,
         shutdown_on_complete=False,
         include_homework=None,
+        force_video_time=None,
     ):
         saved = self._get_load_web_config()().get("settings")
         defaults = saved if isinstance(saved, dict) else {}
@@ -109,6 +110,7 @@ class ChaoxingAgentBridge:
             "notification_config": defaults.get("notification_config") if isinstance(defaults.get("notification_config"), dict) else {},
             "shutdown_on_complete": bool(shutdown_on_complete),
             "include_homework": bool(defaults.get("include_homework", False)) if include_homework is None else bool(include_homework),
+            "force_video_time": bool(defaults.get("force_video_time", False)) if force_video_time is None else bool(force_video_time),
         }
         common_config, configs = web_tasks.build_study_config(payload)
         try:

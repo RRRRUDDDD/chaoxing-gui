@@ -74,6 +74,12 @@ def parse_args():
     parser.add_argument(
         "--retry-interval", type=float, default=1.0, help="重试等待时间, 单位秒 (默认1.0)"
     )
+    parser.add_argument(
+        "-fvt",
+        "--force-video-time",
+        action="store_true",
+        help="强制刷满音视频观看时长模式（默认关闭）：将非任务点与已完成音视频纳入任务并从 0 秒起完整播放",
+    )
 
     # 在解析之前捕获 -h 的行为
     if len(sys.argv) == 2 and sys.argv[1] in {"-h", "--help"}:
@@ -124,6 +130,10 @@ def load_config_from_file(config_path):
             common_config["retry_interval"] = 1.0
         if "use_cookies" in common_config:
             common_config["use_cookies"] = str_to_bool(common_config["use_cookies"])
+        if "force_video_time" in common_config:
+            common_config["force_video_time"] = str_to_bool(common_config["force_video_time"])
+        else:
+            common_config["force_video_time"] = False
         if "username" in common_config and common_config["username"] is not None:
             common_config["username"] = common_config["username"].strip()
         if "password" in common_config and common_config["password"] is not None:
@@ -155,6 +165,7 @@ def build_config_from_args(args):
         "jobs": args.jobs,
         "notopen_action": args.notopen_action if args.notopen_action else "retry",
         "retry_interval": args.retry_interval if args.retry_interval is not None else 1.0,
+        "force_video_time": bool(args.force_video_time),
     }
     return common_config, {}, {}
 
@@ -166,7 +177,10 @@ def init_config():
         set_console_level("DEBUG")
 
     if args.config:
-        return load_config_from_file(args.config)
+        common_config, tiku_config, notification_config = load_config_from_file(args.config)
+        if args.force_video_time:
+            common_config["force_video_time"] = True
+        return common_config, tiku_config, notification_config
     return build_config_from_args(args)
 
 

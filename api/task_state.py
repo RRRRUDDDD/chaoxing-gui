@@ -26,7 +26,7 @@ RESUME_FIELDS = frozenset({
     "course_list", "jobs", "speed", "retry_interval", "notopen_action",
     "tiku_config", "notification_config",
 })
-OPTIONAL_RESUME_FIELDS = frozenset({"include_homework"})
+OPTIONAL_RESUME_FIELDS = frozenset({"include_homework", "force_video_time"})
 # Records written before question-image OCR was removed still carry this key.
 LEGACY_RESUME_FIELDS = RESUME_FIELDS | {"ocr_config"}
 TOOL_RESUME_FIELDS = frozenset({"task_type", "course_list", "tool_options"})

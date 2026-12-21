@@ -4,6 +4,7 @@ export function defaultSettings() {
     notification_config: { provider: 'Windows' }, ocr_config: {},
     shutdown_on_complete: false,
     include_homework: false,
+    force_video_time: false,
   };
 }
 
@@ -21,6 +22,7 @@ export function restoreSettings(saved, aiEngine) {
   if (!['retry', 'continue'].includes(settings.notopen_action)) settings.notopen_action = 'retry';
   settings.shutdown_on_complete = settings.shutdown_on_complete === true;
   settings.include_homework = settings.include_homework === true;
+  settings.force_video_time = settings.force_video_time === true;
   return settings;
 }
 
