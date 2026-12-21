@@ -416,7 +416,7 @@ class Chaoxing:
         return True
 
     def get_fid(self):
-        return self._cookie_value('fid')
+        return self._cookie_value('fid') or "1024"
 
     def _cookie_value(self, name):
         values = {cookie.value for cookie in self.session_manager.get_session().cookies
@@ -584,6 +584,7 @@ class Chaoxing:
             _type: str = "Video",
             headers: Optional[dict] = None,
             cancel_check=None,
+            _isdrag: int | str = "3",
     ) -> tuple[bool, int]:
 
         if headers is None:
@@ -608,7 +609,7 @@ class Chaoxing:
             "courseId": _course["courseId"],
             "jobid": _job["jobid"],
             "userid": user_id,
-            "isdrag": "3",
+            "isdrag": str(_isdrag),
             "view": "pc",
             "enc": enc,
             "dtype": _type
@@ -658,6 +659,7 @@ class Chaoxing:
 
         if rt:
             logger.trace(f"Got rt: {rt}")
+            _job['rt'] = str(rt)
             params.update({"rt": rt,
                            "_t": get_timestamp()})
             resp = send()
@@ -670,6 +672,7 @@ class Chaoxing:
                 if is_captcha_response(resp):
                     break
                 if resp.status_code == 200:
+                    _job['rt'] = str(rt)
                     logger.trace(truncated(resp.text))
                     return resp.json()["isPassed"], 200
                 elif resp.status_code == 403:
@@ -803,7 +806,7 @@ class Chaoxing:
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
             passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration, duration, _type,
-                                                    headers=headers, cancel_check=cancel_check)
+                                                    headers=headers, cancel_check=cancel_check, _isdrag=4)
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
 
@@ -818,7 +821,8 @@ class Chaoxing:
                 if play_time - last_log_time >= wait_time or play_time == duration:
                     passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration,
                                                             int(play_time), _type, headers=headers,
-                                                            cancel_check=cancel_check)
+                                                            cancel_check=cancel_check,
+                                                            _isdrag=4 if play_time == duration else 3)
                     if _is_cancelled(cancel_check):
                         return StudyResult.SKIPPED
 

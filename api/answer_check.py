@@ -129,8 +129,16 @@ def parse_options(options):
     return parsed
 
 
+_VARIANT_CHAR_MAP = str.maketrans({
+    '⻛': '风',
+    '⻔': '门',
+    '⻋': '车',
+    '⻢': '马',
+})
+
+
 def _normalized(text):
-    return re.sub(r'\s+', '', unicodedata.normalize('NFC', text)).strip()
+    return re.sub(r'\s+', '', unicodedata.normalize('NFC', str(text or '').translate(_VARIANT_CHAR_MAP))).strip()
 
 
 def _semantic_marks(text):
