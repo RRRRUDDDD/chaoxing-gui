@@ -20,6 +20,7 @@ pub enum ApiOperation {
     TaskOpenDownloads,
     TaskCancelShutdown,
     TaskQuizReview,
+    TaskFaceVerify,
     TaskDetails,
     TaskLogs,
     HomeworkList,
@@ -149,6 +150,7 @@ impl ApiOperation {
             ApiOperation::TaskOpenDownloads => ("POST", "/api/task/{id}/open-downloads"),
             ApiOperation::TaskCancelShutdown => ("POST", "/api/task/{id}/cancel-shutdown"),
             ApiOperation::TaskQuizReview => ("POST", "/api/task/{id}/quiz-review"),
+            ApiOperation::TaskFaceVerify => ("POST", "/api/task/{id}/face-verify"),
             ApiOperation::TaskDetails => ("GET", "/api/task/{id}/details"),
             ApiOperation::TaskLogs => ("GET", "/api/logs/{id}"),
             ApiOperation::HomeworkList => ("POST", "/api/homework/list"),
@@ -166,6 +168,7 @@ impl ApiOperation {
                 | ApiOperation::TaskOpenDownloads
                 | ApiOperation::TaskCancelShutdown
                 | ApiOperation::TaskQuizReview
+                | ApiOperation::TaskFaceVerify
                 | ApiOperation::TaskDetails
                 | ApiOperation::TaskLogs
         )
@@ -528,6 +531,7 @@ mod tests {
             "taskOpenDownloads",
             "taskCancelShutdown",
             "taskQuizReview",
+            "taskFaceVerify",
             "taskDetails",
             "taskLogs",
             "homeworkList",
@@ -549,6 +553,7 @@ mod tests {
                     | "taskOpenDownloads"
                     | "taskCancelShutdown"
                     | "taskQuizReview"
+                    | "taskFaceVerify"
                     | "homeworkList"
                     | "homeworkRun"
                     | "aiRpc"
@@ -563,6 +568,7 @@ mod tests {
                     | "taskOpenDownloads"
                     | "taskCancelShutdown"
                     | "taskQuizReview"
+                    | "taskFaceVerify"
                     | "taskDetails"
                     | "taskLogs"
             ) {
