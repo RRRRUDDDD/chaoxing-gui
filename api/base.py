@@ -39,6 +39,13 @@ from api.decode import (
     decode_course_folder,
     decode_questions_info,
 )
+from api.faceqr import (
+    fill_tokens_from_job,
+    has_face_demand,
+    parse_study_tokens,
+    parse_tree_enc,
+    produce_face_qr,
+)
 from api.exceptions import CaptchaNotPassed, MaxRetryExceeded
 
 
@@ -481,6 +488,89 @@ class Chaoxing:
         # logger.trace(f"原始章节列表内容:\n{_resp.text}")
         logger.info("课程章节读取成功...")
         return decode_course_point(_resp.text)
+
+    def get_face_qr(
+        self,
+        course: dict,
+        point: dict,
+        job: dict | None = None,
+        cancel_check=None,
+    ) -> tuple[str, dict, requests.Session] | None:
+        if _is_cancelled(cancel_check):
+            return None
+        session = self.session_manager.get_session()
+        tree_resp = session.get(
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse",
+            params={
+                "courseid": course["courseId"],
+                "clazzid": course["clazzId"],
+                "cpi": course["cpi"],
+                "ut": "s",
+            },
+            timeout=HTTP_TIMEOUT,
+            allow_redirects=False,
+        )
+        tree_status = getattr(tree_resp, "status_code", 200)
+        if isinstance(tree_status, int) and tree_status != 200:
+            return None
+        tree_enc = parse_tree_enc(tree_resp.text)
+        if not tree_enc:
+            return None
+        register_secret(tree_enc)
+
+        if _is_cancelled(cancel_check):
+            return None
+        current_id = str(point["id"])
+        study_resp = session.get(
+            "https://mooc1.chaoxing.com/mycourse/studentstudy",
+            params={
+                "chapterId": current_id,
+                "courseId": course["courseId"],
+                "clazzid": course["clazzId"],
+                "cpi": course["cpi"],
+                "enc": tree_enc,
+                "mooc2": 1,
+                "hidetype": 0,
+                "fanyaVersion": 0,
+            },
+            timeout=HTTP_TIMEOUT,
+            allow_redirects=False,
+        )
+        study_status = getattr(study_resp, "status_code", 200)
+        if isinstance(study_status, int) and study_status != 200:
+            return None
+        study_html = study_resp.text
+        tokens = parse_study_tokens(study_html)
+        if not tokens:
+            return None
+
+        course_context = {
+            "courseId": course["courseId"],
+            "clazzId": course["clazzId"],
+            "cpi": course["cpi"],
+        }
+        if job is None:
+            if not has_face_demand(study_html):
+                return None
+            jobs, _ = self.get_job_list(course_context, point, cancel_check=cancel_check)
+            if _is_cancelled(cancel_check):
+                return None
+            candidates = [item for item in jobs if item.get("type") == "video"]
+            page_jobid = tokens.get("videoJobId")
+            page_objectid = tokens.get("chapterVideoObjectId")
+            if page_jobid or page_objectid:
+                candidates = [
+                    item for item in candidates
+                    if (not page_jobid or str(item.get("jobid", "")) == page_jobid)
+                    and (not page_objectid or str(item.get("objectid", "")) == page_objectid)
+                ]
+            if len(candidates) != 1:
+                return None
+            job = candidates[0]
+
+        tokens = fill_tokens_from_job(tokens, job, current_id)
+        payload = produce_face_qr(session, tokens)
+        return point.get("title", ""), payload, session
 
     def get_job_list(self, course: dict, point: dict, cancel_check=None) -> tuple[list[dict], dict]:
         if _is_cancelled(cancel_check):

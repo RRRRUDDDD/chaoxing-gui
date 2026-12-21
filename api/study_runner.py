@@ -112,6 +112,8 @@ def process_job(
         # An in-flight failed request can return after the stop was accepted.
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
+        if video_result == StudyResult.FORBIDDEN:
+            return video_result
         if video_result.is_failure():
             logger.warning("当前任务非视频任务, 正在尝试音频任务解码")
             video_result = chaoxing.study_video(
