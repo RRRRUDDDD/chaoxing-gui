@@ -60,10 +60,20 @@ class QuestionImagesTests(unittest.TestCase):
 
     def test_url_and_download_limits(self):
         session = Mock()
-        for url in ['http://p.ananas.chaoxing.com/a', 'https://p.ananas.chaoxing.com.evil.test/a',
-                    'https://user:secret@p.ananas.chaoxing.com/a', 'https://127.0.0.1/a',
-                    'https://p.ananas.chaoxing.com:444/a', 'file:///tmp/image']:
-            with self.subTest(url=url), self.assertRaises(ValueError):
+        for url in [
+            'http://evil.test/a',
+            'https://p.ananas.chaoxing.com.evil.test/a',
+            'https://user:secret@p.ananas.chaoxing.com/a',
+            'https://127.0.0.1/a',
+            'https://p.ananas.chaoxing.com:444/a',
+            'http://p.ananas.chaoxing.com:8080/a',
+            'https://p.ananas.chaoxing.com:80/a',
+            'http://p.ananas.chaoxing.com:443/a',
+            'https://p.ananas.chaoxing.com/a#frag',
+            '///evil.test/a',
+            'file:///tmp/image',
+        ]:
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'untrusted_image_url'):
                 images.download_image(url, session)
         session.get.assert_not_called()
         response = Mock(status_code=302)
@@ -79,6 +89,26 @@ class QuestionImagesTests(unittest.TestCase):
             images.download_image(URL, session)
         response.close.assert_called_once()
         session.close.assert_not_called()
+
+    def test_chaoxing_http_and_protocol_relative_image_urls_upgrade_to_https(self):
+        cases = [
+            ('http://p.ananas.chaoxing.com/star3/origin/a.png', 'https://p.ananas.chaoxing.com/star3/origin/a.png'),
+            ('http://p.ananas.chaoxing.com:80/star3/origin/a.png?v=1', 'https://p.ananas.chaoxing.com/star3/origin/a.png?v=1'),
+            ('//p.ananas.chaoxing.com/star3/origin/a.png', 'https://p.ananas.chaoxing.com/star3/origin/a.png'),
+            ('https://p.ananas.chaoxing.com:443/star3/origin/a.png', 'https://p.ananas.chaoxing.com/star3/origin/a.png'),
+            ('http://p.cldisk.com/star3/b.jpg', 'https://p.cldisk.com/star3/b.jpg'),
+            ('//photo.chaoxing.com/p/c.png', 'https://photo.chaoxing.com/p/c.png'),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(images.checked_image_url(raw), expected)
+                session = Mock()
+                response = Mock(status_code=200)
+                response.iter_content.return_value = [b'ok']
+                session.get.return_value = response
+                self.assertEqual(images.download_image(raw, session), b'ok')
+                self.assertEqual(session.get.call_args.args[0], expected)
+                self.assertFalse(session.get.call_args.kwargs['allow_redirects'])
 
     def test_extraction_preserves_images_before_ocr_and_cache_identity(self):
         html = f'<div data="1"><div class="TiMu" data="0"></div><div class="Zy_TItle">题<img src="{URL}"></div><ul><li>A. <img src="{SECOND}"></li><li>B. 无图</li></ul></div>'

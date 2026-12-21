@@ -3,7 +3,7 @@ import base64
 import io
 import json
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import requests
 from bs4 import Comment, Declaration, Doctype, NavigableString, ProcessingInstruction
@@ -16,26 +16,35 @@ MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_IMAGES = 20
 MAX_PIXELS = 16_000_000
 MIN_DIMENSION = 14
-IMAGE_HOSTS = frozenset({'p.ananas.chaoxing.com'})
+IMAGE_HOSTS = frozenset({'p.ananas.chaoxing.com', 'p.cldisk.com', 'photo.chaoxing.com'})
 
 
 def checked_image_url(url):
-    if not isinstance(url, str) or len(url) > 4096 or any(ord(c) <= 32 or ord(c) == 127 or c == chr(92) for c in url):
+    if not isinstance(url, str) or not url or len(url) > 4096 or any(ord(c) <= 32 or ord(c) == 127 or c == chr(92) for c in url):
         raise ValueError('invalid_image_url')
+    candidate = f'https:{url}' if url.startswith('//') else url
     try:
-        parts = urlsplit(url)
-        valid = (parts.scheme == 'https' and parts.hostname in IMAGE_HOSTS
-                 and parts.username is None and parts.password is None
-                 and parts.port in (None, 443) and not parts.fragment)
+        parts = urlsplit(candidate)
+        port = parts.port
     except ValueError:
-        valid = False
+        raise ValueError('untrusted_image_url') from None
+    host = (parts.hostname or '').lower()
+    allowed_ports = (None, 443) if parts.scheme == 'https' else (None, 80)
+    valid = (
+        parts.scheme in ('https', 'http')
+        and host in IMAGE_HOSTS
+        and parts.username is None
+        and parts.password is None
+        and port in allowed_ports
+        and not parts.fragment
+    )
     if not valid:
         raise ValueError('untrusted_image_url')
-    return url
+    return urlunsplit(('https', host, parts.path, parts.query, ''))
 
 
 def download_image(url, session=None):
-    checked_image_url(url)
+    url = checked_image_url(url)
     owned = session is None
     if owned:
         session = requests.Session()
