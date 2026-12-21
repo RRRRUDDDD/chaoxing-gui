@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from api.ai.llm import ModelCallResult, call_model
+from api.ai.llm import ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
     SYSTEM_RULES,
@@ -48,7 +48,8 @@ def call_model_with_correction(
             retry_count=retry_count,
         )
         last_res = res
-        ans = extract_answer_from_output(res.content)
+        raw_text = effective_answer_text(res)
+        ans = extract_answer_from_output(raw_text)
         ok, reason = run_validator(validator, ans, q_info)
         if ok:
             return res, ans, True, "", corr_attempt
@@ -62,7 +63,7 @@ def call_model_with_correction(
                 res.model_name,
                 last_reason,
             )
-            conv.append({"role": "assistant", "content": res.content or ""})
+            conv.append({"role": "assistant", "content": raw_text})
             conv.append(
                 {
                     "role": "user",

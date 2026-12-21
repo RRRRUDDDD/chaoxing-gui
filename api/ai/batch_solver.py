@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB, normalize_question_text
-from api.ai.llm import ModelCallError, ModelCallResult, call_model
+from api.ai.llm import ModelCallError, ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
     TYPE_LABELS,
@@ -192,7 +192,8 @@ def solve_text_batch(
             return None, last_res, redact(exc)
 
         last_res = res
-        parsed_items, parse_err = extract_batch_answers_from_output(res.content)
+        raw_text = effective_answer_text(res)
+        parsed_items, parse_err = extract_batch_answers_from_output(raw_text)
         errors: List[str] = []
         answers_by_id: Dict[str, str] = {}
 
@@ -235,7 +236,7 @@ def solve_text_batch(
                 res.model_name,
                 last_reason,
             )
-            conv.append({"role": "assistant", "content": res.content or ""})
+            conv.append({"role": "assistant", "content": raw_text})
             conv.append(
                 {
                     "role": "user",

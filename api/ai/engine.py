@@ -23,7 +23,7 @@ from api.ai.batch_solver import (
 )
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB, normalize_question_text
-from api.ai.llm import ModelCallResult, call_model
+from api.ai.llm import ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
     build_answer_messages,
@@ -190,7 +190,7 @@ class AIEngine:
                 retry_count=0,
                 max_tokens=256,
             )
-            same, matched_id = _parse_same_question_result(res.content)
+            same, matched_id = _parse_same_question_result(effective_answer_text(res))
             if same and matched_id is not None:
                 for cand in candidates:
                     if int(cand["id"]) == matched_id:

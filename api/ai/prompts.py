@@ -368,19 +368,30 @@ def extract_batch_answers_from_output(raw: str) -> Tuple[Optional[List[Dict[str,
     except Exception:
         start_arr = text.find("[")
         end_arr = text.rfind("]")
-        start_obj = text.find("{")
-        end_obj = text.rfind("}")
-        candidates: List[str] = []
         if 0 <= start_arr < end_arr:
-            candidates.append(text[start_arr : end_arr + 1])
-        if 0 <= start_obj < end_obj:
-            candidates.append(text[start_obj : end_obj + 1])
-        for cand in candidates:
             try:
-                parsed = json.loads(cand)
-                break
+                parsed = json.loads(text[start_arr : end_arr + 1])
             except Exception:
-                continue
+                parsed = None
+        # 思考过程可能包含前置方括号（如 [题目1]），从后往前定位最后一个合法 JSON 数组
+        if parsed is None:
+            decoder = json.JSONDecoder()
+            for match in reversed(list(re.finditer(r"\[", text))):
+                try:
+                    candidate_obj, _ = decoder.raw_decode(text, match.start())
+                except Exception:
+                    continue
+                if isinstance(candidate_obj, list) and all(isinstance(item, dict) for item in candidate_obj):
+                    parsed = candidate_obj
+                    break
+        if parsed is None:
+            start_obj = text.find("{")
+            end_obj = text.rfind("}")
+            if 0 <= start_obj < end_obj:
+                try:
+                    parsed = json.loads(text[start_obj : end_obj + 1])
+                except Exception:
+                    parsed = None
 
     if isinstance(parsed, dict):
         for key in ("answers", "results", "data", "items"):

@@ -865,6 +865,14 @@ def list_ollama_models(
     return models
 
 
+def effective_answer_text(res: ModelCallResult) -> str:
+    """返回模型可解析文本：优先正文 content，正文为空时回退 reasoning。"""
+    content = (res.content or "").strip()
+    if content:
+        return content
+    return (res.reasoning or "").strip()
+
+
 def test_model_connection(
     platform: Dict[str, Any],
     model: Dict[str, Any],
@@ -880,13 +888,22 @@ def test_model_connection(
             [{"role": "user", "content": "请回复 OK"}],
             timeout=timeout,
             retry_count=0,
-            max_tokens=64,
+            max_tokens=256,
             session=session,
         )
+        reply_text = effective_answer_text(res)
+        if not reply_text and not res.tool_calls:
+            return {
+                "ok": False,
+                "latencyMs": res.duration_ms,
+                "error": "模型返回空响应（正文与思考内容均为空）",
+                "modelName": res.model_name,
+                "platformName": res.platform_name,
+            }
         return {
             "ok": True,
             "latencyMs": res.duration_ms,
-            "reply": res.content[:120],
+            "reply": reply_text[:120],
             "modelName": res.model_name,
             "platformName": res.platform_name,
         }
