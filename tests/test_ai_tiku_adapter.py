@@ -134,6 +134,44 @@ class TestTikuHybridAdapter(unittest.TestCase):
             self.assertEqual(status, "hit")
             self.assertEqual(matched["answer"], expected)
 
+    def test_hybrid_query_batch_partial_acceptance_persists_accepted_and_falls_back_only_failed(self):
+        import json
+        from api.answer import CacheDAO
+
+        tiku = TikuHybrid(ai_engine=self.engine, config_store=self.cfg)
+        tiku.config_set({"ai_enabled": True, "ai_priority": "local_ai_only", "batch_size": 5})
+        tiku.init_tiku()
+
+        questions = [
+            {"id": "1", "title": "混合部分采纳题1", "type": "judgement", "options": ""},
+            {"id": "2", "title": "混合部分采纳题2", "type": "judgement", "options": ""},
+            {"id": "3", "title": "混合部分采纳题3", "type": "judgement", "options": ""},
+        ]
+        single_fallbacks = 0
+
+        def fake_call(platform, model, messages, **kwargs):
+            nonlocal single_fallbacks
+            if "JSON 数组" in messages[0]["content"]:
+                return ModelCallResult(
+                    content=json.dumps([
+                        {"id": "1", "answer": "正确"},
+                        {"id": "2", "answer": "非法答案"},
+                        {"id": "3", "answer": "错误"},
+                    ], ensure_ascii=False),
+                    model_name="DeepSeek",
+                )
+            single_fallbacks += 1
+            return ModelCallResult(content='{"answer":"正确"}', model_name="DeepSeek")
+
+        isolated_cache = CacheDAO(os.path.join(self.tmpdir.name, "cache_partial.json"))
+        with patch("api.ai.tiku_adapter.CacheDAO.get_shared", return_value=isolated_cache), \
+             patch("api.ai.engine.call_model", side_effect=fake_call):
+            answers = tiku.query_batch(questions)
+
+        self.assertEqual(answers, ["正确", "正确", "错误"])
+        self.assertEqual(single_fallbacks, 1)
+        self.assertEqual([m["source"] for m in tiku.last_batch_meta], ["ai_batch", "ai", "ai_batch"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,16 @@ from api.privacy import redact
 from api.question_images import download_image, png_data_url, validate_images
 
 _IMG_SRC_RE = re.compile(r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>', re.IGNORECASE)
+MAX_BATCH_TIMEOUT_S = 120
+
+
+def compute_batch_timeout(base_timeout: int, item_count: int) -> int:
+    """Scale batch LLM timeout with question count while capping at MAX_BATCH_TIMEOUT_S."""
+    base = max(1, int(base_timeout))
+    count = max(1, int(item_count))
+    if count <= 1:
+        return base
+    return min(MAX_BATCH_TIMEOUT_S, max(base, base + 10 * (count - 1)))
 
 
 def collect_question_images(q_info: Dict[str, Any]) -> List[str]:
@@ -127,8 +137,8 @@ def solve_text_batch(
     max_batch_retries: int,
     cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
-) -> Tuple[Optional[Dict[str, str]], Optional[ModelCallResult], str]:
-    """Call the model once for a pure-text batch, retrying up to `max_batch_retries` on validation errors."""
+) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[ModelCallResult], str]:
+    """Call the model for a pure-text batch with partial acceptance and targeted retries."""
     items = batch["items"]
     material = batch.get("material") or ""
     system_prompt = build_batch_system_prompt([item["qtype"] for item in items])
@@ -174,80 +184,98 @@ def solve_text_batch(
     max_retries = max(0, int(max_batch_retries))
     last_reason = ""
     last_res: Optional[ModelCallResult] = None
+    accepted_by_bid: Dict[str, str] = {}
+
+    def _build_outcome(err_msg: str) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[ModelCallResult], str]:
+        accepted_answers = {
+            str(batch_id_map[bid]["index"]): accepted_by_bid[bid]
+            for bid in expected_ids
+            if bid in accepted_by_bid
+        }
+        failed_items = [batch_id_map[bid] for bid in expected_ids if bid not in accepted_by_bid]
+        return accepted_answers, failed_items, last_res, err_msg
 
     for attempt in range(max_retries + 1):
+        unresolved_ids = [eid for eid in expected_ids if eid not in accepted_by_bid]
+        if not unresolved_ids:
+            return _build_outcome("")
         if callable(cancel_check) and cancel_check():
-            return None, last_res, "任务已取消"
+            return _build_outcome("任务已取消")
+        effective_timeout = compute_batch_timeout(timeout, len(unresolved_ids))
         try:
             res = llm_caller(
                 platform,
                 model,
                 conv,
-                timeout=timeout,
+                timeout=effective_timeout,
                 retry_count=retry_count,
             )
         except ModelCallError as exc:
-            return None, last_res, redact(exc)
+            return _build_outcome(redact(exc))
         except Exception as exc:
-            return None, last_res, redact(exc)
+            return _build_outcome(redact(exc))
 
         last_res = res
         raw_text = effective_answer_text(res)
         parsed_items, parse_err = extract_batch_answers_from_output(raw_text)
         errors: List[str] = []
-        answers_by_id: Dict[str, str] = {}
 
         if parse_err or parsed_items is None:
             errors.append(parse_err or "返回内容解析失败")
         else:
-            seen = set()
+            seen_round = set()
             for row in parsed_items:
                 rid = row["id"]
                 if rid not in batch_id_map:
                     errors.append(f"包含未知题号 id={rid}")
                     continue
-                if rid in seen:
+                if rid in accepted_by_bid:
+                    continue
+                if rid in seen_round:
                     errors.append(f"题号 id={rid} 重复返回")
                     continue
-                seen.add(rid)
+                seen_round.add(rid)
                 item = batch_id_map[rid]
                 ok, reason = validate_question_answer(
                     row["answer"], item["q_info"], qtype=item["qtype"]
                 )
-                if not ok:
-                    errors.append(f"题号 {rid} 校验失败：{reason}")
+                if ok:
+                    accepted_by_bid[rid] = row["answer"]
                 else:
-                    answers_by_id[rid] = row["answer"]
+                    errors.append(f"题号 {rid} 校验失败：{reason}")
 
-            missing = [eid for eid in expected_ids if eid not in seen]
+            missing = [eid for eid in expected_ids if eid not in accepted_by_bid and eid not in seen_round]
             if missing:
                 errors.append(f"缺少题号：{', '.join(missing)}")
 
-        if not errors and len(answers_by_id) == len(expected_ids):
-            resolved = {str(batch_id_map[bid]["index"]): answers_by_id[bid] for bid in expected_ids}
-            return resolved, res, ""
+        remaining_ids = [eid for eid in expected_ids if eid not in accepted_by_bid]
+        if not remaining_ids:
+            return _build_outcome("")
 
-        last_reason = "；".join(errors)
+        last_reason = "；".join(errors) if errors else f"缺少题号：{', '.join(remaining_ids)}"
         if attempt < max_retries:
             logger.debug(
-                "AI 批量答题批次未通过校验，触发第 {}/{} 次重试 ({}): {}",
+                "AI 批量答题批次存在未通过题号 {}，触发第 {}/{} 次重试 ({}): {}",
+                remaining_ids,
                 attempt + 1,
                 max_retries,
                 res.model_name,
                 last_reason,
             )
+            remaining_str = "、".join(remaining_ids)
             conv.append({"role": "assistant", "content": raw_text})
             conv.append(
                 {
                     "role": "user",
                     "content": (
-                        f"上次批量回答未通过校验：{last_reason}\n"
-                        '请修正并重新输出完整的 JSON 数组：[{"id":"...","answer":"..."}]，必须覆盖本批全部题号。'
+                        f"上次批量回答中以下题号未通过校验或缺失（{remaining_str}）：{last_reason}\n"
+                        f'请仅修正并输出这些未通过的题号（{remaining_str}）的 JSON 数组：'
+                        '[{"id":"...","answer":"..."}]，无需重复输出已通过校验的题号。'
                     ),
                 }
             )
 
-    return None, last_res, f"批量答案校验失败: {last_reason}"
+    return _build_outcome(f"批量答案校验失败: {last_reason}")
 
 
 def _cancelled_result(q_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -409,8 +437,23 @@ def run_batch_answering(
                         results[entry["index"]] = _cancelled_result(entry["q_info"])
                     continue
 
+                if len(batch["items"]) == 1:
+                    entry = batch["items"][0]
+                    single_res = answer_single_fn(
+                        entry["q_info"],
+                        allow_local=False,
+                        allow_ai=True,
+                        record_log=record_log,
+                        request_path=request_path,
+                        request_method=request_method,
+                        auto_save=should_auto_save,
+                    )
+                    single_res.setdefault("id", str(entry["q_info"].get("id") or ""))
+                    results[entry["index"]] = single_res
+                    continue
+
                 started = time.monotonic()
-                batch_answers, batch_res, batch_err = solve_text_batch(
+                accepted_answers, failed_items, batch_res, batch_err = solve_text_batch(
                     batch,
                     primary_plat,
                     primary_model,
@@ -422,14 +465,17 @@ def run_batch_answering(
                 )
                 elapsed = int((time.monotonic() - started) * 1000)
 
-                if batch_answers is not None:
+                if accepted_answers:
                     model_name = (
                         batch_res.model_name if batch_res else primary_model["displayName"]
                     ) or primary_model["displayName"]
                     batch_req_id = uuid.uuid4().hex[:12]
                     for entry in batch["items"]:
                         idx = entry["index"]
-                        ans = batch_answers[str(idx)]
+                        idx_key = str(idx)
+                        if idx_key not in accepted_answers:
+                            continue
+                        ans = accepted_answers[idx_key]
                         if should_auto_save:
                             try:
                                 db.upsert_cached_answer(
@@ -464,19 +510,33 @@ def run_batch_answering(
                                 "batchSize": len(batch["items"]),
                                 "hasMaterial": bool(batch.get("material")),
                             },
-                            response_body={"count": len(batch_answers), "source": "ai_batch"},
+                            response_body={
+                                "count": len(accepted_answers),
+                                "fallbackCount": len(failed_items),
+                                "source": "ai_batch",
+                            },
                             local_search="miss",
                             model_name=model_name,
                         )
+
+                if not failed_items:
                     continue
 
-                # Batch failed after retries: automatically fall back to single-question pipeline
-                logger.warning(
-                    "AI 批量答题批次失败（{}），自动降级为单题作答（共 {} 题）",
-                    batch_err,
-                    len(batch["items"]),
-                )
-                for entry in batch["items"]:
+                # Only unresolved items fall back to single-question pipeline
+                if accepted_answers:
+                    logger.warning(
+                        "AI 批量答题部分成功（已采纳 {} 题，{}），仅将剩余 {} 题降级为单题作答",
+                        len(accepted_answers),
+                        batch_err,
+                        len(failed_items),
+                    )
+                else:
+                    logger.warning(
+                        "AI 批量答题批次失败（{}），自动降级为单题作答（共 {} 题）",
+                        batch_err,
+                        len(failed_items),
+                    )
+                for entry in failed_items:
                     if _cancelled():
                         results[entry["index"]] = _cancelled_result(entry["q_info"])
                         continue

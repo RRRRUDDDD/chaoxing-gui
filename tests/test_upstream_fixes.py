@@ -158,7 +158,7 @@ class ThinkingModelFallbackTests(unittest.TestCase):
                 "constraint": None,
             }],
         }
-        resolved, _, err = solve_text_batch(
+        resolved, failed, _, err = solve_text_batch(
             batch,
             {"id": "p", "displayName": "P"},
             {"id": "m", "displayName": "M"},
@@ -168,6 +168,7 @@ class ThinkingModelFallbackTests(unittest.TestCase):
             llm_caller=lambda *args, **kwargs: res_obj,
         )
         self.assertEqual(err, "")
+        self.assertEqual(failed, [])
         self.assertEqual(resolved, {"0": "苹果"})
 
     def test_same_question_check_falls_back_to_reasoning(self):

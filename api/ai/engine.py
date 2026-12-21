@@ -397,7 +397,7 @@ class AIEngine:
         retry_count: int,
         max_batch_retries: int,
         cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Tuple[Optional[Dict[str, str]], Optional[ModelCallResult], str]:
+    ) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[ModelCallResult], str]:
         return solve_text_batch(
             batch, platform, model,
             timeout=timeout, retry_count=retry_count,
