@@ -9,15 +9,23 @@ _CUT_CHARS = frozenset({
     "+", "@", "~", "/", "\\", ".", "&", " ", "、",
 })
 
+_SINGLE_MULTI_SEPARATORS = ("\n", "|", "#", "\t", "\r")
+
 _CODE_PATTERN = re.compile(r'\b(?:return|def|class|function|printf|import)\b|[{}]|#include')
 
 
 def check_single(answer):
-    _t = cut(answer)
-    if _t is not None and len(_t) == 1:
-        return True
-    else:
+    if answer is None:
         return False
+    text = str(answer).strip()
+    if not text:
+        return False
+    for sep in _SINGLE_MULTI_SEPARATORS:
+        if sep in text:
+            parts = [part.strip() for part in text.split(sep) if part.strip()]
+            if len(parts) > 1:
+                return False
+    return True
 
 
 def check_multiple(answer):
@@ -43,12 +51,19 @@ def check_completion(answer):
         return False
 
 
+def _looks_like_judgement(answer, tiku) -> bool:
+    return (
+        check_judgement(answer, tiku.true_list, tiku.false_list) != -1
+        and str(answer).strip() not in ("0", "1")
+    )
+
+
 def check_answer(answer, type, tiku):  # 只会写小杯代码，这里用个tiku感觉怪怪的，但先这么写着
     if type == 'single':
-        if check_single(answer) and check_judgement(answer, tiku.true_list, tiku.false_list) == -1:
+        if check_single(answer) and not _looks_like_judgement(answer, tiku):
             return True
     elif type == 'multiple':
-        if check_multiple(answer) and check_judgement(answer, tiku.true_list, tiku.false_list) == -1:
+        if check_multiple(answer) and not _looks_like_judgement(answer, tiku):
             return True
     elif type == 'completion':
         if check_completion(answer):

@@ -1,6 +1,7 @@
+from types import SimpleNamespace
 import unittest
 
-from api.answer_check import match_answer, split_answers
+from api.answer_check import check_answer, check_single, match_answer, split_answers
 
 
 class AnswerMatchingTests(unittest.TestCase):
@@ -70,6 +71,45 @@ class MatchingBoundaryTests(unittest.TestCase):
         unknown = match_answer('意见反馈', question, true_list, false_list)
         self.assertIsNone(unknown.answer)
         self.assertEqual(unknown.reason, 'unknown_judgement')
+
+
+class AnswerCheckValidationTests(unittest.TestCase):
+    """#631 & #653: single-choice punctuation tolerance and 0/1 choice answers."""
+
+    def setUp(self):
+        self.tiku = SimpleNamespace(
+            true_list=['正确', '对', 'True', '1'],
+            false_list=['错误', '错', 'False', '0'],
+        )
+
+    def test_single_choice_allows_inline_punctuation_like_enumeration_and_comma(self):
+        for ans in (
+            '坚持独立自主、和平发展',
+            '高内聚，低耦合',
+            'read, write',
+            'UTF-8 encoding',
+            '3.14',
+        ):
+            with self.subTest(ans=ans):
+                self.assertTrue(check_single(ans))
+                self.assertTrue(check_answer(ans, 'single', self.tiku))
+
+    def test_single_choice_rejects_explicit_multi_segment_delimiters_and_blank(self):
+        for ans in (None, '', '   ', 'A#B', 'A###B', '选项A\n选项B', '选项A|选项B', 'A\tB', 'A\rB'):
+            with self.subTest(ans=ans):
+                self.assertFalse(check_single(ans))
+                self.assertFalse(check_answer(ans, 'single', self.tiku))
+
+    def test_choice_allows_zero_and_one_while_blocking_judgement_words(self):
+        for qtype in ('single', 'multiple'):
+            for valid in ('0', '1'):
+                with self.subTest(qtype=qtype, answer=valid):
+                    self.assertTrue(check_answer(valid, qtype, self.tiku))
+            for judgement_word in ('正确', '错误', 'True', 'False'):
+                with self.subTest(qtype=qtype, answer=judgement_word):
+                    self.assertFalse(check_answer(judgement_word, qtype, self.tiku))
+        self.assertTrue(check_answer('0', 'judgement', self.tiku))
+        self.assertTrue(check_answer('1', 'judgement', self.tiku))
 
 if __name__ == "__main__":
     unittest.main()
