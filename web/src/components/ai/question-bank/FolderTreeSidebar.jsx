@@ -124,7 +124,7 @@ export default function FolderTreeSidebar({
   };
 
   return (
-    <aside className="h-fit space-y-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-card lg:sticky lg:top-0 lg:col-span-3">
+    <aside className="h-fit space-y-2.5 rounded-xl border border-line bg-surface p-3.5 shadow-card lg:sticky lg:top-0 lg:col-span-3">
       <div className="flex items-center justify-between px-1">
         <h3 className="text-xs font-semibold text-ink">题库目录</h3>
         <button

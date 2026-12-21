@@ -452,7 +452,7 @@ export default function PracticeTab({
       )}
 
       {/* 顶部模式与筛选条 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white p-3.5 shadow-card">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface p-3.5 shadow-card">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl border border-line bg-canvas p-0.5 text-xs">
             {PRACTICE_MODES.map((m) => (
@@ -500,7 +500,7 @@ export default function PracticeTab({
 
       {/* 刷题主视图 / 历史记录视图 */}
       {showHistory ? (
-        <section className="space-y-3 rounded-2xl border border-line bg-white p-5 shadow-card">
+        <section className="space-y-3 rounded-xl border border-line bg-surface p-5 shadow-card">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-ink">最近练习记录</h3>
@@ -510,14 +510,14 @@ export default function PracticeTab({
               <button
                 type="button"
                 onClick={() => setHistoryFilter('all')}
-                className={`rounded-md px-2.5 py-1 font-medium ${historyFilter === 'all' ? 'bg-white text-ink shadow-xs' : 'text-faint'}`}
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${historyFilter === 'all' ? 'bg-surface text-ink shadow-xs' : 'text-faint hover:text-ink'}`}
               >
                 全部
               </button>
               <button
                 type="button"
                 onClick={() => setHistoryFilter('wrong')}
-                className={`rounded-md px-2.5 py-1 font-medium ${historyFilter === 'wrong' ? 'bg-white text-danger shadow-xs' : 'text-faint'}`}
+                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${historyFilter === 'wrong' ? 'bg-surface text-danger shadow-xs' : 'text-faint hover:text-ink'}`}
               >
                 仅看错题
               </button>
@@ -563,7 +563,7 @@ export default function PracticeTab({
           )}
         </section>
       ) : loading ? (
-        <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-line bg-white py-20 text-xs text-faint shadow-card">
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-line bg-surface py-20 text-xs text-faint shadow-card">
           <Loader2 className="h-5 w-5 animate-spin text-brand" />
           <span>正在为你智能编排练习队列...</span>
         </div>
@@ -581,7 +581,7 @@ export default function PracticeTab({
       ) : (
         <div className="mx-auto max-w-3xl space-y-4">
           {/* 进度条 + 可点击答题卡 + 自动下一题开关 */}
-          <div className="space-y-2.5 rounded-2xl border border-line bg-white px-5 py-3.5 shadow-card">
+          <div className="space-y-2.5 rounded-xl border border-line bg-surface px-5 py-3.5 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-ink tnum">第 {index + 1} / {queue.length} 题</span>
@@ -632,7 +632,7 @@ export default function PracticeTab({
           </div>
 
           {/* 刷题主卡 */}
-          <div className="space-y-5 rounded-2xl border border-line bg-white p-6 shadow-card">
+          <div className="space-y-5 rounded-xl border border-line bg-surface p-6 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${typeMeta.cls}`}>
@@ -703,7 +703,7 @@ export default function PracticeTab({
                       className={`flex items-center justify-between rounded-xl border px-4 py-3.5 text-sm transition ${cls}`}
                     >
                       <span className="flex items-center gap-2.5">
-                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-current/20 bg-white/80 font-mono text-xs">
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-current/20 bg-surface/80 font-mono text-xs">
                           {idx + 1}
                         </span>
                         <span>{opt}</span>
@@ -727,7 +727,7 @@ export default function PracticeTab({
                   const isWrongPick = submitted && active && !isRight;
 
                   let cardCls = 'border-line bg-canvas/50 text-ink hover:border-brand/40 hover:bg-brand-soft/25';
-                  let badgeCls = 'border-line bg-white text-body';
+                  let badgeCls = 'border-line bg-surface text-body';
                   if (submitted) {
                     if (isRight) {
                       cardCls = 'border-success bg-success/10 text-success-ink font-medium';
@@ -839,7 +839,7 @@ export default function PracticeTab({
                   <Input
                     value={fixAnswer}
                     onChange={(e) => setFixAnswer(e.target.value)}
-                    className="h-8 bg-white text-xs"
+                    className="h-8 bg-surface text-xs"
                     placeholder="输入修正后的标准答案..."
                     required
                   />
@@ -851,7 +851,7 @@ export default function PracticeTab({
                     value={fixExplanation}
                     onChange={(e) => setFixExplanation(e.target.value)}
                     placeholder="补充正确的解题思路..."
-                    className="w-full rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+                    className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -895,7 +895,7 @@ export default function PracticeTab({
                   参考答案：<strong className="font-semibold">{submitted.correctAnswer}</strong>
                 </p>
                 {(aiExplain || submitted.explanation || current.explanation) && (
-                  <div className="rounded-xl border border-line bg-white p-3.5">
+                  <div className="rounded-xl border border-line bg-surface p-3.5">
                     <p className="mb-1.5 text-xs font-semibold text-ink">题目解析</p>
                     <MarkdownContent content={aiExplain || submitted.explanation || current.explanation} />
                   </div>

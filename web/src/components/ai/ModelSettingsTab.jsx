@@ -355,7 +355,7 @@ export default function ModelSettingsTab({
   return (
     <div className="space-y-4">
       {/* 顶部保存条（吸顶） */}
-      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white/95 px-5 py-3.5 shadow-card backdrop-blur">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface/95 px-5 py-3.5 shadow-card backdrop-blur-md">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-ink">AI 供应商、联网搜题与协同引擎设置</h2>
@@ -390,7 +390,7 @@ export default function ModelSettingsTab({
       )}
 
       {/* 分组子导航 */}
-      <div className="inline-flex flex-wrap gap-1 rounded-xl border border-line bg-white p-1 shadow-card">
+      <div className="inline-flex flex-wrap gap-1 rounded-xl border border-line/80 bg-soft/80 p-1">
         {SETTINGS_SECTIONS.map((s) => {
           const active = section === s.id;
           const Icon = s.icon;
@@ -399,8 +399,8 @@ export default function ModelSettingsTab({
               key={s.id}
               type="button"
               onClick={() => setSection(s.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-                active ? 'bg-brand text-white shadow-xs' : 'text-body hover:bg-soft hover:text-ink'
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+                active ? 'bg-brand text-white shadow-xs' : 'text-body hover:bg-surface/70 hover:text-ink'
               }`}
             >
               <Icon className="h-3.5 w-3.5" />

@@ -114,7 +114,7 @@ export default function GraphModals({
                   className={`rounded-lg border px-3 py-2 text-left font-medium transition ${
                     genTargetSubjectId === 'current'
                       ? 'border-brand bg-brand-soft text-brand'
-                      : 'border-line bg-white text-body hover:bg-canvas'
+                      : 'border-line bg-surface text-body hover:bg-soft'
                   }`}
                 >
                   当前学科：{currentSubjectName || ''}
@@ -122,10 +122,10 @@ export default function GraphModals({
                 <button
                   type="button"
                   onClick={() => onGenTargetSubjectIdChange('new')}
-                  className={`rounded-lg border px-3 py-2 text-left font-medium transition ${
+                  className={`rounded-lg border px-3 py-2 text-left font-medium transition-colors ${
                     genTargetSubjectId === 'new'
                       ? 'border-brand bg-brand-soft text-brand'
-                      : 'border-line bg-white text-body hover:bg-canvas'
+                      : 'border-line bg-surface text-body hover:bg-soft'
                   }`}
                 >
                   + 新建学科并生成

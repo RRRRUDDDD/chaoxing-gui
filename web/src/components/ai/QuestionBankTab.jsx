@@ -351,7 +351,7 @@ export default function QuestionBankTab({
         />
 
         {/* 右侧题目列表 */}
-        <div className="space-y-3.5 rounded-2xl border border-line bg-white p-4 shadow-card lg:col-span-9">
+        <div className="space-y-3.5 rounded-xl border border-line bg-surface p-4 shadow-card lg:col-span-9">
           {/* 筛选与操作栏 */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -469,7 +469,7 @@ export default function QuestionBankTab({
                         mode: activeFolderId === -2 ? 'wrong' : 'smart',
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-brand/25 bg-white px-2.5 py-1 text-[11px] font-medium text-brand transition hover:bg-brand-soft"
+                    className="inline-flex items-center gap-1 rounded-lg border border-brand/25 bg-surface px-2.5 py-1 text-[11px] font-medium text-brand transition-colors hover:bg-brand-soft"
                   >
                     <ClipboardCheck className="h-3.5 w-3.5" />
                     {activeFolderId === -2 ? '专练错题' : '刷当前目录'}
@@ -484,7 +484,7 @@ export default function QuestionBankTab({
                           folderName: activeFolderLabel,
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2.5 py-1 text-[11px] font-medium text-body transition hover:border-brand/30 hover:text-brand"
+                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-body transition-colors hover:border-brand/30 hover:text-brand"
                     >
                       <BrainCircuit className="h-3.5 w-3.5" />
                       生成图谱
@@ -533,8 +533,8 @@ export default function QuestionBankTab({
                       checked
                         ? 'border-brand/40 bg-brand-soft/20'
                         : q.isPendingCorrection
-                          ? 'border-warning/40 bg-white hover:shadow-card'
-                          : 'border-line bg-white hover:border-faint/40 hover:shadow-card'
+                          ? 'border-warning/40 bg-surface hover:shadow-card'
+                          : 'border-line bg-surface hover:border-faint/40 hover:shadow-card'
                     }`}
                   >
                     <div className="flex items-start gap-3">
@@ -634,7 +634,7 @@ export default function QuestionBankTab({
                               value={inlineFixAnswer}
                               onChange={(e) => setInlineFixAnswer(e.target.value)}
                               placeholder="输入修正后的标准答案（多选用 ### 分隔）"
-                              className="h-8 min-w-[200px] flex-1 bg-white text-xs"
+                              className="h-8 min-w-[200px] flex-1 bg-surface text-xs"
                               autoFocus
                               required
                             />

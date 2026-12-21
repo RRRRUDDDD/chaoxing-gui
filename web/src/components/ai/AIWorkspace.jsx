@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Button from '../ui/Button';
+import ThemeToggle from '../ThemeToggle';
 import { aiApi } from '../../api/aiApi';
 import DashboardTab from './DashboardTab';
 import QuestionBankTab from './QuestionBankTab';
@@ -266,7 +267,7 @@ export default function AIWorkspace({
   return (
     <div className="flex min-h-screen flex-col bg-canvas lg:h-screen lg:overflow-hidden">
       {/* 统一顶栏 */}
-      <header className="sticky top-0 z-20 shrink-0 border-b border-line bg-white/95 backdrop-blur">
+      <header className="sticky top-0 z-20 shrink-0 border-b border-line bg-surface/90 backdrop-blur-md">
         <div className="flex h-14 items-center justify-between gap-3 px-4 lg:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <Button variant="outline" size="sm" onClick={onBack}>
@@ -275,7 +276,7 @@ export default function AIWorkspace({
             </Button>
             <div className="hidden h-5 w-px bg-line sm:block" aria-hidden="true" />
             <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand shadow-xs">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand shadow-xs">
                 <Sparkles className="h-4 w-4 text-white" aria-hidden="true" />
               </div>
               <div className="min-w-0">
@@ -289,7 +290,7 @@ export default function AIWorkspace({
               <button
                 type="button"
                 onClick={() => navigateTo('settings')}
-                className="inline-flex items-center gap-1 rounded-full border border-warning/35 bg-warning/10 px-2.5 py-1 text-[11px] font-medium text-warning-ink transition hover:bg-warning/20"
+                className="inline-flex items-center gap-1 rounded-full border border-warning/35 bg-warning-soft px-2.5 py-1 text-[11px] font-medium text-warning-ink transition hover:bg-warning/20"
                 title="设置页有未保存修改，点击返回保存"
               >
                 <Save className="h-3 w-3" />
@@ -300,12 +301,13 @@ export default function AIWorkspace({
               <button
                 type="button"
                 onClick={() => navigateTo('settings', { section: 'engine' })}
-                className="hidden rounded-full border border-brand/15 bg-brand-soft px-2.5 py-0.5 text-[11px] font-medium text-brand transition hover:border-brand/35 md:inline-flex"
+                className="hidden rounded-full border border-brand/20 bg-brand-soft px-2.5 py-0.5 text-[11px] font-medium text-brand transition hover:border-brand/40 md:inline-flex"
                 title="点击管理双题库与刷课协同策略"
               >
                 刷课协同已启用
               </button>
             )}
+            <ThemeToggle />
             <Button
               variant="outline"
               size="sm"
@@ -322,7 +324,7 @@ export default function AIWorkspace({
 
       {/* 主体：桌面端左侧固定分组导航栏 + 右侧独立滚动主区；移动端顶部横向导航 */}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <aside className="shrink-0 border-b border-line bg-white lg:flex lg:w-60 lg:flex-col lg:border-b-0 lg:border-r">
+        <aside className="shrink-0 border-b border-line bg-surface lg:flex lg:w-60 lg:flex-col lg:border-b-0 lg:border-r">
           {/* 响应式单份导航：移动端横向滚动，桌面端按工作流分组 */}
           <nav
             aria-label="AI 模块导航"
@@ -343,9 +345,9 @@ export default function AIWorkspace({
                       aria-label={item.label}
                       aria-current={active ? 'page' : undefined}
                       onClick={() => navigateTo(item.id)}
-                      className={`group flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-left transition lg:w-full lg:py-2.5 ${
+                      className={`group flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors lg:w-full lg:py-2.5 ${
                         active
-                          ? 'bg-brand text-white shadow-sm'
+                          ? 'bg-brand text-white shadow-xs'
                           : 'text-body hover:bg-soft hover:text-ink'
                       }`}
                     >
@@ -372,10 +374,10 @@ export default function AIWorkspace({
             <button
               type="button"
               onClick={() => navigateTo('settings', { section: 'platforms' })}
-              className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition ${
+              className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
                 configuredPlatformCount > 0
-                  ? 'border-line bg-white text-body hover:border-brand/40'
-                  : 'border-warning/30 bg-warning/5 text-warning-ink hover:bg-warning/10'
+                  ? 'border-line bg-surface text-body hover:border-brand/40'
+                  : 'border-warning/30 bg-warning-soft text-warning-ink hover:bg-warning/15'
               }`}
             >
               <span className="flex items-center gap-1.5 truncate font-medium">
@@ -388,14 +390,14 @@ export default function AIWorkspace({
 
         {/* 可滚动工作主区：保持已访问模块挂载，切换不丢任何状态 */}
         <main className="min-w-0 flex-1 overflow-y-auto px-4 py-5 lg:px-6">
-          <div className="mx-auto w-full max-w-[1440px]">
+          <div className="mx-auto w-full max-w-[1480px]">
             {loading ? (
-              <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-line bg-white py-24 text-sm text-faint shadow-card">
+              <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-line bg-surface py-24 text-sm text-faint shadow-card">
                 <Loader2 className="h-6 w-6 animate-spin text-brand" />
                 <span>正在初始化 AI 工作台...</span>
               </div>
             ) : errorMsg ? (
-              <div role="alert" className="mx-auto max-w-md space-y-3 rounded-2xl border border-danger/25 bg-white p-8 text-center shadow-card">
+              <div role="alert" className="mx-auto max-w-md space-y-3 rounded-xl border border-danger/25 bg-surface p-8 text-center shadow-card">
                 <p className="text-sm font-medium text-danger">{errorMsg}</p>
                 <Button size="sm" onClick={() => void loadAll()}>重试加载</Button>
               </div>

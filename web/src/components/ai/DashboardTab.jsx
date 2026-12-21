@@ -275,7 +275,7 @@ export default function DashboardTab({
       value: stats?.todayRequests ?? 0,
       sub: '点击查看下方日志',
       icon: Sparkles,
-      iconCls: 'bg-indigo-50 text-indigo-600',
+      iconCls: 'bg-accent-soft text-accent-ink',
       onClick: () => document.getElementById('ai-logs-section')?.scrollIntoView?.({ behavior: 'smooth' }),
     },
     {
@@ -316,13 +316,13 @@ export default function DashboardTab({
         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
           active
             ? 'border-brand bg-brand-soft text-brand shadow-xs'
-            : 'border-line bg-white text-body hover:border-faint/60 hover:bg-canvas'
+            : 'border-line bg-surface text-body hover:border-faint/60 hover:bg-soft/60'
         }`}
       >
         <span className="max-w-[160px] truncate">{m.displayName}</span>
         <span className="text-[10px] text-faint">{m.platformName}</span>
         {m.hasVision && (
-          <span className="inline-flex items-center rounded bg-indigo-50 px-1 py-0.5 text-[10px] text-indigo-700" title="支持视觉图片题">
+          <span className="inline-flex items-center rounded bg-accent-soft px-1 py-0.5 text-[10px] text-accent-ink" title="支持视觉图片题">
             <Eye className="h-2.5 w-2.5" />
           </span>
         )}
@@ -344,7 +344,7 @@ export default function DashboardTab({
 
       {/* 首次引导条：未配置任何 API Key 时展示 */}
       {config && configuredPlatformCount === 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warning/30 bg-warning/5 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning-soft px-5 py-3.5">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-warning/15 text-warning-ink">
               <KeyRound className="h-4 w-4" />
@@ -368,7 +368,7 @@ export default function DashboardTab({
             key={card.label}
             type="button"
             onClick={card.onClick}
-            className={`group rounded-2xl border bg-white p-4 text-left shadow-card transition hover:-translate-y-0.5 hover:shadow-lift ${
+            className={`group rounded-xl border bg-surface p-4 text-left shadow-card transition hover:-translate-y-0.5 hover:shadow-lift ${
               card.highlight ? 'border-warning/40' : 'border-line hover:border-brand/30'
             }`}
           >
@@ -390,7 +390,7 @@ export default function DashboardTab({
       {/* 主操作区：左侧查题测试 + 右侧模型调度 */}
       <div className="grid gap-5 xl:grid-cols-12">
         {/* 在线查题测试 */}
-        <section id="ai-test-query" className="flex flex-col rounded-2xl border border-line bg-white p-5 shadow-card xl:col-span-7">
+        <section id="ai-test-query" className="flex flex-col rounded-xl border border-line bg-surface p-5 shadow-card xl:col-span-7">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-ink">在线查题测试（完整管线）</h2>
@@ -436,7 +436,7 @@ export default function DashboardTab({
                     }
                   }}
                   required
-                  className="flex w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink placeholder:text-faint transition hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+                  className="flex w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-faint transition-[border-color,box-shadow] hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
                 />
               </div>
               <div className="space-y-1 sm:col-span-3">
@@ -458,7 +458,7 @@ export default function DashboardTab({
                   placeholder={'A. 选项一\nB. 选项二\nC. 选项三\nD. 选项四'}
                   value={qOptions}
                   onChange={(e) => setQOptions(e.target.value)}
-                  className="flex w-full rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink placeholder:text-faint transition hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+                  className="flex w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink placeholder:text-faint transition-[border-color,box-shadow] hover:border-faint/50 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
                 />
               </div>
             )}
@@ -466,13 +466,13 @@ export default function DashboardTab({
             {qImages.length > 0 && (
               <div className="flex flex-wrap gap-2 rounded-xl border border-line bg-canvas p-2.5">
                 {qImages.map((src, idx) => (
-                  <div key={idx} className="group relative h-16 w-16 overflow-hidden rounded-lg border border-line bg-white">
+                  <div key={idx} className="group relative h-16 w-16 overflow-hidden rounded-lg border border-line bg-surface">
                     <img src={src} alt={`题目附图 ${idx + 1}`} className="h-full w-full object-cover" />
                     <button
                       type="button"
                       onClick={() => setQImages((prev) => prev.filter((_, i) => i !== idx))}
                       aria-label={`移除图片 ${idx + 1}`}
-                      className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink/70 text-white opacity-90 hover:bg-danger"
+                      className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-scrim/75 text-white opacity-90 hover:bg-danger"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -518,7 +518,7 @@ export default function DashboardTab({
               </div>
 
               {queryResult.ok ? (
-                <div className="rounded-xl border border-line bg-white p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-line bg-surface p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-medium text-faint">最终答案</span>
                     <CopyButton text={queryResult.answer} label="复制答案" />
@@ -575,7 +575,7 @@ export default function DashboardTab({
               )}
 
               {queryResult.searchTraces?.length > 0 && (
-                <details className="rounded-lg border border-line bg-white p-2.5 text-xs">
+                <details className="rounded-lg bg-surface p-2.5 text-xs ring-1 ring-inset ring-line/80">
                   <summary className="cursor-pointer font-medium text-body">
                     联网搜题轨迹（{queryResult.searchTraces[0].provider} · {queryResult.searchTraces[0].results?.length || 0} 条）
                   </summary>
@@ -590,7 +590,7 @@ export default function DashboardTab({
                 </details>
               )}
               {queryResult.reasoning && (
-                <details className="rounded-lg border border-line bg-white p-2.5 text-xs">
+                <details className="rounded-lg bg-surface p-2.5 text-xs ring-1 ring-inset ring-line/80">
                   <summary className="cursor-pointer font-medium text-body">查看推理/思考过程</summary>
                   <pre className="mt-2 whitespace-pre-wrap font-sans leading-relaxed text-faint">{queryResult.reasoning}</pre>
                 </details>
@@ -602,7 +602,7 @@ export default function DashboardTab({
         {/* 右侧：模型调度 */}
         <div className="space-y-4 xl:col-span-5">
           {/* 分层答题模型调度 */}
-          <section className="space-y-4 rounded-2xl border border-line bg-white p-5 shadow-card">
+          <section className="space-y-4 rounded-xl border border-line bg-surface p-5 shadow-card">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-ink">分层答题模型调度</h2>
@@ -723,7 +723,7 @@ export default function DashboardTab({
       </div>
 
       {/* 查题请求日志 */}
-      <section id="ai-logs-section" className="space-y-3 rounded-2xl border border-line bg-white p-5 shadow-card">
+      <section id="ai-logs-section" className="space-y-3 rounded-xl border border-line bg-surface p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-ink">查题请求日志</h2>
@@ -746,7 +746,7 @@ export default function DashboardTab({
                   type="button"
                   onClick={() => setLogFilter(f.id)}
                   className={`rounded-md px-2 py-1 font-medium transition ${
-                    logFilter === f.id ? 'bg-white text-ink shadow-xs' : 'text-faint hover:text-ink'
+                    logFilter === f.id ? 'bg-surface text-ink shadow-xs' : 'text-faint hover:text-ink'
                   }`}
                 >
                   {f.label}
@@ -787,7 +787,7 @@ export default function DashboardTab({
               const answerPreview = resObj.answer || resObj.error || '';
 
               return (
-                <div key={log.logId} className="bg-white">
+                <div key={log.logId} className="bg-surface">
                   <div className="flex items-center gap-2 px-4 py-2.5 text-xs transition hover:bg-canvas">
                     <button
                       type="button"
@@ -851,7 +851,7 @@ export default function DashboardTab({
                             <p className="font-medium text-body">请求内容</p>
                             <CopyButton text={prettyJson(log.requestBody)} />
                           </div>
-                          <pre className="max-h-40 overflow-auto rounded-lg border border-line bg-white p-2.5 font-mono text-[11px] text-body">
+                          <pre className="max-h-40 overflow-auto rounded-lg border border-line bg-surface p-2.5 font-mono text-[11px] text-body">
                             {prettyJson(log.requestBody)}
                           </pre>
                         </div>
@@ -860,7 +860,7 @@ export default function DashboardTab({
                             <p className="font-medium text-body">响应结果</p>
                             <CopyButton text={prettyJson(log.responseBody)} />
                           </div>
-                          <pre className="max-h-40 overflow-auto rounded-lg border border-line bg-white p-2.5 font-mono text-[11px] text-body">
+                          <pre className="max-h-40 overflow-auto rounded-lg border border-line bg-surface p-2.5 font-mono text-[11px] text-body">
                             {prettyJson(log.responseBody)}
                           </pre>
                         </div>
@@ -868,7 +868,7 @@ export default function DashboardTab({
                       {log.reasoning && (
                         <div>
                           <p className="mb-1 font-medium text-body">推理过程</p>
-                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-white p-2.5 font-sans text-[11px] text-faint">
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-2.5 font-sans text-[11px] text-faint">
                             {log.reasoning}
                           </pre>
                         </div>

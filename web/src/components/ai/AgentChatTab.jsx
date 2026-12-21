@@ -403,7 +403,7 @@ export default function AgentChatTab({
 
       <div className="grid gap-4 lg:h-[calc(100vh-8.5rem)] lg:min-h-[540px] lg:grid-cols-12">
         {/* 左侧会话列表 */}
-        <aside className="flex flex-col rounded-2xl border border-line bg-white p-3.5 shadow-card lg:col-span-3 lg:overflow-hidden">
+        <aside className="flex flex-col rounded-xl border border-line bg-surface p-3.5 shadow-card lg:col-span-3 lg:overflow-hidden">
           <Button size="sm" className="w-full shrink-0" onClick={handleNewSession}>
             <MessageSquarePlus className="h-3.5 w-3.5" />
             新建助教对话
@@ -416,7 +416,7 @@ export default function AgentChatTab({
                 value={sessionQuery}
                 onChange={(e) => setSessionQuery(e.target.value)}
                 placeholder="筛选历史对话..."
-                className="h-8 w-full rounded-lg border border-line bg-canvas/50 pl-8 pr-2.5 text-xs text-ink placeholder:text-faint focus:border-brand focus:bg-white focus:outline-none"
+                className="h-8 w-full rounded-lg border border-line bg-canvas/50 pl-8 pr-2.5 text-xs text-ink placeholder:text-faint focus:border-brand focus:bg-surface focus:outline-none focus:ring-4 focus:ring-brand/15"
               />
             </div>
           )}
@@ -446,13 +446,13 @@ export default function AgentChatTab({
                             if (e.key === 'Escape') setEditingSessionId(null);
                           }}
                           autoFocus
-                          className="h-6 min-w-0 flex-1 rounded border border-brand bg-white px-1.5 text-xs text-ink focus:outline-none"
+                          className="h-6 min-w-0 flex-1 rounded border border-brand bg-surface px-1.5 text-xs text-ink focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={() => void handleSaveRename()}
                           title="保存标题"
-                          className="rounded p-1 text-success hover:bg-white"
+                          className="rounded p-1 text-success hover:bg-surface"
                         >
                           <Check className="h-3.5 w-3.5" />
                         </button>
@@ -460,7 +460,7 @@ export default function AgentChatTab({
                           type="button"
                           onClick={() => setEditingSessionId(null)}
                           title="取消"
-                          className="rounded p-1 text-faint hover:bg-white"
+                          className="rounded p-1 text-faint hover:bg-surface"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -505,7 +505,7 @@ export default function AgentChatTab({
         </aside>
 
         {/* 右侧对话主区 */}
-        <div className="flex min-h-[520px] flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-card lg:col-span-9 lg:min-h-0">
+        <div className="flex min-h-[520px] flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-card lg:col-span-9 lg:min-h-0">
           {/* 上下文挂载工具条 */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-canvas/50 px-4 py-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -513,10 +513,10 @@ export default function AgentChatTab({
                 type="button"
                 onClick={() => setEnableTools((v) => !v)}
                 title="开启后 AI 可直接查询课程/章节进度、启动或停止学习通刷课任务、修改协同设置、检索修正题库及管理知识图谱"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition-colors ${
                   enableTools
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                    : 'border-line bg-white text-faint hover:text-ink'
+                    ? 'border-accent/30 bg-accent-soft text-accent-ink'
+                    : 'border-line bg-surface text-faint hover:text-ink'
                 }`}
               >
                 <Bot className="h-3 w-3" />
@@ -528,10 +528,10 @@ export default function AgentChatTab({
               <button
                 type="button"
                 onClick={() => setIncludeBank((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition-colors ${
                   includeBank
                     ? 'border-brand/30 bg-brand-soft text-brand'
-                    : 'border-line bg-white text-faint hover:text-ink'
+                    : 'border-line bg-surface text-faint hover:text-ink'
                 }`}
               >
                 <Database className="h-3 w-3" />
@@ -540,10 +540,10 @@ export default function AgentChatTab({
               <button
                 type="button"
                 onClick={() => setIncludeMistakes((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium transition-colors ${
                   includeMistakes
-                    ? 'border-warning/30 bg-warning/10 text-warning-ink'
-                    : 'border-line bg-white text-faint hover:text-ink'
+                    ? 'border-warning/30 bg-warning-soft text-warning-ink'
+                    : 'border-line bg-surface text-faint hover:text-ink'
                 }`}
               >
                 <AlertTriangle className="h-3 w-3" />
@@ -580,7 +580,7 @@ export default function AgentChatTab({
                   type="button"
                   onClick={() => setConfirmClear(true)}
                   title="清空当前对话消息"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-white px-2 text-[11px] text-faint transition hover:border-danger/30 hover:text-danger"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2 text-[11px] text-faint transition-colors hover:border-danger/30 hover:text-danger"
                 >
                   <Eraser className="h-3.5 w-3.5" />
                   <span className="hidden xl:inline">清空</span>
@@ -641,7 +641,7 @@ export default function AgentChatTab({
                           />
                         )}
                         {!isUser && msg.reasoning && (
-                          <details className="mb-2.5 rounded-xl border border-line bg-white px-3 py-2 text-xs text-faint">
+                          <details className="mb-2.5 rounded-xl bg-surface px-3 py-2 text-xs text-faint ring-1 ring-inset ring-line/70">
                             <summary className="cursor-pointer font-medium text-body">查看深度思考过程</summary>
                             <p className="mt-1.5 whitespace-pre-wrap leading-relaxed">{msg.reasoning}</p>
                           </details>
@@ -712,9 +712,9 @@ export default function AgentChatTab({
           {/* 多行自适应输入区 */}
           <form
             onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
-            className="border-t border-line bg-white p-3"
+            className="border-t border-line bg-surface p-3"
           >
-            <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/50 p-2 focus-within:border-brand focus-within:bg-white focus-within:ring-4 focus-within:ring-brand/15">
+            <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/60 p-2 focus-within:border-brand focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/15">
               <textarea
                 ref={textareaRef}
                 rows={1}

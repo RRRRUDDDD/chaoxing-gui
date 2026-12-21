@@ -127,7 +127,7 @@ export default function ImportExportModal({
           placeholder={importFormat === 'json' ? SAMPLE_JSON : SAMPLE_CSV}
           value={importContent}
           onChange={(e) => setImportContent(e.target.value)}
-          className="w-full rounded-xl border border-line p-3 font-mono text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+          className="w-full rounded-xl border border-line bg-surface p-3 font-mono text-xs text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
         />
 
         <div className="flex justify-end gap-2 pt-1">

@@ -391,7 +391,7 @@ export default function StudyGraphTab({
       <div className="grid gap-4 lg:grid-cols-12">
         {/* 左侧：学科列表 + 待复习快捷列表 */}
         <aside className="space-y-4 lg:col-span-3">
-          <div className="space-y-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-card">
+          <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3.5 shadow-card">
             <div className="flex items-center justify-between px-1">
               <h3 className="text-xs font-semibold text-ink">学习学科</h3>
               <button
@@ -461,7 +461,7 @@ export default function StudyGraphTab({
           </div>
 
           {dueNodes.length > 0 && (
-            <div className="space-y-2 rounded-2xl border border-line bg-white p-3.5 shadow-card">
+            <div className="space-y-2 rounded-xl border border-line bg-surface p-3.5 shadow-card">
               <div className="flex items-center justify-between px-1">
                 <p className="text-xs font-semibold text-ink">优先复习节点</p>
                 <span className="text-[10px] text-faint">按留存率排序</span>
@@ -518,7 +518,7 @@ export default function StudyGraphTab({
               )}
             />
           ) : (
-            <div className="space-y-3.5 rounded-2xl border border-line bg-white p-4 shadow-card">
+            <div className="space-y-3.5 rounded-xl border border-line bg-surface p-4 shadow-card">
               {/* 顶部工具栏 */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -530,7 +530,7 @@ export default function StudyGraphTab({
                     <button
                       type="button"
                       onClick={() => setViewMode('graph')}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${viewMode === 'graph' ? 'bg-white text-ink shadow-xs' : 'text-faint hover:text-ink'}`}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${viewMode === 'graph' ? 'bg-surface text-ink shadow-xs' : 'text-faint hover:text-ink'}`}
                     >
                       <Network className="h-3.5 w-3.5" />
                       图谱
@@ -538,7 +538,7 @@ export default function StudyGraphTab({
                     <button
                       type="button"
                       onClick={() => setViewMode('list')}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${viewMode === 'list' ? 'bg-white text-ink shadow-xs' : 'text-faint hover:text-ink'}`}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${viewMode === 'list' ? 'bg-surface text-ink shadow-xs' : 'text-faint hover:text-ink'}`}
                     >
                       <List className="h-3.5 w-3.5" />
                       列表
@@ -612,7 +612,7 @@ export default function StudyGraphTab({
                                 type="button"
                                 onClick={() => setSelectedNodeId(node.id)}
                                 className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-xs transition ${
-                                  active ? 'bg-brand-soft/60' : 'bg-white hover:bg-canvas'
+                                  active ? 'bg-brand-soft/60' : 'bg-surface hover:bg-soft/60'
                                 }`}
                               >
                                 <div className="min-w-0 flex-1">

@@ -26,7 +26,7 @@ export default function GraphCanvas({
   return (
     <div className="relative">
       {nodes.length > 0 && (
-        <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-xl border border-line bg-white/95 p-1 shadow-card backdrop-blur-sm">
+        <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-xl border border-line bg-surface/95 p-1 shadow-card backdrop-blur-sm">
           <button
             type="button"
             onClick={() => onZoomChange((z) => Math.max(0.35, +(z - 0.15).toFixed(2)))}
@@ -88,7 +88,7 @@ export default function GraphCanvas({
           <svg className="h-full w-full" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}>
             <defs>
               <marker id="ai-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--graph-arrow)" />
               </marker>
             </defs>
             <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
@@ -109,14 +109,14 @@ export default function GraphCanvas({
                     <path
                       d={d}
                       fill="none"
-                      stroke={isRelated ? '#2563EB' : '#CBD5E1'}
+                      stroke={isRelated ? 'var(--graph-edge-active)' : 'var(--graph-edge)'}
                       strokeWidth={isRelated ? 2.2 : 1.6}
                       markerEnd="url(#ai-arrow)"
                     />
                     {edge.relation && (
                       <g transform={`translate(${mx}, ${my})`}>
-                        <rect x="-24" y="-9" width="48" height="18" rx="9" fill="#FFFFFF" stroke={isRelated ? '#93C5FD' : '#E2E8F0'} strokeWidth="1" />
-                        <text y="3.5" textAnchor="middle" fontSize="9.5" fill={isRelated ? '#1D4ED8' : '#64748B'}>
+                        <rect x="-24" y="-9" width="48" height="18" rx="9" fill="var(--graph-label-bg)" stroke={isRelated ? 'var(--graph-label-border-active)' : 'var(--graph-label-border)'} strokeWidth="1" />
+                        <text y="3.5" textAnchor="middle" fontSize="9.5" fill={isRelated ? 'var(--graph-label-text-active)' : 'var(--graph-label-text)'}>
                           {edge.relation.slice(0, 5)}
                         </text>
                       </g>
@@ -149,13 +149,13 @@ export default function GraphCanvas({
                       height={NODE_H}
                       rx="12"
                       fill={style.fill}
-                      stroke={isSelected ? '#1D4ED8' : style.stroke}
+                      stroke={isSelected ? 'var(--graph-edge-active)' : style.stroke}
                       strokeWidth={isSelected ? 2.6 : 1.4}
                     />
                     <text y="-4" textAnchor="middle" fontSize="12" fontWeight="600" fill={style.text}>
                       {node.name.length > 10 ? `${node.name.slice(0, 9)}…` : node.name}
                     </text>
-                    <text y="13" textAnchor="middle" fontSize="10" fill="#64748B">
+                    <text y="13" textAnchor="middle" fontSize="10" fill="var(--graph-subtext)">
                       阶段 {node.forgettingStage}/6 · 留存 {pct}%
                     </text>
                   </g>
@@ -164,7 +164,7 @@ export default function GraphCanvas({
             </g>
           </svg>
         )}
-        <span className="pointer-events-none absolute bottom-2.5 left-3 rounded-md bg-white/80 px-2 py-0.5 text-[10px] text-faint">
+        <span className="pointer-events-none absolute bottom-2.5 left-3 rounded-md bg-surface/85 px-2 py-0.5 text-[11px] text-faint">
           滚轮缩放 · 拖拽画布 · 点击节点复习、联题与问助教
         </span>
       </div>

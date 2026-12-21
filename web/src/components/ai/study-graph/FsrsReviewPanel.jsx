@@ -83,7 +83,7 @@ export default function FsrsReviewPanel({
               value={editingNode.summary}
               onChange={(e) => setEditingNode({ ...editingNode, summary: e.target.value })}
               placeholder="知识点核心概括..."
-              className="w-full rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs focus:border-brand focus:outline-none"
+              className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
             />
             <div className="flex justify-end gap-1.5">
               <Button type="button" size="sm" variant="outline" onClick={() => setEditingNode(null)}>取消</Button>
@@ -119,7 +119,7 @@ export default function FsrsReviewPanel({
                 type="button"
                 onClick={() => setEditingNode({ id: selectedNode.id, name: selectedNode.name, summary: selectedNode.summary || '', parentId: selectedNode.parentId })}
                 title="编辑知识点"
-                className="rounded-lg p-1.5 text-faint hover:bg-white hover:text-brand"
+                className="rounded-lg p-1.5 text-faint transition-colors hover:bg-surface hover:text-brand"
               >
                 <Edit3 className="h-3.5 w-3.5" />
               </button>
@@ -127,7 +127,7 @@ export default function FsrsReviewPanel({
                 type="button"
                 onClick={() => onRequestDeleteNode(selectedNode)}
                 title="删除节点"
-                className="rounded-lg p-1.5 text-faint hover:bg-white hover:text-danger"
+                className="rounded-lg p-1.5 text-faint transition-colors hover:bg-surface hover:text-danger"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -135,7 +135,7 @@ export default function FsrsReviewPanel({
                 type="button"
                 onClick={onClose}
                 title="关闭详情面板"
-                className="rounded-lg p-1.5 text-faint hover:bg-white hover:text-ink"
+                className="rounded-lg p-1.5 text-faint transition-colors hover:bg-surface hover:text-ink"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -145,7 +145,7 @@ export default function FsrsReviewPanel({
       </div>
 
       {/* 遗忘曲线连贯打卡 */}
-      <div className="space-y-2.5 rounded-xl border border-line bg-white p-3.5">
+      <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3.5">
         <div className="flex items-center justify-between text-xs">
           <span className="font-semibold text-ink tnum">
             记忆留存 {Math.round((selectedNode.retention || 0) * 100)}%
@@ -185,7 +185,7 @@ export default function FsrsReviewPanel({
       </div>
 
       {/* 关系连边管理 */}
-      <div className="space-y-2.5 rounded-xl border border-line bg-white p-3.5 text-xs">
+      <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3.5 text-xs">
         <p className="flex items-center gap-1.5 font-semibold text-ink">
           <GitBranch className="h-3.5 w-3.5 text-brand" />
           知识关联（{selectedNodeEdges.length}）
@@ -229,7 +229,7 @@ export default function FsrsReviewPanel({
       </div>
 
       {/* 关联题库题目（支持原地搜索关联与解除） */}
-      <div className="space-y-2 rounded-xl border border-line bg-white p-3.5 text-xs">
+      <div className="space-y-2 rounded-xl border border-line bg-surface p-3.5 text-xs">
         <div className="flex items-center justify-between">
           <p className="flex items-center gap-1.5 font-semibold text-ink">
             <Link2 className="h-3.5 w-3.5 text-brand" />
@@ -252,7 +252,7 @@ export default function FsrsReviewPanel({
                 value={linkQuery}
                 onChange={(e) => setLinkQuery(e.target.value)}
                 placeholder="搜索本地题库并一键关联..."
-                className="h-8 bg-white pl-7 text-xs"
+                className="h-8 bg-surface pl-7 text-xs"
               />
             </div>
             {loadingCandidates ? (
@@ -260,7 +260,7 @@ export default function FsrsReviewPanel({
             ) : linkCandidates.length === 0 ? (
               <p className="py-2 text-center text-[11px] text-faint">暂无匹配题目</p>
             ) : (
-              <div className="max-h-36 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-white">
+              <div className="max-h-36 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-surface">
                 {linkCandidates.map((q) => {
                   const linked = linkedQuestionIds.has(q.id);
                   return (
@@ -297,7 +297,7 @@ export default function FsrsReviewPanel({
                   type="button"
                   onClick={() => void onToggleLinkQuestion(q.id, true)}
                   title="取消关联此题"
-                  className="shrink-0 rounded p-1 text-faint hover:bg-white hover:text-danger"
+                  className="shrink-0 rounded p-1 text-faint transition-colors hover:bg-surface hover:text-danger"
                 >
                   <Unlink className="h-3 w-3" />
                 </button>

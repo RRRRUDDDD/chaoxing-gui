@@ -17,7 +17,7 @@ export function RoleRoutingSummaryBar({
   modelLookup,
 }) {
   return (
-    <div className="grid gap-2.5 rounded-2xl border border-line bg-white p-3.5 text-xs shadow-card sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-2.5 rounded-xl border border-line bg-surface p-3.5 text-xs shadow-card sm:grid-cols-2 xl:grid-cols-4">
       <div className="rounded-xl bg-canvas/80 px-3 py-2">
         <p className="text-[11px] text-faint">基础答题模型 ({selectedTextModels.length}/5)</p>
         <p className="mt-0.5 truncate font-medium text-ink">
@@ -125,7 +125,7 @@ export default function RoleRoutingPanel({
             const isAgent = selectedAgentModel === m.id;
             const disabledModel = m.enabled === false || platform.enabled === false;
             return (
-              <div key={m.id} className="bg-white">
+              <div key={m.id} className="bg-surface">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-3 text-xs">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -148,10 +148,10 @@ export default function RoleRoutingPanel({
                         disabled={disabledModel}
                         onClick={() => onToggleRoleText(m.id)}
                         title="设为并发基础答题模型（最多5个）"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition disabled:opacity-45 ${
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors disabled:opacity-45 ${
                           isText
                             ? 'border-brand bg-brand text-white shadow-xs'
-                            : 'border-line bg-white text-body hover:border-brand/40 hover:text-brand'
+                            : 'border-line bg-surface text-body hover:border-brand/40 hover:text-brand'
                         }`}
                       >
                         {isText && <Check className="h-3 w-3" />}
@@ -162,10 +162,10 @@ export default function RoleRoutingPanel({
                         disabled={disabledModel}
                         onClick={() => onToggleRoleSummary(m.id)}
                         title="设为汇总复核模型"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition disabled:opacity-45 ${
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors disabled:opacity-45 ${
                           isSummary
-                            ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
-                            : 'border-line bg-white text-body hover:border-indigo-300 hover:text-indigo-700'
+                            ? 'border-accent bg-accent text-white shadow-xs'
+                            : 'border-line bg-surface text-body hover:border-accent/40 hover:text-accent-ink'
                         }`}
                       >
                         {isSummary && <Check className="h-3 w-3" />}
@@ -177,10 +177,10 @@ export default function RoleRoutingPanel({
                           disabled={disabledModel}
                           onClick={() => onToggleRoleVision(m.id)}
                           title="设为图片题视觉直答模型"
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition disabled:opacity-45 ${
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors disabled:opacity-45 ${
                             isVision
-                              ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                              : 'border-line bg-white text-body hover:border-emerald-300 hover:text-emerald-700'
+                              ? 'border-success bg-success text-white shadow-xs'
+                              : 'border-line bg-surface text-body hover:border-success/40 hover:text-success-ink'
                           }`}
                         >
                           {isVision && <Check className="h-3 w-3" />}
@@ -192,10 +192,10 @@ export default function RoleRoutingPanel({
                         disabled={disabledModel}
                         onClick={() => onToggleRoleAgent(m.id)}
                         title="设为 AI 助教与知识图谱专用模型"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition disabled:opacity-45 ${
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors disabled:opacity-45 ${
                           isAgent
-                            ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
-                            : 'border-line bg-white text-body hover:border-amber-300 hover:text-amber-700'
+                            ? 'border-warning bg-warning text-white shadow-xs'
+                            : 'border-line bg-surface text-body hover:border-warning/40 hover:text-warning-ink'
                         }`}
                       >
                         {isAgent ? <Check className="h-3 w-3" /> : <Sparkles className="h-2.5 w-2.5" />}
@@ -207,9 +207,9 @@ export default function RoleRoutingPanel({
                       <button
                         type="button"
                         onClick={() => onUpdateModel(platform.id, m.id, { hasVision: !m.hasVision })}
-                        className={`rounded-md border px-2 py-0.5 transition ${
+                        className={`rounded-md border px-2 py-0.5 transition-colors ${
                           m.hasVision
-                            ? 'border-indigo-200 bg-indigo-50 font-medium text-indigo-700'
+                            ? 'border-accent/25 bg-accent-soft font-medium text-accent-ink'
                             : 'border-line bg-canvas text-faint hover:text-ink'
                         }`}
                       >

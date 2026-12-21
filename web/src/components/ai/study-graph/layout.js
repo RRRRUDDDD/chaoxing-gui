@@ -1,8 +1,8 @@
 export const MASTERY_STYLES = [
-  { fill: '#F8FAFC', stroke: '#94A3B8', text: '#334155', badge: 'bg-slate-100 text-slate-600', label: '未学习' },
-  { fill: '#FEF3C7', stroke: '#D97706', text: '#92400E', badge: 'bg-amber-100 text-amber-800', label: '生疏' },
-  { fill: '#DBEAFE', stroke: '#2563EB', text: '#1E40AF', badge: 'bg-blue-100 text-blue-800', label: '熟悉' },
-  { fill: '#DCFCE7', stroke: '#16A34A', text: '#166534', badge: 'bg-emerald-100 text-emerald-800', label: '已掌握' },
+  { fill: 'var(--graph-node-0-fill)', stroke: 'var(--graph-node-0-stroke)', text: 'var(--graph-node-0-text)', badge: 'bg-soft text-body', label: '未学习' },
+  { fill: 'var(--graph-node-1-fill)', stroke: 'var(--graph-node-1-stroke)', text: 'var(--graph-node-1-text)', badge: 'bg-warning-soft text-warning-ink', label: '生疏' },
+  { fill: 'var(--graph-node-2-fill)', stroke: 'var(--graph-node-2-stroke)', text: 'var(--graph-node-2-text)', badge: 'bg-brand-soft text-brand', label: '熟悉' },
+  { fill: 'var(--graph-node-3-fill)', stroke: 'var(--graph-node-3-stroke)', text: 'var(--graph-node-3-text)', badge: 'bg-success-soft text-success-ink', label: '已掌握' },
 ];
 
 export const NODE_W = 148;

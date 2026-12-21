@@ -59,7 +59,7 @@ export default function IntegrationsPanel({
 
   if (section === 'search') {
     return (
-      <section className="max-w-3xl space-y-5 rounded-2xl border border-line bg-white p-6 shadow-card">
+      <section className="max-w-3xl space-y-5 rounded-xl border border-line bg-surface p-6 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-soft text-brand">
@@ -163,7 +163,7 @@ export default function IntegrationsPanel({
 
   if (section === 'engine') {
     return (
-      <section className="max-w-4xl space-y-5 rounded-2xl border border-line bg-white p-6 shadow-card">
+      <section className="max-w-4xl space-y-5 rounded-xl border border-line bg-surface p-6 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-soft text-brand">

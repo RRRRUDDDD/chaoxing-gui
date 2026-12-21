@@ -86,7 +86,7 @@ export default function QuestionEditorModal({
               placeholder="输入题目题干..."
               value={editing.question}
               onChange={(e) => onChange({ ...editing, question: e.target.value })}
-              className="w-full rounded-lg border border-line px-3 py-2 text-sm text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+              className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
             />
           </div>
 
@@ -97,7 +97,7 @@ export default function QuestionEditorModal({
               placeholder={'A. 选项一\nB. 选项二'}
               value={editing.options}
               onChange={(e) => onChange({ ...editing, options: e.target.value })}
-              className="w-full rounded-lg border border-line px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+              className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
             />
           </div>
 
@@ -118,7 +118,7 @@ export default function QuestionEditorModal({
               placeholder="记录解题思路或考点提示..."
               value={editing.explanation}
               onChange={(e) => onChange({ ...editing, explanation: e.target.value })}
-              className="w-full rounded-lg border border-line px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
+              className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink placeholder:text-faint focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15"
             />
           </div>
 

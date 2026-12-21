@@ -279,7 +279,7 @@ export default function QuickTutorDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-ink/30 backdrop-blur-[1px] animate-fade-in"
+      className="fixed inset-0 z-40 flex justify-end bg-scrim/50 backdrop-blur-[2px] animate-fade-in"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
@@ -287,7 +287,7 @@ export default function QuickTutorDrawer({
       aria-modal="true"
       aria-label="快捷 AI 助教"
     >
-      <div className="flex h-full w-full max-w-lg flex-col border-l border-line bg-white shadow-2xl">
+      <div className="flex h-full w-full max-w-lg flex-col border-l border-line bg-surface shadow-lift">
         {/* 顶栏 */}
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -377,10 +377,10 @@ export default function QuickTutorDrawer({
               type="button"
               onClick={() => setEnableTools((v) => !v)}
               title="开启后 AI 可直接查询课程/章节进度、启动或停止学习通刷课任务、修改协同设置及检索保存题库"
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 enableTools
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                  : 'border-line bg-white text-faint hover:text-ink'
+                  ? 'border-accent/30 bg-accent-soft text-accent-ink'
+                  : 'border-line bg-surface text-faint hover:text-ink'
               }`}
             >
               <Bot className="h-3 w-3" />
@@ -389,10 +389,10 @@ export default function QuickTutorDrawer({
             <button
               type="button"
               onClick={() => setIncludeBank((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 includeBank
                   ? 'border-brand/30 bg-brand-soft text-brand'
-                  : 'border-line bg-white text-faint hover:text-ink'
+                  : 'border-line bg-surface text-faint hover:text-ink'
               }`}
             >
               <Database className="h-3 w-3" />
@@ -401,10 +401,10 @@ export default function QuickTutorDrawer({
             <button
               type="button"
               onClick={() => setIncludeMistakes((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 includeMistakes
-                  ? 'border-warning/30 bg-warning/10 text-warning-ink'
-                  : 'border-line bg-white text-faint hover:text-ink'
+                  ? 'border-warning/30 bg-warning-soft text-warning-ink'
+                  : 'border-line bg-surface text-faint hover:text-ink'
               }`}
             >
               <AlertTriangle className="h-3 w-3" />
@@ -528,7 +528,7 @@ export default function QuickTutorDrawer({
                         />
                       )}
                       {!isUser && msg.reasoning && (
-                        <details className="mb-2 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs text-faint">
+                        <details className="mb-2 rounded-lg bg-surface px-2.5 py-1.5 text-xs text-faint ring-1 ring-inset ring-line/70">
                           <summary className="cursor-pointer font-medium text-body">查看深度思考过程</summary>
                           <p className="mt-1 whitespace-pre-wrap leading-relaxed">{msg.reasoning}</p>
                         </details>
@@ -598,9 +598,9 @@ export default function QuickTutorDrawer({
         {/* 输入框 */}
         <form
           onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
-          className="border-t border-line bg-white p-3"
+          className="border-t border-line bg-surface p-3"
         >
-          <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/50 p-2 focus-within:border-brand focus-within:bg-white focus-within:ring-4 focus-within:ring-brand/15">
+          <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/60 p-2 focus-within:border-brand focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/15">
             <textarea
               ref={textareaRef}
               rows={2}

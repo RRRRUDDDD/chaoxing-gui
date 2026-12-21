@@ -57,7 +57,7 @@ export default function ProvidersPanel({
       />
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <aside className="h-fit space-y-2.5 rounded-2xl border border-line bg-white p-3.5 shadow-card lg:col-span-3">
+        <aside className="h-fit space-y-2.5 rounded-xl border border-line bg-surface p-3.5 shadow-card lg:col-span-3">
           <div className="flex items-center justify-between px-1">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
               <Cpu className="h-3.5 w-3.5 text-brand" />
@@ -125,7 +125,7 @@ export default function ProvidersPanel({
         </aside>
 
         {activePlatform && (
-          <div className="space-y-5 rounded-2xl border border-line bg-white p-5 shadow-card lg:col-span-9">
+          <div className="space-y-5 rounded-xl border border-line bg-surface p-5 shadow-card lg:col-span-9">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3.5">
               <div className="flex items-center gap-3">
                 <h3 className="text-base font-semibold text-ink">{activePlatform.displayName}</h3>
