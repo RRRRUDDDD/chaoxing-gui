@@ -8,21 +8,64 @@
     /* 现代工具风 · 石墨蓝灰（浅色） */
     --ink: 220 25% 12%;        /* 主文字 #171C26 */
     --body: 220 14% 34%;       /* 正文 */
-    --faint: 220 10% 42%;      /* 次级文字 */
+    --faint: 220 10% 44%;      /* 次级文字 */
     --canvas: 220 20% 98%;     /* 页面底 #F7F8FA */
     --surface: 0 0% 100%;      /* 卡片/浮层面 #FFFFFF */
-    --soft: 220 16% 96%;       /* 次级面/悬停面 */
-    --line: 220 14% 90%;       /* 分隔线 #E2E5EA */
+    --soft: 220 16% 95%;       /* 次级面/悬停面 */
+    --line: 220 14% 89%;       /* 分隔线 #DFDFE6 */
+    --scrim: 222 28% 10%;      /* 遮罩底色（配合 /40 等透明度使用） */
+
     --brand: 221 78% 48%;      /* 品牌蓝 */
     --brand-dark: 221 78% 40%;
     --brand-soft: 221 80% 96%;
+
+    --accent: 245 62% 54%;     /* AI / 复核 / 视觉辅助紫蓝 */
+    --accent-soft: 245 75% 96%;
+    --accent-ink: 245 58% 42%;
+
     --success: 152 58% 36%;
+    --success-soft: 152 52% 94%;
+    --success-ink: 152 58% 26%;
+
     --danger: 0 68% 48%;
-    --warning: 36 80% 44%;
-    --success-ink: 152 58% 27%;
+    --danger-soft: 0 72% 96%;
+    --danger-ink: 0 68% 40%;
+
+    --warning: 36 82% 44%;
+    --warning-soft: 38 92% 94%;
     --warning-ink: 32 85% 28%;
+
+    --terminal: 222 28% 11%;   /* 统一日志与代码块暗面 */
+    --terminal-border: 222 18% 20%;
+    --terminal-ink: 215 24% 91%;
+    --terminal-muted: 215 14% 62%;
+
+    --shadow-xs: 0 1px 2px 0 rgb(16 24 40 / 0.05);
     --shadow-card: 0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 3px 0 rgb(16 24 40 / 0.06);
-    --shadow-lift: 0 4px 8px -2px rgb(16 24 40 / 0.08), 0 2px 4px -2px rgb(16 24 40 / 0.04);
+    --shadow-lift: 0 8px 20px -4px rgb(16 24 40 / 0.1), 0 3px 8px -2px rgb(16 24 40 / 0.05);
+
+    /* 知识图谱 SVG 语义色 */
+    --graph-edge: #CBD5E1;
+    --graph-edge-active: #2563EB;
+    --graph-arrow: #94A3B8;
+    --graph-label-bg: #FFFFFF;
+    --graph-label-border: #E2E8F0;
+    --graph-label-border-active: #93C5FD;
+    --graph-label-text: #64748B;
+    --graph-label-text-active: #1D4ED8;
+    --graph-subtext: #64748B;
+    --graph-node-0-fill: #F8FAFC;
+    --graph-node-0-stroke: #94A3B8;
+    --graph-node-0-text: #334155;
+    --graph-node-1-fill: #FEF3C7;
+    --graph-node-1-stroke: #D97706;
+    --graph-node-1-text: #92400E;
+    --graph-node-2-fill: #DBEAFE;
+    --graph-node-2-stroke: #2563EB;
+    --graph-node-2-text: #1E40AF;
+    --graph-node-3-fill: #DCFCE7;
+    --graph-node-3-stroke: #16A34A;
+    --graph-node-3-text: #166534;
   }
 
   :root[data-theme="dark"] {
@@ -35,16 +78,59 @@
     --surface: 222 22% 13%;    /* 卡片/浮层面 #1A202C */
     --soft: 222 20% 18%;       /* 次级面/悬停面 #252D3D */
     --line: 222 16% 24%;       /* 分隔线 #333C4D */
+    --scrim: 222 40% 4%;       /* 暗色遮罩底色（更深沉，不发白） */
+
     --brand: 217 90% 64%;      /* 品牌蓝 */
     --brand-dark: 217 90% 56%;
     --brand-soft: 221 45% 20%;
+
+    --accent: 245 80% 72%;     /* AI / 复核 / 视觉辅助紫蓝 */
+    --accent-soft: 245 38% 22%;
+    --accent-ink: 245 88% 80%;
+
     --success: 152 55% 46%;
+    --success-soft: 152 38% 18%;
+    --success-ink: 152 62% 68%;
+
     --danger: 0 74% 62%;
+    --danger-soft: 0 42% 20%;
+    --danger-ink: 0 82% 74%;
+
     --warning: 38 86% 56%;
-    --success-ink: 152 62% 66%;
-    --warning-ink: 40 90% 68%;
+    --warning-soft: 36 44% 19%;
+    --warning-ink: 40 90% 70%;
+
+    --terminal: 222 28% 7%;
+    --terminal-border: 222 18% 18%;
+    --terminal-ink: 215 24% 90%;
+    --terminal-muted: 215 14% 58%;
+
+    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.32);
     --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.35), 0 1px 3px 0 rgb(0 0 0 / 0.4);
-    --shadow-lift: 0 10px 24px -4px rgb(0 0 0 / 0.5), 0 4px 10px -2px rgb(0 0 0 / 0.4);
+    --shadow-lift: 0 12px 28px -4px rgb(0 0 0 / 0.55), 0 4px 12px -2px rgb(0 0 0 / 0.42);
+
+    /* 知识图谱 SVG 语义色（暗色） */
+    --graph-edge: #3B4659;
+    --graph-edge-active: #60A5FA;
+    --graph-arrow: #64748B;
+    --graph-label-bg: #1A202C;
+    --graph-label-border: #333C4D;
+    --graph-label-border-active: #3B82F6;
+    --graph-label-text: #94A3B8;
+    --graph-label-text-active: #93C5FD;
+    --graph-subtext: #94A3B8;
+    --graph-node-0-fill: #1E2533;
+    --graph-node-0-stroke: #475569;
+    --graph-node-0-text: #CBD5E1;
+    --graph-node-1-fill: #332714;
+    --graph-node-1-stroke: #D97706;
+    --graph-node-1-text: #FCD34D;
+    --graph-node-2-fill: #192946;
+    --graph-node-2-stroke: #3B82F6;
+    --graph-node-2-text: #93C5FD;
+    --graph-node-3-fill: #142E24;
+    --graph-node-3-stroke: #22C55E;
+    --graph-node-3-text: #86EFAC;
   }
 
   * {
@@ -98,24 +184,27 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* 全局细滚动条：页面主滚动条与各滚动区域统一。
-     标准属性优先（Chromium 121+/Firefox），::-webkit 系列仅服务旧内核降级。 */
+  /* 全局细滚动条：标准属性优先，旧内核在 @supports not 中平滑降级。 */
   * {
     scrollbar-width: thin;
     scrollbar-color: hsl(var(--line)) transparent;
   }
-  *::-webkit-scrollbar { width: 6px; height: 6px; }
-  *::-webkit-scrollbar-thumb { border-radius: 9999px; background: hsl(var(--line)); }
-  *::-webkit-scrollbar-thumb:hover { background: hsl(var(--faint)); }
-  *::-webkit-scrollbar-track { background: transparent; }
+  @supports not (scrollbar-color: auto) {
+    * { scrollbar-width: auto; }
+    *::-webkit-scrollbar { width: 6px; height: 6px; }
+    *::-webkit-scrollbar-thumb { border-radius: 9999px; background: hsl(var(--line)); }
+    *::-webkit-scrollbar-thumb:hover { background: hsl(var(--faint)); }
+    *::-webkit-scrollbar-track { background: transparent; }
+  }
 }
 
 @layer components {
-  /* 页面内容随视口扩展，仅保留随窗口变化的安全边距 */
+  /* 统一页面内容容器：随视口舒适扩展，在超宽屏收口至 1480px 避免阅读行过长 */
   .page-shell {
     width: 100%;
+    max-width: 1480px;
     margin-inline: auto;
-    padding-inline: clamp(1rem, 3vw, 4rem);
+    padding-inline: clamp(1rem, 2.5vw, 2.5rem);
   }
 
   /* 无动效降级 */
@@ -129,64 +218,6 @@
       scroll-behavior: auto !important;
     }
   }
-}
-
-/* 暗色模式下将历史浅色卡片/浅色徽标类平滑映射到暗色语义色板，避免刺眼白块 */
-:root[data-theme="dark"] .bg-white {
-  background-color: hsl(var(--surface));
-}
-:root[data-theme="dark"] .bg-white\/95 {
-  background-color: hsl(var(--surface) / 0.95);
-}
-:root[data-theme="dark"] .bg-white\/85 {
-  background-color: hsl(var(--surface) / 0.85);
-}
-:root[data-theme="dark"] .bg-white\/80 {
-  background-color: hsl(var(--surface) / 0.8);
-}
-:root[data-theme="dark"] .bg-white\/70 {
-  background-color: hsl(var(--surface) / 0.7);
-}
-:root[data-theme="dark"] .bg-slate-100 {
-  background-color: hsl(var(--soft));
-}
-:root[data-theme="dark"] .bg-amber-50,
-:root[data-theme="dark"] .bg-amber-100 {
-  background-color: hsl(var(--warning) / 0.16);
-}
-:root[data-theme="dark"] .bg-emerald-50,
-:root[data-theme="dark"] .bg-emerald-100 {
-  background-color: hsl(var(--success) / 0.16);
-}
-:root[data-theme="dark"] .bg-blue-100,
-:root[data-theme="dark"] .bg-indigo-50 {
-  background-color: hsl(var(--brand) / 0.18);
-}
-:root[data-theme="dark"] .text-slate-600,
-:root[data-theme="dark"] .text-slate-700 {
-  color: hsl(var(--body));
-}
-:root[data-theme="dark"] .text-amber-700,
-:root[data-theme="dark"] .text-amber-800 {
-  color: hsl(var(--warning-ink));
-}
-:root[data-theme="dark"] .text-emerald-700,
-:root[data-theme="dark"] .text-emerald-800 {
-  color: hsl(var(--success-ink));
-}
-:root[data-theme="dark"] .text-blue-800 {
-  color: hsl(var(--brand));
-}
-:root[data-theme="dark"] .border-slate-200\/80 {
-  border-color: hsl(var(--line));
-}
-:root[data-theme="dark"] .border-amber-200\/70,
-:root[data-theme="dark"] .border-amber-300 {
-  border-color: hsl(var(--warning) / 0.35);
-}
-:root[data-theme="dark"] .border-emerald-200\/70,
-:root[data-theme="dark"] .border-emerald-300 {
-  border-color: hsl(var(--success) / 0.35);
 }
 
 /* Hidden panels retain React drafts but never participate in focus or layout. */
