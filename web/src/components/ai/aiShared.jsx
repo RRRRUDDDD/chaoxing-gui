@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import Button from '../ui/Button';
+import { useEffect, useRef, useState } from 'react';
+import BaseConfirmDialog from '../ui/ConfirmDialog';
 import {
   X, Check, Copy, AlertTriangle, CheckCircle2, Info, Wrench, XCircle, ExternalLink, Loader2, Square,
 } from 'lucide-react';
@@ -13,11 +13,11 @@ export const QUESTION_TYPE_OPTIONS = [
 ];
 
 export const QUESTION_TYPE_META = {
-  single: { label: '单选题', cls: 'bg-brand-soft text-brand border-brand/15' },
-  multiple: { label: '多选题', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200/70' },
-  judgement: { label: '判断题', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/70' },
-  completion: { label: '填空题', cls: 'bg-amber-50 text-amber-800 border-amber-200/70' },
-  short: { label: '简答题', cls: 'bg-slate-100 text-slate-700 border-slate-200/80' },
+  single: { label: '单选题', cls: 'bg-brand-soft text-brand border-brand/20' },
+  multiple: { label: '多选题', cls: 'bg-accent-soft text-accent-ink border-accent/25' },
+  judgement: { label: '判断题', cls: 'bg-success-soft text-success-ink border-success/25' },
+  completion: { label: '填空题', cls: 'bg-warning-soft text-warning-ink border-warning/25' },
+  short: { label: '简答题', cls: 'bg-soft text-body border-line' },
 };
 
 export function getQuestionTypeMeta(type) {
@@ -120,27 +120,36 @@ export function CopyButton({ text, label = '复制', copiedLabel = '已复制', 
 }
 
 export function ModalDialog({ open, onClose, title, subtitle, maxWidth = 'max-w-xl', children }) {
+  const panelRef = useRef(null);
+
   useEffect(() => {
     if (!open) return undefined;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') onClose?.();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm animate-fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/55 p-4 backdrop-blur-[2px] animate-fade-in"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
       role="dialog"
       aria-modal="true"
     >
-      <div className={`max-h-[90vh] w-full ${maxWidth} flex flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-lift animate-pop-in`}>
+      <div
+        ref={panelRef}
+        className={`max-h-[90vh] w-full ${maxWidth} flex flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-lift animate-pop-in`}
+      >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0">
             <h3 className="text-base font-semibold text-ink">{title}</h3>
@@ -150,7 +159,7 @@ export function ModalDialog({ open, onClose, title, subtitle, maxWidth = 'max-w-
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="rounded-lg p-1.5 text-faint transition hover:bg-soft hover:text-ink"
+            className="rounded-lg p-1.5 text-faint transition-colors hover:bg-soft hover:text-ink focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20"
           >
             <X className="h-4 w-4" />
           </button>
@@ -174,32 +183,24 @@ export function ConfirmDialog({
   onCancel,
 }) {
   return (
-    <ModalDialog open={open} onClose={loading ? undefined : onCancel} title={title} maxWidth="max-w-md">
-      <div className="space-y-4">
-        {description && <p className="text-sm leading-relaxed text-body">{description}</p>}
-        {extraOption}
-        <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={loading}>
-            {cancelText}
-          </Button>
-          <Button
-            type="button"
-            variant={destructive ? 'destructive' : 'default'}
-            size="sm"
-            onClick={onConfirm}
-            disabled={loading}
-          >
-            {loading ? '处理中...' : confirmText}
-          </Button>
-        </div>
-      </div>
-    </ModalDialog>
+    <BaseConfirmDialog
+      open={open}
+      title={title}
+      message={description}
+      confirmLabel={confirmText}
+      cancelLabel={cancelText}
+      variant={destructive ? 'danger' : 'warning'}
+      loading={loading}
+      extraOption={extraOption}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
   );
 }
 
 export function EmptyState({ icon: Icon, title, description, action }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-white/70 px-6 py-14 text-center">
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line bg-surface/70 px-6 py-14 text-center">
       {Icon && (
         <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-soft text-faint">
           <Icon className="h-6 w-6" aria-hidden="true" />
@@ -220,10 +221,10 @@ export function ToastViewport({ toasts, onDismiss }) {
         const isErr = t.type === 'error';
         const isOk = t.type === 'success';
         const cls = isErr
-          ? 'border-danger/30 bg-white text-danger shadow-lift'
+          ? 'border-danger/30 bg-surface text-danger shadow-lift'
           : isOk
-            ? 'border-success/30 bg-white text-success-ink shadow-lift'
-            : 'border-line bg-white text-ink shadow-lift';
+            ? 'border-success/30 bg-surface text-success-ink shadow-lift'
+            : 'border-line bg-surface text-ink shadow-lift';
         const Icon = isErr ? AlertTriangle : isOk ? CheckCircle2 : Info;
         return (
           <div
@@ -281,7 +282,7 @@ export function AgentLiveProgressCard({ progress, enableTools = true, onCancel }
         : 'AI 助教正在结合你的学习上下文思考...';
 
   return (
-    <div className="w-full max-w-md space-y-2 rounded-2xl border border-brand/25 bg-white px-3.5 py-3 text-xs shadow-xs animate-fade-in">
+    <div className="w-full max-w-md space-y-2 rounded-xl border border-brand/25 bg-surface px-3.5 py-3 text-xs shadow-card animate-fade-in">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 text-ink">
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" />
@@ -360,7 +361,7 @@ export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
   );
 
   return (
-    <div className="mb-2.5 space-y-1.5 rounded-xl border border-line bg-white p-2.5 text-xs">
+    <div className="mb-2.5 space-y-1.5 rounded-xl bg-surface p-2.5 text-xs ring-1 ring-inset ring-line/80">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-body">
         <span className="inline-flex items-center gap-1.5 text-brand">
           <Wrench className="h-3 w-3" aria-hidden="true" />
@@ -407,7 +408,7 @@ export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
         {toolCalls.map((tc, idx) => (
           <details
             key={tc.id || idx}
-            className="rounded-lg border border-line/80 bg-canvas/70 px-2.5 py-1.5"
+            className="rounded-lg bg-soft/60 px-2.5 py-1.5"
           >
             <summary className="flex cursor-pointer items-center justify-between gap-2 text-[11px]">
               <span className="flex min-w-0 items-center gap-1.5">
@@ -429,15 +430,15 @@ export function AgentToolCallsBlock({ toolCalls, onViewProgress, onNavigate }) {
               {tc.arguments && Object.keys(tc.arguments).length > 0 && (
                 <div>
                   <p className="mb-0.5 text-[10px] font-medium text-faint">参数</p>
-                  <pre className="max-h-28 overflow-auto rounded-md border border-line bg-white p-1.5 font-mono text-[10px] text-body">
+                  <pre className="max-h-28 overflow-auto rounded-md bg-surface p-2 font-mono text-[11px] text-body ring-1 ring-inset ring-line/70">
                     {JSON.stringify(tc.arguments, null, 2)}
                   </pre>
                 </div>
               )}
               {tc.resultPreview && (
                 <div>
-                  <p className="mb-0.5 text-[10px] font-medium text-faint">返回摘要</p>
-                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-white p-1.5 font-mono text-[10px] text-faint">
+                  <p className="mb-0.5 text-[11px] font-medium text-faint">返回摘要</p>
+                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-surface p-2 font-mono text-[11px] text-faint ring-1 ring-inset ring-line/70">
                     {tc.resultPreview}
                   </pre>
                 </div>

@@ -32,7 +32,7 @@ function CodeCopyButton({ text }) {
     <button
       type="button"
       onClick={handleCopy}
-      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
+      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-terminal-muted transition-colors hover:bg-terminal-border hover:text-terminal-ink"
     >
       {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
       {copied ? '已复制' : '复制'}
@@ -177,8 +177,8 @@ export function MarkdownContent({ content, className = '', compact = false }) {
           const lang = firstNl >= 0 ? inner.slice(0, firstNl).trim() : '';
           const code = firstNl >= 0 ? inner.slice(firstNl + 1) : inner;
           return (
-            <div key={sIdx} className="overflow-hidden rounded-xl border border-line bg-slate-900 text-slate-100">
-              <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-[11px] text-slate-400">
+            <div key={sIdx} className="overflow-hidden rounded-xl border border-terminal-border bg-terminal text-terminal-ink">
+              <div className="flex items-center justify-between border-b border-terminal-border px-3 py-1.5 text-[11px] text-terminal-muted">
                 <span className="font-mono">{lang || 'code'}</span>
                 <CodeCopyButton text={code} />
               </div>
@@ -212,7 +212,7 @@ export function MarkdownContent({ content, className = '', compact = false }) {
                         className={`mt-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[10px] ${
                           item.checked
                             ? 'border-brand bg-brand text-white'
-                            : 'border-line bg-white text-transparent'
+                            : 'border-line bg-surface text-transparent'
                         }`}
                       >
                         ✓
@@ -272,7 +272,7 @@ export function MarkdownContent({ content, className = '', compact = false }) {
             }
             lIdx -= 1;
             blocks.push(
-              <div key={`tbl-${blocks.length}`} className="my-1.5 overflow-x-auto rounded-xl border border-line bg-white">
+              <div key={`tbl-${blocks.length}`} className="my-1.5 overflow-x-auto rounded-xl border border-line bg-surface">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-line bg-canvas/80 text-ink">

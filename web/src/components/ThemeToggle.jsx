@@ -17,7 +17,7 @@ export function ThemeToggle({ compact = true, className = '' }) {
         role="group"
         aria-label="外观主题"
         className={cn(
-          'inline-flex items-center rounded-lg border border-line bg-soft/80 p-0.5',
+          'inline-flex items-center rounded-lg border border-line/80 bg-soft/80 p-0.5',
           className,
         )}
       >
@@ -33,9 +33,9 @@ export function ThemeToggle({ compact = true, className = '' }) {
               onClick={() => setPreference(value)}
               className={cn(
                 'inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-150',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40',
+                'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20',
                 active
-                  ? 'bg-surface text-brand shadow-card'
+                  ? 'bg-surface text-brand shadow-xs'
                   : 'text-faint hover:text-ink',
               )}
             >
