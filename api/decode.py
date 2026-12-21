@@ -505,6 +505,37 @@ def _is_dowork_question(div_tag) -> bool:
     )
 
 
+_EDITABLE_WORK_CONTROLS = (
+    '[name="answerwqbid"], #answerwqbid, '
+    ':is(.singleQuesId textarea, .singleQuesId input, form [name^="answer"])'
+    ':not([type="hidden"]):not([disabled]):not([readonly])'
+)
+_SUBMITTED_WORK_BADGES = frozenset({"已提交", "已交卷", "已提交，待批阅", "已提交待批阅"})
+_SUBMITTED_SCORE_RE = re.compile(r"本次成绩[:：]?\d+(?:\.\d+)?分")
+_SUBMITTED_ATTEMPT_RE = re.compile(r"第\d+次作答")
+
+
+def _submitted_work_status(soup: BeautifulSoup) -> Optional[str]:
+    """识别已交卷的只读章节测验结果页；存在可编辑答题控件时返回 None。"""
+    if soup.select_one(_EDITABLE_WORK_CONTROLS) is not None:
+        return None
+
+    compact_text = re.sub(r"\s+", "", soup.get_text())
+    has_attempt = _SUBMITTED_ATTEMPT_RE.search(compact_text) is not None
+    has_my_answer = "我的答案" in compact_text
+
+    if _SUBMITTED_SCORE_RE.search(compact_text) and (has_attempt or has_my_answer):
+        return "已出成绩"
+    if has_my_answer and "正确答案" in compact_text:
+        return "已批阅"
+    if (has_attempt or has_my_answer or "章节测验" in compact_text) and any(
+        re.sub(r"\s+", "", text) in _SUBMITTED_WORK_BADGES
+        for text in soup.stripped_strings
+    ):
+        return "已提交"
+    return None
+
+
 def decode_questions_info(html_content: str) -> Dict[str, Any]:
     """
     解析题目信息，提取表单数据和问题列表
@@ -516,7 +547,13 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
         包含表单数据和问题列表的字典
     """
     soup = BeautifulSoup(html_content, "lxml")
+    submitted_status = _submitted_work_status(soup)
+    if submitted_status:
+        return {"submitted_status": submitted_status, "questions": []}
+
     form_tag = soup.find("form", id="submitForm") or soup.find("form")
+    if form_tag is None:
+        return {"questions": []}
     form_data = _extract_form_data(soup, form_tag=form_tag)
     
     # Reuse the soup already built for this page instead of parsing it again.

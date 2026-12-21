@@ -945,7 +945,9 @@ class Chaoxing:
                 with self.session_manager.context():
                     questions = decode_questions_info(_resp.text)
 
-                if _resp.status_code == 200 and questions.get("questions"):
+                if _resp.status_code == 200 and (
+                    questions.get("submitted_status") or questions.get("questions")
+                ):
                     return (_resp, questions)
 
                 logger.warning(
@@ -1379,6 +1381,14 @@ class Chaoxing:
 
             if _is_cancelled(cancel_check) or redo_resp is None or not retry_form:
                 return result
+            if retry_form.get("submitted_status"):
+                logger.warning(
+                    "第 {}/{} 次自动重做拉取到的仍是已提交只读页（{}），停止自动重做",
+                    retry_idx,
+                    max_retries,
+                    retry_form.get("submitted_status"),
+                )
+                return result
 
             retry_q_list = list(retry_form["questions"])
             ready = self._fill_retry_questions(
@@ -1469,6 +1479,14 @@ class Chaoxing:
 
         if _is_cancelled(cancel_check) or final_resp is None or not questions:
             return StudyResult.SKIPPED
+        submitted_status = questions.get("submitted_status")
+        if submitted_status:
+            logger.info(
+                "章节测验 {} 为只读结果页（{}），视为已提交并跳过",
+                _job.get("jobid", ""),
+                submitted_status,
+            )
+            return StudyResult.SUCCESS
         origin_html = final_resp.text  # 用于配合输出网页源码, 帮助修复#391错误
 
         # 搜题（优先使用支持分批查询的混合题库，兼容旧单题题库）

@@ -19,7 +19,7 @@ from api.ai.prompts import extract_batch_answers_from_output
 from api.ai.voting import call_model_with_correction
 from api.answer_check import match_answer
 from api.base import Account, Chaoxing, StudyResult
-from api.decode import decode_course_card
+from api.decode import decode_course_card, decode_questions_info
 from api.exceptions import InputFormatError
 from api.study_runner import ChapterResult, filter_courses, process_chapter
 
@@ -328,6 +328,152 @@ class VideoAndVariantNormalizationTests(unittest.TestCase):
         self.assertEqual(match_answer("风景如画", question).answer, "A")
         self.assertEqual(match_answer("门庭若市", question).answer, "B")
         self.assertEqual(match_answer("车水马龙", question).answer, "C")
+
+
+class ReadOnlySubmittedWorkTests(unittest.TestCase):
+    """#664: detect and skip read-only submitted quiz pages instead of retrying."""
+
+    def test_decode_identifies_scored_graded_and_submitted_readonly_pages(self):
+        cases = [
+            (
+                "已出成绩",
+                "<html><body><div>第 1 次作答</div><div>本次成绩： 92.5 分</div></body></html>",
+            ),
+            (
+                "已批阅",
+                "<html><body><div class='mark'>我的答案：A</div><div>正确答案：A</div></body></html>",
+            ),
+            (
+                "已提交",
+                "<html><body><h3>章节测验</h3><span>已提交，\n  待批阅</span></body></html>",
+            ),
+        ]
+        for expected_status, html in cases:
+            with self.subTest(expected_status=expected_status):
+                parsed = decode_questions_info(html)
+                self.assertEqual(parsed, {"submitted_status": expected_status, "questions": []})
+
+    def test_readonly_and_disabled_controls_still_detected_as_submitted(self):
+        html = """
+        <html><body>
+          <form>
+            <div class="singleQuesId" data="1">
+              <input type="text" name="answer1" value="A" disabled>
+              <textarea name="answer2" readonly>文本</textarea>
+              <input type="hidden" name="answer3" value="B">
+            </div>
+            <div>我的答案：A</div>
+            <div>正确答案：A</div>
+          </form>
+        </body></html>
+        """
+        parsed = decode_questions_info(html)
+        self.assertEqual(parsed, {"submitted_status": "已批阅", "questions": []})
+
+    def test_editable_controls_or_answerwqbid_prevent_false_positive(self):
+        editable_with_input = """
+        <form>
+          <div class="singleQuesId" data="101">
+            <div class="TiMu" data="0"></div>
+            <div class="Zy_TItle">下列关于“我的答案”与“正确答案”的说法正确的是？</div>
+            <ul><li aria-label="A. 选项A选择"></li></ul>
+            <input type="radio" name="answer101" value="A">
+          </div>
+        </form>
+        """
+        parsed_input = decode_questions_info(editable_with_input)
+        self.assertNotIn("submitted_status", parsed_input)
+        self.assertEqual(len(parsed_input["questions"]), 1)
+
+        editable_with_wqbid = """
+        <form>
+          <input type="hidden" name="answerwqbid" value="102,">
+          <div class="singleQuesId" data="102">
+            <div class="TiMu" data="0"></div>
+            <div class="Zy_TItle">本次成绩：100分，我的答案是什么？</div>
+            <ul><li aria-label="A. 选项A选择"></li></ul>
+          </div>
+        </form>
+        """
+        parsed_wqbid = decode_questions_info(editable_with_wqbid)
+        self.assertNotIn("submitted_status", parsed_wqbid)
+        self.assertEqual(len(parsed_wqbid["questions"]), 1)
+
+    def test_non_form_non_submitted_page_returns_empty_questions(self):
+        parsed = decode_questions_info("<html><body><div>页面加载中</div></body></html>")
+        self.assertEqual(parsed, {"questions": []})
+
+    def test_fetch_work_page_and_study_work_skip_readonly_without_retry(self):
+        readonly_html = "<html><body><div>第2次作答</div><div>本次成绩:100分</div></body></html>"
+        fake_tiku = Mock()
+        fake_tiku.DISABLE = False
+        client = Chaoxing(account=Account("u", "p"), tiku=fake_tiku)
+        self.addCleanup(client.close)
+
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = readonly_html.encode("utf-8")
+        resp.url = "https://mooc1.chaoxing.com/mooc-ans/api/work"
+
+        session = Mock()
+        course = {"courseId": "c1", "clazzId": "cl1", "cpi": "p1"}
+        job = {"jobid": "work-123", "enc": "e1"}
+        job_info = {"knowledgeid": "k1", "ktoken": "kt1", "cpi": "p1"}
+
+        with patch.object(client.session_manager, "get_session", return_value=session), \
+             patch.object(client, "_get_past_captcha", return_value=resp) as get_page, \
+             patch.object(client, "_post_work_form") as post_form:
+            res = client.study_work(course, job, job_info)
+
+        self.assertEqual(res, StudyResult.SUCCESS)
+        self.assertEqual(get_page.call_count, 1)
+        fake_tiku.query.assert_not_called()
+        post_form.assert_not_called()
+
+    def test_failed_quiz_retry_stops_when_redo_fetches_readonly_page(self):
+        fake_tiku = Mock()
+        fake_tiku.AUTO_RETRY_ON_FAIL = True
+        fake_tiku.MAX_RETRY_ATTEMPTS = 2
+        client = Chaoxing(account=Account("u", "p"), tiku=fake_tiku)
+        self.addCleanup(client.close)
+
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = "<html><body><div>我的答案</div><div>正确答案</div></body></html>".encode("utf-8")
+        initial_result = {
+            "result_status": "confirmed",
+            "passed": False,
+            "score": 40.0,
+            "can_redo": True,
+            "remaining_redos": 2,
+            "has_question_feedback": True,
+            "questions": [{"id": "q1", "is_right": False}],
+        }
+        submitted_questions = [
+            {"id": "q1", "type": "single", "title": "Q1", "options": "A. 1\nB. 2", "answerField": {"answerq1": "A"}}
+        ]
+        course = {"courseId": "c1", "clazzId": "cl1", "cpi": "p1"}
+        job = {"jobid": "work-1"}
+
+        with patch.object(
+            client,
+            "_fetch_work_page",
+            return_value=(resp, {"submitted_status": "已批阅", "questions": []}),
+        ) as fetch_page, patch.object(client, "_post_work_form") as post_form:
+            out = client._run_failed_quiz_retries(
+                Mock(),
+                course,
+                job,
+                "https://mooc1.chaoxing.com/mooc-ans/api/work",
+                {},
+                submitted_questions,
+                initial_result,
+                None,
+            )
+
+        self.assertIs(out, initial_result)
+        fetch_page.assert_called_once()
+        post_form.assert_not_called()
 
 
 if __name__ == "__main__":
