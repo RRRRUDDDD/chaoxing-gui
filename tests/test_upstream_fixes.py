@@ -6,11 +6,10 @@ import json
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import requests
 
-import main
 from api.ai import llm as ai_llm
 from api.ai.batch_solver import solve_text_batch
 from api.ai.engine import AIEngine

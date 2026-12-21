@@ -21,7 +21,7 @@ from api.faceqr import (
 )
 from api.session import HTTP_TIMEOUT
 from api.study_runner import ChapterResult, process_chapter, process_job
-from api.task_state import TaskNotFound, TaskStore
+from api.task_state import TaskStore
 
 
 class FaceQrParserTests(unittest.TestCase):

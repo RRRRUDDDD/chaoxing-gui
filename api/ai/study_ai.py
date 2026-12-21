@@ -13,7 +13,7 @@ from api.ai.db import AIDB
 from api.ai.forgetting import utc_now_iso
 from api.ai.llm import ModelCallError, call_model
 from api.ai.study_services import (
-    check_practice_answer,
+    check_practice_answer as check_practice_answer,
     explain_question_with_ai as _explain_question_with_ai,
     generate_study_graph_with_ai as _generate_study_graph_with_ai,
     resolve_model_or_raise as _resolve_model_or_raise,
