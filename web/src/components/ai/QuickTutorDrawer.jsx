@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import Button from '../ui/Button';
 import Select from '../ui/Select';
 import { aiApi } from '../../api/aiApi';
 import {
@@ -7,16 +6,15 @@ import {
   CopyButton,
   AgentToolCallsBlock,
   AgentLiveProgressCard,
-  SlashCommandMenu,
   ToastViewport,
 } from './aiShared';
-import { MAX_ATTACHED_IMAGES } from './imageUtils';
+import ChatComposer from './ChatComposer';
 import QuestionEditorModal from './question-bank/QuestionEditorModal';
 import { useAgentChat } from './useAgentChat';
 import {
-  X, Send, Sparkles, Database, AlertTriangle, BrainCircuit,
-  BookmarkPlus, Maximize2, MessageSquarePlus, CornerDownLeft, Bot,
-  RotateCcw, Square, ImagePlus, ShieldCheck, Pencil, Trash2,
+  X, Sparkles, Database, AlertTriangle, BrainCircuit,
+  BookmarkPlus, Maximize2, MessageSquarePlus, Bot,
+  RotateCcw, ImagePlus, ShieldCheck, Pencil, Trash2,
 } from 'lucide-react';
 
 function buildDrawerQuickActions(chaoxingContext) {
@@ -134,7 +132,6 @@ export default function QuickTutorDrawer({
 
   const endRef = useRef(null);
   const textareaRef = useRef(null);
-  const fileInputRef = useRef(null);
   const [prevReqTs, setPrevReqTs] = useState(null);
   const handledAutoSendRef = useRef(null);
 
@@ -648,95 +645,22 @@ export default function QuickTutorDrawer({
         </div>
 
         {/* 输入框 */}
-        <form
-          onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
-          className="border-t border-line bg-surface p-3"
-        >
-          {!sending && (
-            <SlashCommandMenu
-              items={slashMatches}
-              onSelect={(item) => handleSelectSlashCommand(item, { autoSend: true })}
-            />
-          )}
-          {attachedImages.length > 0 && (
-            <div className="mb-2 flex flex-wrap items-center gap-1.5">
-              {attachedImages.map((img) => (
-                <div key={img.id} className="relative h-12 w-12 overflow-hidden rounded-lg border border-line bg-canvas">
-                  <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
-                  <button
-                    type="button"
-                    onClick={() => setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))}
-                    aria-label={`移除图片 ${img.name}`}
-                    className="absolute right-0.5 top-0.5 rounded-full bg-scrim/75 p-0.5 text-white hover:bg-danger"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-              ))}
-              <span className="text-[10px] text-faint tnum">
-                {attachedImages.length}/{MAX_ATTACHED_IMAGES} 张
-              </span>
-            </div>
-          )}
-          <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/60 p-2 focus-within:border-brand focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/15">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files?.length) {
-                  void handleAttachFiles(e.target.files);
-                  e.target.value = '';
-                }
-              }}
-            />
-            <button
-              type="button"
-              disabled={sending || attachedImages.length >= MAX_ATTACHED_IMAGES}
-              onClick={() => fileInputRef.current?.click()}
-              title={`上传题目截图（最多 ${MAX_ATTACHED_IMAGES} 张，支持 Ctrl+V 粘贴）`}
-              aria-label="上传题目截图"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-faint transition hover:bg-soft hover:text-brand disabled:opacity-40"
-            >
-              <ImagePlus className="h-4 w-4" />
-            </button>
-            <textarea
-              ref={textareaRef}
-              rows={2}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onPaste={handlePaste}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
-                  e.preventDefault();
-                  if (slashMatches.length === 1 && draft.trim().toLowerCase() === slashMatches[0].cmd) {
-                    handleSelectSlashCommand(slashMatches[0], { autoSend: true });
-                    return;
-                  }
-                  void sendMessage();
-                }
-              }}
-              placeholder={enableTools ? '发问、键入 / 快捷指令、粘贴截图（Ctrl+V）或下达学习通指令...' : '继续追问或粘贴题目截图（Enter 发送，Shift+Enter 换行）...'}
-              disabled={sending}
-              className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent px-1.5 py-1 text-xs leading-relaxed text-ink placeholder:text-faint focus:outline-none"
-            />
-            {sending ? (
-              <Button type="button" variant="destructive" size="sm" onClick={handleStopGeneration} className="shrink-0" title="停止生成">
-                <Square className="h-3 w-3 fill-current" />
-              </Button>
-            ) : (
-              <Button type="submit" size="sm" disabled={!draft.trim() && attachedImages.length === 0} className="shrink-0">
-                <Send className="h-3.5 w-3.5" />
-              </Button>
-            )}
-          </div>
-          <p className="mt-1 flex items-center gap-1 px-1 text-[10px] text-faint">
-            <CornerDownLeft className="h-3 w-3" />
-            Enter 发送 · / 快捷指令 · Ctrl+V 粘贴截图 · Esc 关闭抽屉
-          </p>
-        </form>
+        <ChatComposer
+          compact
+          draft={draft}
+          onDraftChange={setDraft}
+          onSubmit={() => void sendMessage()}
+          onStop={handleStopGeneration}
+          sending={sending}
+          enableTools={enableTools}
+          attachedImages={attachedImages}
+          onAttachFiles={handleAttachFiles}
+          onRemoveImage={(id) => setAttachedImages((prev) => prev.filter((item) => item.id !== id))}
+          onPaste={handlePaste}
+          slashMatches={slashMatches}
+          onSelectSlashCommand={handleSelectSlashCommand}
+          textareaRef={textareaRef}
+        />
       </div>
 
       <QuestionEditorModal

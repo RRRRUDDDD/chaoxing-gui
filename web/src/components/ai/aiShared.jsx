@@ -441,35 +441,48 @@ export function AgentLiveProgressCard({ progress, enableTools = true, onCancel, 
   );
 }
 
-export function SlashCommandMenu({ items, onSelect }) {
+export function SlashCommandMenu({ items, onSelect, activeIndex = -1, onHoverIndex }) {
   if (!Array.isArray(items) || items.length === 0) return null;
   return (
     <div
       role="listbox"
       aria-label="斜杠快捷指令"
-      className="mb-2 overflow-hidden rounded-xl border border-brand/25 bg-surface shadow-card animate-fade-in"
+      className="mb-2 overflow-hidden rounded-2xl border border-line bg-surface shadow-lift animate-fade-in"
     >
-      <div className="border-b border-line/70 bg-canvas/60 px-3 py-1.5 text-[10px] font-medium text-faint">
-        快捷斜杠指令 · 点击立即发送
+      <div className="flex items-center justify-between border-b border-line/70 bg-canvas/70 px-3.5 py-1.5 text-[10px] font-medium text-faint">
+        <span>快捷斜杠指令 · 点击或回车立即执行</span>
+        <span className="hidden sm:inline">↑↓ 选择 · Esc 取消</span>
       </div>
       <div className="divide-y divide-line/60">
-        {items.map((item) => (
-          <button
-            key={item.cmd}
-            type="button"
-            role="option"
-            aria-selected={false}
-            onClick={() => onSelect?.(item)}
-            className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition hover:bg-brand-soft/40"
-          >
-            <div className="min-w-0">
-              <span className="font-mono font-semibold text-brand">{item.cmd}</span>
-              <span className="ml-2 font-medium text-ink">{item.label}</span>
-              <p className="mt-0.5 truncate text-[11px] text-faint">{item.description}</p>
-            </div>
-            <span className="shrink-0 rounded-md bg-soft px-1.5 py-0.5 text-[10px] text-faint">执行</span>
-          </button>
-        ))}
+        {items.map((item, idx) => {
+          const isActive = idx === activeIndex;
+          return (
+            <button
+              key={item.cmd}
+              type="button"
+              role="option"
+              aria-selected={isActive}
+              onMouseEnter={() => onHoverIndex?.(idx)}
+              onClick={() => onSelect?.(item)}
+              className={`flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-xs transition ${
+                isActive ? 'bg-brand-soft/65' : 'hover:bg-brand-soft/35'
+              }`}
+            >
+              <div className="min-w-0">
+                <span className="font-mono font-semibold text-brand">{item.cmd}</span>
+                <span className="ml-2 font-medium text-ink">{item.label}</span>
+                <p className="mt-0.5 truncate text-[11px] text-faint">{item.description}</p>
+              </div>
+              <span
+                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                  isActive ? 'bg-brand text-white' : 'bg-soft text-faint'
+                }`}
+              >
+                执行
+              </span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

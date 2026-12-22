@@ -184,6 +184,30 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* 现代自适应多行输入框：优先使用原生 field-sizing: content，旧内核自动由组件脚本降级 */
+  .chat-composer-textarea {
+    field-sizing: content;
+    height: auto;
+  }
+
+  /* 精致键盘快捷键提示标签 */
+  .kbd-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 18px;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid hsl(var(--line));
+    background-color: hsl(var(--canvas));
+    color: hsl(var(--body));
+    font-family: theme('fontFamily.mono');
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: 0 1px 0 hsl(var(--line) / 0.85);
+  }
+
   /* 全局细滚动条：标准属性优先，旧内核在 @supports not 中平滑降级。 */
   * {
     scrollbar-width: thin;

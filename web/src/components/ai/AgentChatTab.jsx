@@ -8,15 +8,14 @@ import {
   ConfirmDialog,
   AgentToolCallsBlock,
   AgentLiveProgressCard,
-  SlashCommandMenu,
 } from './aiShared';
-import { MAX_ATTACHED_IMAGES } from './imageUtils';
+import ChatComposer from './ChatComposer';
 import QuestionEditorModal from './question-bank/QuestionEditorModal';
 import { exportSessionMarkdown, useAgentChat } from './useAgentChat';
 import {
-  MessageSquarePlus, Trash2, Send, Sparkles, Database,
-  AlertTriangle, BrainCircuit, BookmarkPlus, CornerDownLeft, Bot,
-  RotateCcw, Pencil, Check, X, Search, Eraser, Cpu, Square, ImagePlus, ShieldCheck, Download,
+  MessageSquarePlus, Trash2, Sparkles, Database,
+  AlertTriangle, BrainCircuit, BookmarkPlus, Bot,
+  RotateCcw, Pencil, Check, X, Search, Eraser, Cpu, ImagePlus, ShieldCheck, Download,
 } from 'lucide-react';
 
 function buildQuickPrompts(chaoxingContext) {
@@ -158,7 +157,6 @@ export default function AgentChatTab({
   const [confirmClear, setConfirmClear] = useState(false);
   const endRef = useRef(null);
   const textareaRef = useRef(null);
-  const fileInputRef = useRef(null);
   const [prevIntentTs, setPrevIntentTs] = useState(intent?._ts || null);
   const handledEffectIntentRef = useRef(null);
   const syncedVerRef = useRef(dataVersion);
@@ -271,14 +269,6 @@ export default function AgentChatTab({
     endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [visibleMessages.length, pendingUserMsg, liveProgress?.toolCalls?.length, liveProgress?.streamContent]);
 
-  // Auto-resize composer textarea
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(160, Math.max(42, el.scrollHeight))}px`;
-  }, [draft]);
-
   const handleNewSession = async () => {
     try {
       const created = await aiApi.createAgentSession('新对话');
@@ -352,17 +342,6 @@ export default function AgentChatTab({
       );
     } catch (err) {
       setErrorMsg(err?.message || '导出笔记失败');
-    }
-  };
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
-      e.preventDefault();
-      if (slashMatches.length === 1 && draft.trim().toLowerCase() === slashMatches[0].cmd) {
-        handleSelectSlashCommand(slashMatches[0], { autoSend: true });
-        return;
-      }
-      void sendMessage();
     }
   };
 
@@ -821,91 +800,21 @@ export default function AgentChatTab({
           </div>
 
           {/* 多行自适应输入区 */}
-          <form
-            onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
-            className="border-t border-line bg-surface p-3"
-          >
-            {!sending && (
-              <SlashCommandMenu
-                items={slashMatches}
-                onSelect={(item) => handleSelectSlashCommand(item, { autoSend: true })}
-              />
-            )}
-            {attachedImages.length > 0 && (
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                {attachedImages.map((img) => (
-                  <div key={img.id} className="group relative h-14 w-14 overflow-hidden rounded-lg border border-line bg-canvas">
-                    <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
-                    <button
-                      type="button"
-                      onClick={() => setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))}
-                      aria-label={`移除图片 ${img.name}`}
-                      className="absolute right-0.5 top-0.5 rounded-full bg-scrim/75 p-0.5 text-white transition hover:bg-danger"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
-                <span className="text-[10px] text-faint tnum">
-                  已附带 {attachedImages.length}/{MAX_ATTACHED_IMAGES} 张截图
-                </span>
-              </div>
-            )}
-            <div className="flex items-end gap-2 rounded-xl border border-line bg-canvas/60 p-2 focus-within:border-brand focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/15">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    void handleAttachFiles(e.target.files);
-                    e.target.value = '';
-                  }
-                }}
-              />
-              <button
-                type="button"
-                disabled={sending || attachedImages.length >= MAX_ATTACHED_IMAGES}
-                onClick={() => fileInputRef.current?.click()}
-                title={`上传题目截图（最多 ${MAX_ATTACHED_IMAGES} 张，也支持 Ctrl+V 直接粘贴）`}
-                aria-label="上传题目截图"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-faint transition hover:bg-soft hover:text-brand disabled:opacity-40"
-              >
-                <ImagePlus className="h-4 w-4" />
-              </button>
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={handleKeyDown}
-                onPaste={handlePaste}
-                placeholder={enableTools ? '输入题目、键入 / 呼出快捷指令、粘贴截图（Ctrl+V）或下达学习通指令...' : '输入题目、粘贴截图（Ctrl+V）或复习需求（Enter 发送，Shift+Enter 换行）...'}
-                disabled={sending}
-                className="max-h-40 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-ink placeholder:text-faint focus:outline-none"
-              />
-              {sending ? (
-                <Button type="button" variant="destructive" size="sm" onClick={handleStopGeneration} className="shrink-0">
-                  <Square className="h-3 w-3 fill-current" />
-                  停止
-                </Button>
-              ) : (
-                <Button type="submit" size="sm" disabled={!draft.trim() && attachedImages.length === 0} className="shrink-0">
-                  <Send className="h-3.5 w-3.5" />
-                  发送
-                </Button>
-              )}
-            </div>
-            <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-faint">
-              <span className="inline-flex items-center gap-1">
-                <CornerDownLeft className="h-3 w-3" />
-                Enter 发送 · / 快捷指令 · Ctrl+V 粘贴题目截图
-              </span>
-              {draft.length > 0 && <span className="tnum">{draft.length} 字</span>}
-            </div>
-          </form>
+          <ChatComposer
+            draft={draft}
+            onDraftChange={setDraft}
+            onSubmit={() => void sendMessage()}
+            onStop={handleStopGeneration}
+            sending={sending}
+            enableTools={enableTools}
+            attachedImages={attachedImages}
+            onAttachFiles={handleAttachFiles}
+            onRemoveImage={(id) => setAttachedImages((prev) => prev.filter((item) => item.id !== id))}
+            onPaste={handlePaste}
+            slashMatches={slashMatches}
+            onSelectSlashCommand={handleSelectSlashCommand}
+            textareaRef={textareaRef}
+          />
         </div>
       </div>
 
