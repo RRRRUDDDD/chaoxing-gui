@@ -49,6 +49,7 @@ VISITS_URL = "https://stat2-ans.chaoxing.com/stat2/study-pv/chart"
 STAT_INDEX_URL = "https://stat2-ans.chaoxing.com/study-data/index"
 STAT_TIME_URL = "https://stat2-ans.chaoxing.com/stat2/task/s/index"
 VIDEO_REFERER = "https://mooc1.chaoxing.com/ananas/modules/video/index.html"
+AUDIO_REFERER = "https://mooc1.chaoxing.com/ananas/modules/audio/index_new.html"
 READ_POINT_URL = "https://data-xxt.aichaoxing.com/analysis/ac_mark"
 READ_POINT_SALT = "NrRzLDpWB2JkeodIVAn4"
 READ_HEARTBEAT_SECONDS = 30
@@ -366,6 +367,7 @@ class CourseTools:
             return None
         object_id = self._object_id(attachment)
         job_id = self._job_id(attachment)
+        mid = _scalar(attachment.get("mid")) or _scalar(prop.get("mid"))
         if kind == "audio" or module == "insertaudio":
             kind = "audio"
         elif kind == "video" or module == "insertvideo":
@@ -390,7 +392,7 @@ class CourseTools:
             "course_id": str(course["courseId"]), "course_title": _scalar(course.get("title")),
             "chapter_id": chapter["id"], "chapter_title": chapter["title"],
             "name": name, "kind": kind, "downloadable": bool(object_id),
-            "watchable": bool(kind == "video" and object_id and job_id),
+            "watchable": bool(kind in {"video", "audio"} and object_id and (job_id or mid)),
             "readable": bool((kind == "read" and job_id) or (kind == "document" and object_id)),
             "_attachment": deepcopy(attachment),
             # 本资源接管该对象：scan_course 传入的是整页共享的一份副本，
@@ -635,32 +637,41 @@ class CourseTools:
             raise ValueError("资源没有可用的文件标识")
         return attachment, defaults, object_id
 
-    def _media_status(self, object_id):
+    def _media_status(self, object_id, *, kind="video"):
+        referer = AUDIO_REFERER if kind == "audio" else VIDEO_REFERER
         result = self._json(
             "get", STATUS_URL + quote(object_id, safe=""), "媒体状态",
             params={"k": self.chaoxing.get_fid() or "", "flag": "normal", "_dc": int(time.time() * 1000)},
-            headers={"Referer": VIDEO_REFERER},
+            headers={"Referer": referer},
         )
         if str(result.get("status", "")).lower() not in _SUCCESS:
             raise RuntimeError("媒体尚未就绪或没有访问权限")
         return result
 
-    def watch_video(self, course, resource, seconds, on_progress=None):
+    def watch_video(self, course, resource, seconds=None, on_progress=None, *, full_duration=False, speed=1.0):
         self._check_cancelled()
-        requested = _number(seconds)
-        if not 0 < requested <= 86400:
-            raise ValueError("视频时长必须大于零且不超过 24 小时")
-        target = round(requested * 1000)
-        if target < 1:
-            raise ValueError("视频时长不能小于一毫秒")
+        speed_val = _number(speed)
+        if not 1.0 <= speed_val <= 2.0:
+            raise ValueError("播放倍速必须在 1.0 到 2.0 之间")
+        target = None
+        if not full_duration:
+            requested = _number(seconds)
+            if not 0 < requested <= 86400:
+                raise ValueError("视频时长必须大于零且不超过 24 小时")
+            target = round(requested * 1000)
+            if target < 1:
+                raise ValueError("视频时长不能小于一毫秒")
         attachment, defaults, object_id = self._resource_parts(course, resource)
+        prop = attachment.get("property", {})
         job_id = self._job_id(attachment)
-        if resource.get("kind") != "video" or not job_id:
-            raise ValueError("该资源没有可用的视频上报参数")
+        mid = _scalar(attachment.get("mid")) or _scalar(prop.get("mid"))
+        media_kind = resource.get("kind")
+        if media_kind not in {"video", "audio"} or not (job_id or mid):
+            raise ValueError("该资源没有可用的音视频上报参数")
         user_id = _scalar(self.chaoxing.get_uid())
         if not user_id or (_scalar(defaults.get("userid")) and str(defaults["userid"]) != user_id):
             raise ValueError("视频参数不属于当前登录账号，请重新读取资源")
-        status = self._media_status(object_id)
+        status = self._media_status(object_id, kind=media_kind)
         try:
             duration = round(_number(status.get("duration")) * 1000)
         except (TypeError, ValueError):
@@ -668,11 +679,12 @@ class CourseTools:
         token = _scalar(status.get("dtoken"))
         if duration < 1 or not token:
             raise RuntimeError("媒体缺少有效时长或上报凭据")
+        if full_duration:
+            target = duration
         report = defaults.get("reportUrl") or (
             "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/" + quote(str(course["cpi"]), safe="")
         )
         url = _trusted_url(report, purpose="video").rstrip("/") + "/" + quote(token, safe="")
-        prop = attachment.get("property", {})
         other_info = _scalar(attachment.get("otherInfo")).split("&", 1)[0]
         rt = prop.get("rt")
         if not rt:
@@ -683,6 +695,8 @@ class CourseTools:
         except ValueError:
             heartbeat = 60
         heartbeat_ms = round(heartbeat * 1000)
+        dtype = "Audio" if media_kind == "audio" else "Video"
+        referer = AUDIO_REFERER if media_kind == "audio" else VIDEO_REFERER
 
         def report_progress(position, play_type):
             duration_seconds = _seconds(duration)
@@ -695,7 +709,7 @@ class CourseTools:
                 "userid": user_id, "jobid": job_id, "objectId": object_id,
                 "playingTime": _seconds(position), "duration": duration_seconds,
                 "clipTime": f"0_{duration_seconds}", "otherInfo": other_info,
-                "isdrag": play_type, "view": "pc", "dtype": "Video", "enc": enc,
+                "isdrag": play_type, "view": "pc", "dtype": dtype, "enc": enc,
                 "rt": rt, "_t": int(time.time() * 1000),
             }
             for key in ("videoFaceCaptureEnc", "attDuration", "attDurationEnc"):
@@ -712,7 +726,7 @@ class CourseTools:
                 try:
                     text = self._text(
                         "get", url, "视频时长上报", no_retry=True,
-                        params=params, headers={"Referer": VIDEO_REFERER, "Connection": "close"},
+                        params=params, headers={"Referer": referer, "Connection": "close"},
                     )
                     break
                 except _NetworkRequestError as exc:
@@ -722,13 +736,14 @@ class CourseTools:
             self._check_report(text, video=True)
 
         completed = position = 0
-        report_progress(0, 3)
+        report_progress(0, 0 if full_duration else 3)
         if callable(on_progress):
             on_progress(0, _seconds(target))
         while completed < target:
             self._check_cancelled()
             step = min(heartbeat_ms, duration - position, target - completed)
-            self._wait(step / 1000)
+            wait_seconds = (step / 1000) / speed_val
+            self._wait(wait_seconds)
             next_position = position + step
             report_progress(next_position, 4 if next_position == duration else 0)
             completed += step

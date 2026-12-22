@@ -1,286 +1,286 @@
 # -*- coding: utf-8 -*-
-"""强制刷满音视频观看时长模式 (force_video_time) 单元测试。"""
+"""合并进 video_time 工具的强制刷满音视频观看时长模式单元测试。"""
+
 import json
-import os
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import main
-from api import web_tasks
-from api.base import Chaoxing, StudyResult
-from api.decode import _process_attachment_cards, decode_course_card
-from api.study_runner import init_chaoxing, process_chapter
+from api import course_tool_tasks, web_tasks
+from api.course_tools import AUDIO_REFERER, CourseTools, VIDEO_REFERER
 from api.task_state import TaskStore
 
 
-def _sample_cards():
-    return [
-        # 已通过的任务点视频
-        {
+COURSE = {"courseId": "1001", "clazzId": "2002", "cpi": "3003", "title": "测试课程"}
+DEFAULTS = {
+    "courseId": "1001",
+    "clazzId": "2002",
+    "cpi": "3003",
+    "userid": "u-1",
+    "reportTimeInterval": 60,
+    "reportUrl": "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/3003",
+}
+
+
+class FakeResponse:
+    def __init__(self, body, status_code=200):
+        self.status_code = status_code
+        self.text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+        self.headers = {}
+        self.url = ""
+        self.closed = False
+
+    def json(self):
+        return json.loads(self.text)
+
+    def close(self):
+        self.closed = True
+
+
+def _course_page():
+    return """
+    <div class="fanyaChapterWhite">
+      <div class="chapter_unit">
+        <ul><li><div id="cur101"><a class="clicktitle">第一章</a></div></li></ul>
+      </div>
+    </div>
+    """
+
+
+def _card_page(attachments):
+    payload = {"defaults": DEFAULTS, "attachments": attachments}
+    return f"<script>mArg = {json.dumps(payload, ensure_ascii=False)};</script>"
+
+
+class VideoTimeForceFullPlaybackTests(unittest.TestCase):
+    def setUp(self):
+        self.session = Mock()
+        self.client = Mock()
+        self.client.session_manager.get_session.return_value = self.session
+        self.client.get_uid.return_value = "u-1"
+        self.client.get_fid.return_value = "fid-1"
+        self.tools = CourseTools(self.client)
+
+    def test_scan_marks_nontask_video_and_audio_with_mid_as_watchable(self):
+        passed_video = {
             "type": "video",
-            "isPassed": True,
             "job": True,
-            "jobid": "job-video-passed",
-            "otherInfo": "nodeId_1-cpi_2&extra=1",
-            "playTime": 120000,
-            "attDuration": 300,
-            "property": {
-                "mid": "mid-1",
-                "objectid": "obj-video-1",
-                "name": "passed_video.mp4",
-                "jobid": "job-video-passed",
-            },
-        },
-        # 非任务点音视频 (job=None, property 内含 objectId / mid)
-        {
+            "isPassed": True,
+            "jobid": "j-passed",
+            "mid": "m-passed",
+            "objectId": "obj-passed",
+            "otherInfo": "nodeId_1-cpi_3003",
+            "property": {"name": "已通过视频.mp4", "module": "insertvideo", "duration": 90},
+        }
+        nontask_video = {
             "type": "video",
-            "isPassed": False,
-            "job": None,
-            "otherInfo": "nodeId_1-cpi_2&foo=bar",
-            "property": {
-                "mid": "mid-2",
-                "objectId": "obj-video-2",
-                "name": "nontask_video.mp4",
-                "_jobid": "",
-            },
-        },
-        # 已通过的非任务点音频
-        {
+            "mid": "m-nontask",
+            "objectId": "obj-nontask",
+            "otherInfo": "nodeId_1-cpi_3003",
+            "property": {"name": "非任务点视频.mp4", "module": "insertvideo", "duration": 60},
+        }
+        nontask_audio = {
             "type": "audio",
-            "isPassed": True,
-            "job": None,
-            "otherInfo": "nodeId_1-cpi_2",
-            "property": {
-                "mid": "mid-3",
-                "objectid": "obj-audio-3",
-                "module": "insertaudio",
-                "name": "lesson.mp3",
+            "mid": "m-audio",
+            "objectId": "obj-audio",
+            "otherInfo": "nodeId_1-cpi_3003",
+            "property": {"name": "非任务点音频.mp3", "module": "insertaudio", "duration": 40},
+        }
+        bare_audio = {
+            "type": "video",
+            "property": {"name": "缺参数音频.mp3", "module": "insertaudio", "objectid": "obj-bare"},
+        }
+        self.session.get.side_effect = [
+            FakeResponse(_course_page()),
+            FakeResponse('<input id="cardcount" value="1">'),
+            FakeResponse(_card_page([passed_video, nontask_video, nontask_audio, bare_audio])),
+        ]
+
+        found = self.tools.scan_course(COURSE)
+        by_name = {item["name"]: item for item in found}
+
+        self.assertTrue(by_name["已通过视频.mp4"]["watchable"])
+        self.assertTrue(by_name["非任务点视频.mp4"]["watchable"])
+        self.assertEqual(by_name["非任务点音频.mp3"]["kind"], "audio")
+        self.assertTrue(by_name["非任务点音频.mp3"]["watchable"])
+        self.assertFalse(by_name["缺参数音频.mp3"]["watchable"])
+
+        filtered = course_tool_tasks._filter_catalog_resources(found, "video_time")
+        self.assertEqual(len(filtered), 4)
+        self.assertIn("非任务点音频.mp3", [item["name"] for item in filtered])
+
+    def test_watch_video_full_duration_supports_nontask_video_and_speed(self):
+        resource = {
+            "id": "res-nontask",
+            "course_id": "1001",
+            "kind": "video",
+            "watchable": True,
+            "_attachment": {
+                "type": "video",
+                "mid": "m-nontask",
+                "objectId": "obj-nontask",
+                "otherInfo": "nodeId_1-cpi_3003",
+                "property": {"name": "非任务点视频.mp4", "rt": "0.9"},
             },
-        },
-        # 已通过的章节测验（两种模式下都应跳过）
-        {
-            "type": "workid",
-            "isPassed": True,
-            "job": True,
-            "otherInfo": "nodeId_1-cpi_2",
-            "enc": "enc-1",
-            "property": {
-                "workid": "work-1",
-                "jobid": "job-work-1",
+            "_defaults": dict(DEFAULTS),
+        }
+        waits = []
+        self.session.get.side_effect = [
+            FakeResponse({"status": "success", "duration": 100, "dtoken": "tok-1"}),
+            FakeResponse({"isPassed": False}),
+            FakeResponse({"isPassed": False}),
+            FakeResponse({"isPassed": False}),
+        ]
+        progress = Mock()
+
+        with patch.object(self.tools, "_wait", side_effect=waits.append):
+            result = self.tools.watch_video(COURSE, resource, full_duration=True, speed=2.0, on_progress=progress)
+
+        self.assertEqual(result, {"seconds": 100})
+        # 100s at 60s heartbeat -> steps 60s + 40s; at 2.0x wait is 30s + 20s
+        self.assertEqual(waits, [30.0, 20.0])
+        report_calls = self.session.get.call_args_list[1:]
+        self.assertEqual([c.kwargs["params"]["playingTime"] for c in report_calls], [0, 60, 100])
+        self.assertEqual([c.kwargs["params"]["isdrag"] for c in report_calls], [0, 0, 4])
+        self.assertTrue(all(c.kwargs["params"]["jobid"] == "" for c in report_calls))
+        self.assertTrue(all(c.kwargs["params"]["dtype"] == "Video" for c in report_calls))
+        self.assertEqual(report_calls[0].kwargs["headers"]["Referer"], VIDEO_REFERER)
+
+    def test_watch_video_full_duration_supports_audio_dtype_and_referer(self):
+        resource = {
+            "id": "res-audio",
+            "course_id": "1001",
+            "kind": "audio",
+            "watchable": True,
+            "_attachment": {
+                "type": "audio",
+                "mid": "m-audio",
+                "objectId": "obj-audio",
+                "otherInfo": "nodeId_1-cpi_3003",
+                "property": {"name": "音频.mp3", "module": "insertaudio", "rt": "0.9"},
             },
-        },
-    ]
+            "_defaults": dict(DEFAULTS),
+        }
+        self.session.get.side_effect = [
+            FakeResponse({"status": "success", "duration": 45, "dtoken": "tok-audio"}),
+            FakeResponse({"isPassed": False}),
+            FakeResponse({"isPassed": True}),
+        ]
+
+        with patch.object(self.tools, "_wait"):
+            result = self.tools.watch_video(COURSE, resource, full_duration=True, speed=1.5)
+
+        self.assertEqual(result, {"seconds": 45})
+        status_call = self.session.get.call_args_list[0]
+        self.assertEqual(status_call.kwargs["headers"]["Referer"], AUDIO_REFERER)
+        report_calls = self.session.get.call_args_list[1:]
+        self.assertTrue(all(c.kwargs["params"]["dtype"] == "Audio" for c in report_calls))
+        self.assertTrue(all(c.kwargs["headers"]["Referer"] == AUDIO_REFERER for c in report_calls))
+
+    def test_watch_video_rejects_invalid_speed(self):
+        resource = {"id": "r1", "course_id": "1001", "kind": "video", "_attachment": {}, "_defaults": {}}
+        with self.assertRaisesRegex(ValueError, "播放倍速"):
+            self.tools.watch_video(COURSE, resource, full_duration=True, speed=3.0)
 
 
-class ForceVideoTimeDecodeTests(unittest.TestCase):
-    def test_default_mode_skips_passed_and_nontask_media_and_records_passed_jobs(self):
-        html = f"var mArg = {json.dumps({'defaults': {'knowledgeid': '1'}, 'attachments': _sample_cards()})};"
-        jobs, info = decode_course_card(html)
-        self.assertEqual(jobs, [])
-        passed_ids = {item.get("jobid") or item.get("objectid") for item in info["passed_jobs"]}
-        self.assertIn("job-video-passed", passed_ids)
-        self.assertIn("work-1", passed_ids)
-
-    def test_force_video_time_keeps_passed_and_nontask_media_and_excludes_from_passed_jobs(self):
-        html = f"var mArg = {json.dumps({'defaults': {'knowledgeid': '1'}, 'attachments': _sample_cards()})};"
-        jobs, info = decode_course_card(html, force_video_time=True)
-        self.assertEqual([j["objectid"] for j in jobs], ["obj-video-1", "obj-video-2", "obj-audio-3"])
-        self.assertEqual(jobs[0]["otherinfo"], "nodeId_1-cpi_2")
-        self.assertEqual(jobs[1]["otherinfo"], "nodeId_1-cpi_2")
-        # passed_jobs 仅保留非音视频的已完成任务（如测验），避免调度器跳过强制重播的视频
-        passed_types = [item["type"] for item in info["passed_jobs"]]
-        self.assertEqual(passed_types, ["workid"])
-
-    def test_process_attachment_cards_respects_default_false(self):
-        self.assertEqual(_process_attachment_cards(_sample_cards()), [])
-        forced = _process_attachment_cards(_sample_cards(), force_video_time=True)
-        self.assertEqual(len(forced), 3)
-
-
-class ForceVideoTimePlaybackTests(unittest.TestCase):
-    def _make_chaoxing(self, force_video_time: bool):
-        cx = Chaoxing(force_video_time=force_video_time)
-        cx.session_manager = Mock()
-        cx.session_manager.get_session.return_value = Mock()
-        return cx
-
-    def test_default_mode_stops_as_soon_as_server_returns_passed(self):
-        cx = self._make_chaoxing(False)
-        cx._refresh_video_status = Mock(return_value={"status": "success", "dtoken": "dt", "duration": 60})
-        reports = []
-
-        def log_progress(_s, _c, _j, _ji, _dt, dur, play_time, _t, **kwargs):
-            reports.append((play_time, kwargs.get("_isdrag")))
-            return True, 200
-
-        cx.video_progress_log = log_progress
-        result = cx.study_video(
-            {"clazzId": "c1"},
-            {"jobid": "j1", "objectid": "o1", "name": "v.mp4", "playTime": 30000},
-            {},
+class VideoTimeForceTaskOptionsAndExecutionTests(unittest.TestCase):
+    def test_parse_options_supports_full_and_full_course_modes(self):
+        self.assertEqual(
+            course_tool_tasks.parse_options("video_time", {"mode": "full_course", "speed": 1.5}),
+            {"mode": "full_course", "speed": 1.5},
         )
-        self.assertEqual(result, StudyResult.SUCCESS)
-        # 默认模式下，从 30s 续播且首报即 passed=True 时直接结束
-        self.assertEqual(reports, [(30, 3)])
-
-    def test_force_video_time_replays_from_zero_until_full_duration_even_if_already_passed(self):
-        cx = self._make_chaoxing(True)
-        cx._refresh_video_status = Mock(return_value={"status": "success", "dtoken": "dt", "duration": 40})
-        reports = []
-
-        def log_progress(_s, _c, _j, _ji, _dt, dur, play_time, _t, **kwargs):
-            reports.append((play_time, kwargs.get("_isdrag")))
-            # 模拟服务端对已通过视频首报就返回 isPassed=True
-            return True, 200
-
-        cx.video_progress_log = log_progress
-        now = [100.0]
-
-        def fake_time():
-            return now[0]
-
-        def fake_wait(seconds, _cancel_check=None):
-            now[0] += 40.0
-            return False
-
-        with patch("api.base.time.time", side_effect=fake_time), \
-             patch("api.base._wait_for_cancel", side_effect=fake_wait):
-            result = cx.study_video(
-                {"clazzId": "c1"},
-                {"jobid": "j1", "objectid": "o1", "name": "v.mp4", "playTime": 30000},
-                {},
-            )
-        self.assertEqual(result, StudyResult.SUCCESS)
-        # 首报从 0s 开始 (_isdrag=0)，未提前退出，直到达到总时长 40s (_isdrag=4)
-        self.assertEqual(reports, [(0, 0), (40, 4)])
-
-    def test_force_video_time_completes_nontask_video_without_jobid_at_full_duration(self):
-        cx = self._make_chaoxing(True)
-        cx._refresh_video_status = Mock(return_value={"status": "success", "dtoken": "dt", "duration": 30})
-        reports = []
-
-        def log_progress(_s, _c, _j, _ji, _dt, dur, play_time, _t, **kwargs):
-            reports.append((play_time, kwargs.get("_isdrag")))
-            # 非任务点视频服务端始终返回 isPassed=False
-            return False, 200
-
-        cx.video_progress_log = log_progress
-        now = [10.0]
-
-        def fake_wait(_seconds, _cancel_check=None):
-            now[0] += 30.0
-            return False
-
-        with patch("api.base.time.time", side_effect=lambda: now[0]), \
-             patch("api.base._wait_for_cancel", side_effect=fake_wait):
-            result = cx.study_video(
-                {"clazzId": "c1"},
-                {"jobid": "", "objectid": "o-nontask", "name": "nontask.mp4", "playTime": 0},
-                {},
-            )
-        self.assertEqual(result, StudyResult.SUCCESS)
-        self.assertEqual(reports, [(0, 0), (30, 4)])
-
-    def test_wait_time_interval_tighter_when_force_video_time_enabled(self):
-        cx_default = self._make_chaoxing(False)
-        cx_force = self._make_chaoxing(True)
-        for _ in range(20):
-            self.assertGreaterEqual(cx_force._get_video_wait_time(), 30)
-            self.assertLessEqual(cx_force._get_video_wait_time(), 58)
-            self.assertGreaterEqual(cx_default._get_video_wait_time(), 30)
-            self.assertLessEqual(cx_default._get_video_wait_time(), 90)
-
-    def test_get_job_list_passes_force_video_time_to_decode_course_card(self):
-        cx = self._make_chaoxing(True)
-        html = f"var mArg = {json.dumps({'defaults': {'knowledgeid': '1'}, 'attachments': _sample_cards()})};"
-        cx._get_past_captcha = Mock(side_effect=[
-            Mock(status_code=200, text=html, raise_for_status=Mock()),
-            Mock(status_code=200, text="<html>empty</html>", raise_for_status=Mock()),
-        ])
-        jobs, info = cx.get_job_list({"courseId": "c1", "clazzId": "cl1", "cpi": "cpi"}, {"id": "1", "title": "ch1"})
-        self.assertEqual(len(jobs), 3)
-        self.assertEqual([item["type"] for item in info["passed_jobs"]], ["workid"])
-
-    def test_process_chapter_executes_forced_passed_video_instead_of_skipping(self):
-        html = f"var mArg = {json.dumps({'defaults': {'knowledgeid': '1'}, 'attachments': _sample_cards()})};"
-        jobs, job_info = decode_course_card(html, force_video_time=True)
-        client = SimpleNamespace(
-            rate_limiter=Mock(),
-            session_manager=None,
-            get_job_list=Mock(return_value=(jobs, job_info)),
+        self.assertEqual(
+            course_tool_tasks.parse_options(
+                "video_time",
+                {"mode": "full", "source_task_id": "cat-1", "resource_ids": ["r1"], "speed": 2.0},
+            ),
+            {"mode": "full", "source_task_id": "cat-1", "resource_ids": ["r1"], "speed": 2.0},
         )
-        executed = []
-
-        def fake_process_job(_client, _course, job, *_args, **_kwargs):
-            executed.append(job["objectid"])
-            return StudyResult.SUCCESS
-
-        with patch("api.study_runner.process_job", side_effect=fake_process_job):
-            res = process_chapter(
-                client,
-                {"courseId": "c1", "title": "课程"},
-                {"id": "1", "title": "第一章", "has_finished": True},
-                1.0,
-                {},
+        with self.assertRaisesRegex(ValueError, "不需要传入资源列表"):
+            course_tool_tasks.parse_options(
+                "video_time",
+                {"mode": "full_course", "source_task_id": "cat-1"},
             )
-        self.assertEqual(res.name, "SUCCESS")
-        self.assertEqual(set(executed), {"obj-video-1", "obj-video-2", "obj-audio-3"})
+        with self.assertRaisesRegex(ValueError, "不需要传入自定义分钟数"):
+            course_tool_tasks.parse_options(
+                "video_time",
+                {"mode": "full", "source_task_id": "cat-1", "resource_ids": ["r1"], "minutes": 10},
+            )
+        with self.assertRaisesRegex(ValueError, "不支持设置播放倍速"):
+            course_tool_tasks.parse_options(
+                "video_time",
+                {"source_task_id": "cat-1", "resource_ids": ["r1"], "minutes": 10, "speed": 1.5},
+            )
 
-
-class ForceVideoTimeConfigAndWebTests(unittest.TestCase):
-    def test_init_chaoxing_propagates_force_video_time(self):
-        cx_off = init_chaoxing({"username": "13800138000", "password": "pw", "jobs": 1}, {})
-        self.assertFalse(cx_off.force_video_time)
-        cx_on = init_chaoxing(
-            {"username": "13800138000", "password": "pw", "jobs": 1, "force_video_time": True},
-            {},
+    def test_run_tool_task_full_course_scans_and_replays_all_watchable_media(self):
+        store = TaskStore(ttl_seconds=60)
+        config = {
+            "username": "13800138000",
+            "password": "",
+            "use_cookies": True,
+            "task_type": "video_time",
+            "course_list": ["1001"],
+            "tool_options": {"mode": "full_course", "speed": 1.5},
+            "shutdown_on_complete": False,
+        }
+        task_id = store.create(
+            config["username"],
+            course_tool_tasks.initial_status(config),
+            course_tool_tasks.initial_details(config, []),
+            resume_config=course_tool_tasks.resume_config(config),
         )
-        self.assertTrue(cx_on.force_video_time)
 
-    def test_cli_config_ini_and_args_parse_force_video_time(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False, encoding="utf-8") as f:
-            f.write("[common]\nusername = 13800138000\npassword = pw\nforce_video_time = true\n")
-            path = f.name
-        try:
-            common, _, _ = main.load_config_from_file(path)
-            self.assertTrue(common["force_video_time"])
-        finally:
-            os.unlink(path)
+        fake_client = Mock()
+        fake_client.__enter__ = Mock(return_value=fake_client)
+        fake_client.__exit__ = Mock(return_value=False)
+        fake_client.login.return_value = {"status": True}
+        fake_client.get_course_list.return_value = [COURSE]
 
-        with patch("sys.argv", ["main.py", "-u", "13800138000", "-p", "pw", "--force-video-time"]):
-            common, _, _ = main.init_config()
-            self.assertTrue(common["force_video_time"])
+        scanned_items = [
+            {"id": "v1", "course_id": "1001", "name": "视频一", "kind": "video", "watchable": True, "duration": 60},
+            {"id": "a1", "course_id": "1001", "name": "音频一", "kind": "audio", "watchable": True, "duration": 40},
+            {"id": "d1", "course_id": "1001", "name": "讲义一", "kind": "document", "watchable": False},
+        ]
+        fake_service = Mock()
+        fake_service.scan_course.return_value = scanned_items
 
-    def test_web_tasks_validates_and_persists_force_video_time(self):
+        def fake_watch(course, resource, *, full_duration=False, speed=1.0, on_progress=None):
+            self.assertTrue(full_duration)
+            self.assertEqual(speed, 1.5)
+            if callable(on_progress):
+                on_progress(resource["duration"], resource["duration"])
+            return {"seconds": resource["duration"]}
+
+        fake_service.watch_video.side_effect = fake_watch
+
+        with tempfile.TemporaryDirectory() as tmpdir, patch.object(
+            course_tool_tasks, "create_service", return_value=fake_service
+        ):
+            course_tool_tasks.run_tool_task(task_id, store, config, tmpdir, lambda u, p: fake_client)
+
+        status = store.get_status(task_id)
+        details = store.get_details(task_id)
+        self.assertEqual(status["status"], "completed")
+        self.assertEqual(status["task_label"], "强制刷满音视频时长")
+        self.assertEqual(status["total"], 2)
+        self.assertEqual(status["progress"], 2)
+        self.assertEqual(details["tool"]["completed_units"], 100)
+        self.assertEqual(details["tool"]["total_units"], 100)
+        self.assertEqual([r["id"] for r in details["tool"]["results"]], ["v1", "a1"])
+
+    def test_build_study_config_tolerates_legacy_force_video_time_without_enabling_it(self):
         base_payload = {
             "username": "13800138000",
             "password": "pw",
             "course_list": ["1001"],
             "jobs": 1,
             "speed": 1.0,
+            "notopen_action": "retry",
         }
-        common_default, _ = web_tasks.build_study_config(base_payload)
-        self.assertFalse(common_default["force_video_time"])
-
+        common, _ = web_tasks.build_study_config({**base_payload, "force_video_time": True})
+        self.assertNotIn("force_video_time", common)
         with self.assertRaisesRegex(ValueError, "force_video_time"):
             web_tasks.build_study_config({**base_payload, "force_video_time": "yes"})
-
-        common_on, configs = web_tasks.build_study_config({**base_payload, "force_video_time": True})
-        self.assertTrue(common_on["force_video_time"])
-
-        store = TaskStore(ttl_seconds=60)
-        self.addCleanup(store.close)
-        launched = []
-        task_id = web_tasks.start_study_task(
-            store,
-            common_on,
-            configs,
-            launch_study=lambda tid, _s, cfg, *_c: launched.append((tid, cfg["force_video_time"])),
-        )
-        self.assertTrue(store.get_status(task_id)["force_video_time"])
-        self.assertEqual(launched, [(task_id, True)])
 
 
 if __name__ == "__main__":

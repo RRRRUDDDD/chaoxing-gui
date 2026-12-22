@@ -47,6 +47,8 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
   const [minutes, setMinutes] = useState('30');
+  const [fullDuration, setFullDuration] = useState(false);
+  const [videoSpeed, setVideoSpeed] = useState(1.0);
   const [submitting, setSubmitting] = useState(false);
   const [selectionError, setSelectionError] = useState('');
   const [opening, setOpening] = useState(false);
@@ -74,7 +76,7 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
   const resources = useMemo(() => {
     const raw = Array.isArray(rawResources) ? rawResources : [];
     if (isHomeworkList) return raw;
-    if (purpose === 'video_time') return raw.filter((item) => item.kind === 'video');
+    if (purpose === 'video_time') return raw.filter((item) => item.kind === 'video' || item.kind === 'audio');
     if (purpose === 'read_time') return raw.filter((item) => item.kind === 'read' || item.kind === 'document');
     return raw;
   }, [rawResources, purpose, isHomeworkList]);
@@ -107,7 +109,8 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
       return searchText.includes(needle);
     });
   }, [resources, kind, query, isHomeworkList]);
-  const minutesError = durationTask ? validateMinutes(minutes) : '';
+  const isVideoFullMode = purpose === 'video_time' && fullDuration;
+  const minutesError = durationTask && !isVideoFullMode ? validateMinutes(minutes) : '';
   const ready = catalogReady && ['completed', 'partial'].includes(taskStatus.status);
   const busy = starting || submitting;
   const canSelect = ready && !busy && !disabled;
@@ -135,7 +138,11 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
         tool_options: {
           source_task_id: taskId,
           resource_ids: selected.map((resource) => resource.id),
-          ...(durationTask ? { minutes: Number(minutes) } : {}),
+          ...(isVideoFullMode
+            ? { mode: 'full', speed: videoSpeed }
+            : durationTask
+              ? { minutes: Number(minutes) }
+              : {}),
           ...(purpose === 'download' ? { download_dir: loadDownloadDir() } : {}),
         },
       });
@@ -231,7 +238,7 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
                   ? (isHomeworkList ? '本次读取未完成，请返回课程选择重新读取。' : '本次读取未完成，请返回课程选择重新读取。')
                   : (isHomeworkList ? '正在读取独立作业，请等待任务结束后选择。' : '正在读取资源，请等待任务结束后选择。')}
           </p>
-              {purpose === 'video_time' && <p className="mb-4 text-xs leading-relaxed text-faint">先勾选视频并设置每个视频增加的时长，开始后按实际时间累计，超出视频长度后从头继续。</p>}
+              {purpose === 'video_time' && <p className="mb-4 text-xs leading-relaxed text-faint">先勾选音视频，再选择自定义增加时长（超出原片长度后从头继续）或按原片时长完整播放 1 遍。</p>}
               {purpose === 'read_time' && <p className="mb-4 text-xs leading-relaxed text-faint">先勾选阅读任务或文档并设置每项增加的阅读时长，开始后按实际时间每 30 秒上报心跳，平台统计可能次日更新。</p>}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <div className="relative min-w-40 flex-1">
@@ -314,33 +321,80 @@ function CourseToolContent({ taskId, username, taskStatus, tool, catalogReady = 
           </ul>
 
           {durationTask && (
-            <div className="mt-5 space-y-1.5">
-              <Label htmlFor={durationId}>{purpose === 'read_time' ? '每项增加阅读时长（分钟）' : '每个视频增加时长（分钟）'}</Label>
-              <Input
-                id={durationId}
-                type="number"
-                inputMode="decimal"
-                min="0.1"
-                max="1440"
-                step="any"
-                value={minutes}
-                disabled={!canSelect}
-                onChange={(event) => setMinutes(event.target.value)}
-                aria-invalid={!!minutesError}
-                aria-describedby={`${durationId}-hint`}
-                className={cn(numberInputCls, minutesError && invalidInputCls)}
-              />
-              <p id={`${durationId}-hint`} role={minutesError ? 'alert' : undefined} className={`text-xs ${minutesError ? 'text-danger' : 'text-faint'}`}>
-                {minutesError || (purpose === 'read_time'
-                  ? '范围 0.1–1440 分钟。按实际时间每 30 秒上报一次心跳，平台统计可能次日更新。'
-                  : '范围 0.1–1440 分钟。按实际时间运行，超出视频长度后从头继续。')}
-              </p>
+            <div className="mt-5 space-y-3">
+              {purpose === 'video_time' && (
+                <div className="rounded-xl border border-line bg-soft/50 p-3.5 space-y-2">
+                  <label
+                    htmlFor="video-full-duration"
+                    className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink"
+                  >
+                    <input
+                      id="video-full-duration"
+                      type="checkbox"
+                      className="h-4 w-4 accent-brand"
+                      checked={fullDuration}
+                      disabled={!canSelect}
+                      onChange={(event) => setFullDuration(event.target.checked)}
+                    />
+                    按原片时长完整播放（强制刷满 1 遍）
+                  </label>
+                  <p className="text-xs leading-relaxed text-faint">
+                    开启后将忽略自定义分钟数，对所选音视频（含非任务点与已通过项）逐一从 0 秒起完整播放至结束。
+                  </p>
+                </div>
+              )}
+
+              {isVideoFullMode ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="video-list-speed">播放倍速</Label>
+                    <span className="font-mono text-xs font-medium text-brand tnum">
+                      {videoSpeed.toFixed(1)}x
+                    </span>
+                  </div>
+                  <input
+                    id="video-list-speed"
+                    type="range"
+                    min="1"
+                    max="2"
+                    step="0.1"
+                    value={videoSpeed}
+                    disabled={!canSelect}
+                    onChange={(event) => setVideoSpeed(parseFloat(event.target.value))}
+                    className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-line accent-brand focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/15"
+                  />
+                  <p className="text-xs text-faint">范围 1.0–2.0。按原片完整时长模拟播放，不会跳过已完成项。</p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label htmlFor={durationId}>{purpose === 'read_time' ? '每项增加阅读时长（分钟）' : '每个视频增加时长（分钟）'}</Label>
+                  <Input
+                    id={durationId}
+                    type="number"
+                    inputMode="decimal"
+                    min="0.1"
+                    max="1440"
+                    step="any"
+                    value={minutes}
+                    disabled={!canSelect}
+                    onChange={(event) => setMinutes(event.target.value)}
+                    aria-invalid={!!minutesError}
+                    aria-describedby={`${durationId}-hint`}
+                    className={cn(numberInputCls, minutesError && invalidInputCls)}
+                  />
+                  <p id={`${durationId}-hint`} role={minutesError ? 'alert' : undefined} className={`text-xs ${minutesError ? 'text-danger' : 'text-faint'}`}>
+                    {minutesError || (purpose === 'read_time'
+                      ? '范围 0.1–1440 分钟。按实际时间每 30 秒上报一次心跳，平台统计可能次日更新。'
+                      : '范围 0.1–1440 分钟。按实际时间运行，超出视频长度后从头继续。')}
+                  </p>
+                </div>
+              )}
             </div>
           )}
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <Button onClick={handleStart} disabled={!canStart}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <StartIcon className="h-4 w-4" aria-hidden="true" />}
-              {busy ? '任务启动中' : isHomeworkList ? '开始求解并暂存' : purpose === 'video_time' ? '开始累计时长' : purpose === 'read_time' ? '开始累计阅读时长' : '下载所选资源'}
+              {busy ? '任务启动中' : isHomeworkList ? '开始求解并暂存' : isVideoFullMode ? '开始强制刷满时长' : purpose === 'video_time' ? '开始累计时长' : purpose === 'read_time' ? '开始累计阅读时长' : '下载所选资源'}
             </Button>
             {!selected.length && <p className="text-xs text-faint">{isHomeworkList ? '请至少勾选一项待做作业' : '请至少勾选一项可用资源'}</p>}
           </div>

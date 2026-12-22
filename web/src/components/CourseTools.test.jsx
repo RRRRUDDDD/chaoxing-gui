@@ -131,6 +131,27 @@ describe('course tool configuration', () => {
     expect(start).toHaveBeenCalledExactlyOnceWith({ task_type: 'catalog', course_list: ['two'], tool_options: { purpose } });
   });
 
+  it('starts video_time full_course mode directly without a catalog step', async () => {
+    selectionServices();
+    const start = vi.fn();
+    render(<CourseSelection userInfo={account} onStartStudy={start} />);
+    fireEvent.click(await screen.findByRole('radio', { name: '视频时长' }));
+    fireEvent.click(screen.getByRole('radio', { name: '强制刷满全课' }));
+    expect(screen.getByRole('note').textContent).toContain('耗时提示');
+    const button = screen.getByRole('button', { name: '开始强制刷满时长' });
+    expect(button.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
+    fireEvent.change(screen.getByLabelText('播放倍速'), { target: { value: '1.5' } });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      task_type: 'video_time',
+      course_list: ['one'],
+      tool_options: { mode: 'full_course', speed: 1.5 },
+    });
+  });
+
   it('starts read_time directly from studentstudy URLs without requiring a selected course', async () => {
     selectionServices();
     const start = vi.fn();
@@ -242,6 +263,29 @@ describe('resource selection and task results', () => {
     fireEvent.change(screen.getByLabelText('每个视频增加时长（分钟）'), { target: { value: '0.1' } });
     fireEvent.click(screen.getByRole('button', { name: '开始累计时长' }));
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ task_type: 'video_time', course_list: ['one'], tool_options: { source_task_id: 'videos', resource_ids: ['video-one'], minutes: 0.1 } }));
+  });
+
+  it('includes watchable audio items and starts video_time in full-duration mode with speed', async () => {
+    const mediaTool = {
+      ...catalogTool('video_time'),
+      resources: [
+        ...resources,
+        { id: 'audio-one', course_id: 'one', course_title: '模拟课程一', chapter_id: 'chapter-one', chapter_title: '第一章', name: '课程音频', kind: 'audio', watchable: true, downloadable: true, readable: false, duration: 45 },
+      ],
+    };
+    progressServices(catalogState(), mediaTool);
+    const start = vi.fn();
+    render(<StudyProgress taskId="videos" username="alice" onStartStudy={start} />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择资源 课程音频' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '按原片时长完整播放（强制刷满 1 遍）' }));
+    expect(screen.queryByLabelText('每个视频增加时长（分钟）')).toBeNull();
+    fireEvent.change(screen.getByLabelText('播放倍速'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始强制刷满时长' }));
+    await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
+      task_type: 'video_time',
+      course_list: ['one'],
+      tool_options: { mode: 'full', source_task_id: 'videos', resource_ids: ['audio-one'], speed: 2 },
+    }));
   });
 
   it('filters read_time catalog to read and document resources and starts read_time', async () => {

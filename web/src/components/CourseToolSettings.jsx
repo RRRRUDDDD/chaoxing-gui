@@ -116,6 +116,10 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
     () => (taskType === 'visits' ? validateVisits(options) : { count: '', interval: '' }),
     [taskType, options],
   );
+  const videoMode = options.videoMode === 'full_course' ? 'full_course' : 'select';
+  const rawVideoSpeed = Number(options.videoSpeed ?? 1.0);
+  const videoSpeed = Number.isFinite(rawVideoSpeed) ? Math.min(2.0, Math.max(1.0, rawVideoSpeed)) : 1.0;
+  const videoModeName = useId();
   const readMode = options.readMode === 'url' ? 'url' : 'catalog';
   const readUrlErrors = useMemo(
     () => (taskType === 'read_time' && readMode === 'url' ? validateReadUrlOptions(options) : { urls: '', minutes: '' }),
@@ -175,7 +179,70 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
       )}
 
       {taskType === 'video_time' && (
-        <p className="text-[13px] leading-relaxed text-body">先读取所选课程的视频列表，再勾选视频并设置每个视频增加的时长。执行时可随时停止。</p>
+        <>
+          <fieldset className="space-y-1.5" aria-label="视频时长方式">
+            <legend className="text-[13px] font-medium text-ink">执行方式</legend>
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-line/70 bg-soft/80 p-1">
+              {[
+                ['select', '按列表选择'],
+                ['full_course', '强制刷满全课'],
+              ].map(([value, label]) => (
+                <label key={value} className="relative cursor-pointer">
+                  <input
+                    type="radio"
+                    name={videoModeName}
+                    value={value}
+                    checked={videoMode === value}
+                    disabled={disabled}
+                    onChange={() => onOptionsChange({ ...options, videoMode: value })}
+                    className="peer sr-only"
+                  />
+                  <span className="flex h-8 items-center justify-center rounded-lg px-2 text-[13px] font-medium text-body transition-colors duration-150 hover:text-ink peer-checked:bg-surface peer-checked:text-brand peer-checked:shadow-xs peer-focus-visible:outline-none peer-focus-visible:ring-4 peer-focus-visible:ring-brand/20 peer-disabled:cursor-not-allowed peer-disabled:opacity-45">
+                    {label}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {videoMode === 'select' ? (
+            <p className="text-[13px] leading-relaxed text-body">
+              先读取所选课程的音视频列表（含音频与非任务点），再勾选条目并选择自定义增加时长或按原片完整播放 1 遍。执行时可随时停止。
+            </p>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="video-full-speed">播放倍速</Label>
+                  <span className="font-mono text-xs font-medium text-brand tnum">
+                    {videoSpeed.toFixed(1)}x
+                  </span>
+                </div>
+                <input
+                  id="video-full-speed"
+                  type="range"
+                  min="1"
+                  max="2"
+                  step="0.1"
+                  value={videoSpeed}
+                  disabled={disabled}
+                  onChange={(event) => onOptionsChange({ ...options, videoSpeed: parseFloat(event.target.value) })}
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-line accent-brand focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/15"
+                />
+                <p className="text-xs text-faint">范围 1.0–2.0</p>
+              </div>
+              <p className="text-[13px] leading-relaxed text-body">
+                自动扫描所选课程全部章节的音视频（含非任务点音视频及已通过音视频），从 0 秒起完整模拟播放 1 遍。执行时可随时停止。
+              </p>
+              <p
+                role="note"
+                className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning-ink"
+              >
+                耗时提示：将重播所选课程全部音视频且不跳过已完成项，整体耗时较长；请仅在课程考核总观看时长时使用。
+              </p>
+            </>
+          )}
+        </>
       )}
       {taskType === 'read_time' && (
         <>

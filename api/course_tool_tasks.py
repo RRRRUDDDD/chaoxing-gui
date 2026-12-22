@@ -123,7 +123,7 @@ def parse_options(task_type, options):
         raise ValueError("课程工具类型或参数格式错误")
     allowed = {
         "visits": {"count", "interval"}, "catalog": {"purpose"},
-        "video_time": {"source_task_id", "resource_ids", "minutes"},
+        "video_time": {"mode", "source_task_id", "resource_ids", "minutes", "speed"},
         "read_time": {"source_task_id", "resource_ids", "urls", "minutes"},
         "download": {"source_task_id", "resource_ids", "download_dir"},
         "homework_list": set(),
@@ -140,6 +140,19 @@ def parse_options(task_type, options):
         if not isinstance(options.get("purpose"), str) or options["purpose"] not in {"video_time", "read_time", "download"}:
             raise ValueError("请选择视频时长、阅读时长或资源下载功能")
         return {"purpose": options["purpose"]}
+    if task_type == "video_time":
+        raw_mode = options.get("mode", "custom")
+        if not isinstance(raw_mode, str) or raw_mode not in {"custom", "full", "full_course"}:
+            raise ValueError("视频时长模式仅支持 custom、full 或 full_course")
+        if raw_mode == "full_course":
+            if any(key in options for key in ("source_task_id", "resource_ids", "minutes")):
+                raise ValueError("强制刷满全课模式不需要传入资源列表或自定义分钟数")
+            return {
+                "mode": "full_course",
+                "speed": _number(options.get("speed", 1.0), "播放倍速", 1.0, 2.0),
+            }
+        if raw_mode == "full" and "minutes" in options:
+            raise ValueError("按原片完整播放模式不需要传入自定义分钟数")
     if task_type == "read_time" and "urls" in options:
         if "source_task_id" in options or "resource_ids" in options:
             raise ValueError("按链接阅读时不能同时传入资源列表参数")
@@ -163,7 +176,12 @@ def parse_options(task_type, options):
     normalized = {"source_task_id": source, "resource_ids": list(dict.fromkeys(ids))}
     if task_type == "download":
         normalized["download_dir"] = _parse_download_dir(options.get("download_dir"))
-    if task_type in TIMED_TOOLS:
+    if task_type == "video_time" and options.get("mode") == "full":
+        normalized["mode"] = "full"
+        normalized["speed"] = _number(options.get("speed", 1.0), "播放倍速", 1.0, 2.0)
+    elif task_type in TIMED_TOOLS:
+        if task_type == "video_time" and "speed" in options:
+            raise ValueError("自定义时长模式不支持设置播放倍速")
         label = "每项的目标阅读分钟数" if task_type == "read_time" else "每个视频的目标分钟数"
         normalized["minutes"] = _number(options.get("minutes", 30), label, 0.1, 1440)
     return normalized
@@ -189,6 +207,8 @@ def initial_status(config, details=None):
     label = TASK_LABELS[kind]
     if kind == "catalog":
         label = {"video_time": "读取视频列表", "read_time": "读取阅读列表", "download": label}[options["purpose"]]
+    elif kind == "video_time" and options.get("mode") in {"full", "full_course"}:
+        label = "强制刷满音视频时长"
     status = {
         "task_type": kind, "task_label": label, "progress": 0, "total": total,
         "current_course": "", "current_chapter": "", "current_task": "",
@@ -222,6 +242,15 @@ def initial_details(config, resources):
         total = options["count"] * len(config["course_list"])
     elif kind == "read_time" and "urls" in options:
         total = round(options["minutes"] * 60) * len(options["urls"])
+    elif kind == "video_time" and options.get("mode") == "full_course":
+        total = None
+    elif kind == "video_time" and options.get("mode") == "full":
+        durations = [item.get("duration") for item in resources]
+        total = (
+            round(sum(float(d) for d in durations))
+            if resources and all(isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0 for d in durations)
+            else None
+        )
     elif kind in TIMED_TOOLS:
         total = round(options["minutes"] * 60) * len(resources)
     elif kind == "homework_list":
@@ -495,7 +524,7 @@ def _public_resources(service, resources):
 def _filter_catalog_resources(resources, purpose):
     flag = RESOURCE_FLAGS[purpose]
     if purpose == "video_time":
-        return [item for item in resources if item.get(flag) is True or item.get("kind") == "video"]
+        return [item for item in resources if item.get(flag) is True or item.get("kind") in {"video", "audio"}]
     if purpose == "read_time":
         return [item for item in resources if item.get(flag) is True or item.get("kind") in {"read", "document"}]
     return [item for item in resources if item.get(flag) is True]
@@ -632,6 +661,8 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                             _run_homework(task_id, store, config, hw_service, courses, progress, cancelled)
                         elif config["task_type"] in {"catalog", "visits"}:
                             _run_courses(task_id, store, config, service, courses, progress, cancelled)
+                        elif config["task_type"] == "video_time" and config["tool_options"].get("mode") == "full_course":
+                            _run_full_video_time(task_id, store, config, service, courses, progress, cancelled)
                         else:
                             _run_resources(task_id, store, config, service, courses, progress, cancelled, data_dir)
                     outcome = _outcome(store, task_id)
@@ -643,9 +674,16 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                             error = "操作未完成，请查看执行结果后重试"
                     elif outcome != "completed":
                         error = "部分操作未完成，请查看执行结果后重试"
-                    if config["task_type"] == "download" and outcome == "completed":
+                    if outcome == "completed" and (
+                        config["task_type"] == "download"
+                        or (
+                            config["task_type"] == "video_time"
+                            and config["tool_options"].get("mode") in {"full", "full_course"}
+                        )
+                    ):
                         with store.edit(task_id) as task:
-                            task.details["tool"]["total_units"] = task.details["tool"]["completed_units"]
+                            if config["task_type"] == "download" or task.details["tool"].get("total_units") is None:
+                                task.details["tool"]["total_units"] = task.details["tool"]["completed_units"]
                     logger.info("{}执行结束", TASK_LABELS[config["task_type"]])
             except Exception as exc:
                 error = str(exc)
@@ -811,15 +849,27 @@ def _run_resources(task_id, store, config, service, courses, progress, cancelled
         for item in items:
             if cancelled():
                 break
-            seconds = round(options["minutes"] * 60) if kind in TIMED_TOOLS else None
+            full_mode = kind == "video_time" and options.get("mode") == "full"
+            if full_mode:
+                duration_hint = item.get("duration")
+                seconds = round(float(duration_hint)) if isinstance(duration_hint, (int, float)) and not isinstance(duration_hint, bool) and duration_hint > 0 else None
+            else:
+                seconds = round(options["minutes"] * 60) if kind in TIMED_TOOLS else None
             progress.begin(course, item, seconds)
             try:
                 resource = fresh.get(item["id"])
                 if resource is None:
                     raise ValueError("此资源已不可用或章节未开放，请重新读取资源列表")
                 if kind == "video_time":
-                    result = service.watch_video(course, resource, seconds, on_progress=progress.update)
-                    message = f"已提交 {result['seconds']} 秒观看记录，平台统计可能延迟更新"
+                    if full_mode:
+                        speed = options.get("speed", 1.0)
+                        result = service.watch_video(
+                            course, resource, full_duration=True, speed=speed, on_progress=progress.update,
+                        )
+                        message = f"已完整播放 {result['seconds']} 秒（{speed:g}x），平台统计可能延迟更新"
+                    else:
+                        result = service.watch_video(course, resource, seconds, on_progress=progress.update)
+                        message = f"已提交 {result['seconds']} 秒观看记录，平台统计可能延迟更新"
                 elif kind == "read_time":
                     result = service.read_resource(course, resource, seconds, on_progress=progress.update)
                     message = _read_message(result)
@@ -849,6 +899,111 @@ def _run_resources(task_id, store, config, service, courses, progress, cancelled
                     break
         with store.edit(task_id) as task:
             _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+
+
+def _run_full_video_time(task_id, store, config, service, courses, progress, cancelled):
+    """Scan all watchable audio/video items across selected courses and replay each from 0s to full duration."""
+    options = config["tool_options"]
+    speed = options.get("speed", 1.0)
+    scanned_courses = []
+    scan_records = 0
+
+    for course in courses:
+        if cancelled():
+            break
+        progress.begin(course, {"name": f"扫描音视频：{course['title']}"}, None, "章节")
+        try:
+            raw = service.scan_course(course, on_chapter=progress.chapters)
+            watchable = [
+                resource for resource in raw
+                if resource.get("kind") in {"video", "audio"} and resource.get("watchable") is True
+            ]
+            if not watchable:
+                scan_records += 1
+                progress.completed = 0
+                progress.record(
+                    course,
+                    {"id": str(course["courseId"]), "name": course["title"]},
+                    "completed",
+                    {"seconds": 0},
+                    "未找到可播放的音视频资源",
+                )
+                with store.edit(task_id) as task:
+                    _set_course_status(task.details, course["courseId"], "completed")
+                logger.info("{}：未找到可播放的音视频资源", course["title"])
+                continue
+            scanned_courses.append((course, watchable))
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            scan_records += 1
+            progress.completed = 0
+            state = "skipped" if cancelled() else "error"
+            progress.record(
+                course,
+                {"id": str(course["courseId"]), "name": course["title"]},
+                state,
+                {"seconds": 0},
+                message="已停止" if cancelled() else str(exc),
+            )
+            with store.edit(task_id) as task:
+                _set_course_status(task.details, course["courseId"], "cancelled" if cancelled() else "error")
+            if not cancelled():
+                logger.error("{}扫描音视频失败：{}", course["title"], exc)
+            else:
+                break
+
+    if cancelled():
+        return
+
+    all_media = [res for _, items in scanned_courses for res in items]
+    total_tasks = scan_records + len(all_media)
+    known_durations = [
+        res.get("duration") for res in all_media
+        if isinstance(res.get("duration"), (int, float)) and not isinstance(res.get("duration"), bool) and res.get("duration") > 0
+    ]
+    total_seconds = round(sum(float(d) for d in known_durations)) if all_media and len(known_durations) == len(all_media) else None
+    with store.edit(task_id) as task:
+        task.status["total"] = total_tasks
+        task.status["stats"]["total_tasks"] = total_tasks
+        if total_seconds is not None:
+            task.details["tool"]["total_units"] = total_seconds
+
+    for course, items in scanned_courses:
+        if cancelled():
+            break
+        for resource in items:
+            if cancelled():
+                break
+            duration_hint = resource.get("duration")
+            expected = round(float(duration_hint)) if isinstance(duration_hint, (int, float)) and not isinstance(duration_hint, bool) and duration_hint > 0 else None
+            progress.begin(course, resource, expected)
+            try:
+                result = service.watch_video(
+                    course, resource, full_duration=True, speed=speed, on_progress=progress.update,
+                )
+                message = f"已完整播放 {result['seconds']} 秒（{speed:g}x），平台统计可能延迟更新"
+                progress.record(course, resource, "completed", result, message)
+                logger.info("{}：{}", resource["name"], message)
+            except CheckpointError:
+                raise
+            except Exception as exc:
+                progress.record(
+                    course,
+                    resource,
+                    "skipped" if cancelled() else "error",
+                    message="已停止" if cancelled() else str(exc),
+                )
+                if not cancelled():
+                    logger.error("{}处理失败：{}", resource["name"], exc)
+                else:
+                    break
+        with store.edit(task_id) as task:
+            _set_course_status(
+                task.details,
+                course["courseId"],
+                _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()),
+            )
 
 
 def _public_homeworks(hw_service, homeworks):

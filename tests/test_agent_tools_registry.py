@@ -155,9 +155,9 @@ class AgentToolRegistryTests(unittest.TestCase):
                     "jobs": 1,
                     "notopen_action": "retry",
                     "include_homework": False,
-                    "force_video_time": False,
                 }
                 self.last_start = None
+                self.last_tool = None
 
             def list_courses(self, creds):
                 return [{"courseId": "c-201", "title": "线性代数", "clazzId": "cl-1", "cpi": "1"}]
@@ -169,8 +169,11 @@ class AgentToolRegistryTests(unittest.TestCase):
                     "speed": kwargs.get("speed") or 1.0,
                     "jobs": kwargs.get("jobs") or 1,
                     "include_homework": bool(kwargs.get("include_homework", False)),
-                    "force_video_time": bool(kwargs.get("force_video_time", False)),
                 }
+
+            def start_course_tool(self, creds, **kwargs):
+                self.last_tool = kwargs
+                return {"task_id": "t-video-full-1", "task_type": kwargs["task_type"]}
 
             def get_web_settings(self, username=None):
                 return dict(self.web_settings)
@@ -182,7 +185,7 @@ class AgentToolRegistryTests(unittest.TestCase):
         bridge = AlignBridge()
         started, _ = execute_agent_tool(
             "chaoxing_start_study",
-            {"course_ids": ["线性代数"], "include_homework": True, "force_video_time": "true"},
+            {"course_ids": ["线性代数"], "include_homework": True},
             db=self.db,
             config_store=self.cfg,
             chaoxing_bridge=bridge,
@@ -190,13 +193,23 @@ class AgentToolRegistryTests(unittest.TestCase):
         )
         self.assertTrue(started["ok"])
         self.assertTrue(bridge.last_start["include_homework"])
-        self.assertTrue(bridge.last_start["force_video_time"])
+
+        vt_started, _ = execute_agent_tool(
+            "chaoxing_start_course_tool",
+            {"task_type": "video_time", "course_ids": ["线性代数"], "mode": "full_course", "speed": 1.5},
+            db=self.db,
+            config_store=self.cfg,
+            chaoxing_bridge=bridge,
+            chaoxing_ctx={"username": "13800138000", "use_cookies": True},
+        )
+        self.assertTrue(vt_started["ok"])
+        self.assertEqual(bridge.last_tool["task_type"], "video_time")
+        self.assertEqual(bridge.last_tool["tool_options"], {"mode": "full_course", "speed": 1.5})
 
         upd, _ = execute_agent_tool(
             "chaoxing_update_settings",
             {
                 "include_homework": True,
-                "force_video_time": True,
                 "enable_same_question_check": False,
                 "enable_vision_for_images": False,
                 "batch_size": 12,
@@ -207,7 +220,6 @@ class AgentToolRegistryTests(unittest.TestCase):
         )
         self.assertTrue(upd["ok"])
         self.assertTrue(bridge.web_settings["include_homework"])
-        self.assertTrue(bridge.web_settings["force_video_time"])
         ai_engine = self.cfg.load()["engine"]
         self.assertFalse(ai_engine["enableSameQuestionCheck"])
         self.assertFalse(ai_engine["enableVisionForImages"])

@@ -9,7 +9,7 @@ import ConfirmDialog from './ui/ConfirmDialog';
 import SettingsDisclosure from './SettingsDisclosure';
 import ExternalLink from './ExternalLink';
 import { updateTikuSettings } from '../lib/courseSelection';
-import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2, ClipboardEdit, Clock } from 'lucide-react';
+import { Database, Bell, AppWindow, Settings2, Power, Sparkles, RefreshCw, Loader2, ClipboardEdit } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { updateLabels } from '../lib/uiText';
 import { useDesktopUpdate } from '../lib/updateContext';
@@ -158,40 +158,6 @@ export const CloseActionSetting = () => {
         {updateError && <p role="alert" className="text-xs text-danger">{updateLabels.error}：{updateError}</p>}
       </div>
     </section>
-  );
-};
-
-// 音视频播放增强设置：仅自动学习使用，默认关闭。
-export const StudyPlaybackSettings = ({ settings, onChange }) => {
-  const forceVideoTime = settings.force_video_time === true;
-  return (
-    <div className="rounded-xl border border-line bg-soft/50 p-3.5 space-y-2">
-      <label
-        htmlFor="force-video-time"
-        className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink"
-      >
-        <input
-          id="force-video-time"
-          type="checkbox"
-          className="h-4 w-4 accent-brand"
-          checked={forceVideoTime}
-          onChange={(e) => onChange({ ...settings, force_video_time: e.target.checked })}
-        />
-        <Clock className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-        强制刷满音视频观看时长
-      </label>
-      <p className="text-xs leading-relaxed text-faint">
-        默认关闭。开启后会将非任务点音视频及已通过但需累计观看时长的音视频一并纳入，从 0 秒起完整模拟播放。
-      </p>
-      {forceVideoTime && (
-        <p
-          role="note"
-          className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning-ink"
-        >
-          耗时提示：开启后将重播章节内全部音视频并禁用快速跳过，整体耗时将明显增加；请仅在课程考核总观看时长时启用。
-        </p>
-      )}
-    </div>
   );
 };
 

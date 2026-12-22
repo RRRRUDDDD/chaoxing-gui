@@ -3,7 +3,7 @@ import Button from './ui/Button';
 import Label from './ui/Label';
 import Select from './ui/Select';
 import NumberInput from './ui/NumberInput';
-import { StudyPlaybackSettings, TikuSettings, AppSettings } from './AdvancedSettings';
+import { TikuSettings, AppSettings } from './AdvancedSettings';
 import CourseToolSettings, {
   TaskTypePicker, courseToolLabels, parseReadUrls, validateReadUrlOptions, validateVisits,
 } from './CourseToolSettings';
@@ -34,7 +34,8 @@ const previewCourses = [
 ];
 
 const defaultToolOptions = () => ({
-  count: '10', interval: '30', readMode: 'catalog', readUrls: '', readMinutes: '30',
+  count: '10', interval: '30', videoMode: 'select', videoSpeed: 1.0,
+  readMode: 'catalog', readUrls: '', readMinutes: '30',
 });
 
 const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, onOpenAI, onOpenTutor, syncedAiEngine = null, configSyncVersion = 0, starting, loggingOut = false, startError, notice = '', activeTaskId, taskRunning = false, onReturnToTask, onShutdownChange, shutdownBanner = null, preview = false, active = true }) => {
@@ -152,7 +153,6 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
           jobs: restored.jobs,
           notopen_action: restored.notopen_action,
           include_homework: restored.include_homework,
-          force_video_time: restored.force_video_time,
           tiku_config: {
             ...(prev.tiku_config || {}),
             ...(restored.tiku_config?.ai_enabled !== undefined ? { ai_enabled: restored.tiku_config.ai_enabled } : {}),
@@ -192,6 +192,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
 
   const selectedCourseSet = useMemo(() => new Set(selectedCourses), [selectedCourses]);
   const selectedCount = selectedCourses.length;
+  const videoFullCourseMode = taskType === 'video_time' && toolOptions.videoMode === 'full_course';
   const readUrlMode = taskType === 'read_time' && toolOptions.readMode === 'url';
   const parsedReadUrls = useMemo(() => parseReadUrls(toolOptions.readUrls), [toolOptions.readUrls]);
   // 页面被 App 隐藏保留草稿时，不允许任何选择或保存动作继续生效。
@@ -207,7 +208,7 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
   const startLabel = {
     study: startStudyLabel,
     visits: '开始提交次数',
-    video_time: '读取视频列表',
+    video_time: videoFullCourseMode ? '开始强制刷满时长' : '读取视频列表',
     read_time: readUrlMode ? '开始累计阅读时长' : '读取阅读列表',
     download: '读取资源列表',
   }[taskType];
@@ -300,6 +301,15 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
       onStartStudy({
         task_type: 'visits', course_list: selectedCourses,
         tool_options: { count: Number(toolOptions.count), interval: Number(toolOptions.interval) },
+        ...shutdownOption,
+      });
+    } else if (videoFullCourseMode) {
+      const rawSpeed = Number(toolOptions.videoSpeed ?? 1.0);
+      const speed = Number.isFinite(rawSpeed) ? Math.min(2.0, Math.max(1.0, rawSpeed)) : 1.0;
+      onStartStudy({
+        task_type: 'video_time',
+        course_list: selectedCourses,
+        tool_options: { mode: 'full_course', speed },
         ...shutdownOption,
       });
     } else if (readUrlMode) {
@@ -553,8 +563,6 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                       <option value="continue">跳过</option>
                     </Select>
                   </div>
-
-                  <StudyPlaybackSettings settings={settings} onChange={setSettings} />
 
                   <TikuSettings settings={settings} onChange={setSettings} onFieldValidity={setFieldValid} onOpenAI={onOpenAI ? handleOpenAI : undefined} />
                   </>}

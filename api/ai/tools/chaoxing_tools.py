@@ -195,7 +195,6 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
     jobs_val = coerce_int(args.get("jobs"))
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
     include_hw_val = coerce_bool(args.get("include_homework"))
-    force_vt_val = coerce_bool(args.get("force_video_time"))
     start_kwargs: Dict[str, Any] = {
         "course_ids": resolved_ids,
         "speed": spd,
@@ -205,8 +204,6 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
     }
     if include_hw_val is not None:
         start_kwargs["include_homework"] = include_hw_val
-    if force_vt_val is not None:
-        start_kwargs["force_video_time"] = force_vt_val
     started = ctx.chaoxing_bridge.start_study(creds, **start_kwargs)
     effects.append({
         "type": "task_started",
@@ -222,7 +219,6 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
         "speed": started.get("speed"),
         "jobs": started.get("jobs"),
         "includeHomework": started.get("include_homework", include_hw_val),
-        "forceVideoTime": started.get("force_video_time", force_vt_val),
     }, effects
 
 
@@ -298,14 +294,31 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
         resolved_ids, r_err = _resolve_ids_arg()
         if r_err:
             return {"ok": False, "error": r_err}, effects
-        src, res_ids, s_err = _extract_source_and_resources()
-        if s_err:
-            return {"ok": False, "error": s_err}, effects
-        tool_options = {
-            "source_task_id": src,
-            "resource_ids": res_ids,
-            "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
-        }
+        mode = str(args.get("mode") or "custom").strip().lower()
+        if mode == "full_course":
+            tool_options = {
+                "mode": "full_course",
+                "speed": coerce_float(args.get("speed"), 1.0) or 1.0,
+            }
+        elif mode == "full":
+            src, res_ids, s_err = _extract_source_and_resources()
+            if s_err:
+                return {"ok": False, "error": s_err}, effects
+            tool_options = {
+                "mode": "full",
+                "source_task_id": src,
+                "resource_ids": res_ids,
+                "speed": coerce_float(args.get("speed"), 1.0) or 1.0,
+            }
+        else:
+            src, res_ids, s_err = _extract_source_and_resources()
+            if s_err:
+                return {"ok": False, "error": s_err}, effects
+            tool_options = {
+                "source_task_id": src,
+                "resource_ids": res_ids,
+                "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
+            }
     elif task_type == "download":
         resolved_ids, r_err = _resolve_ids_arg()
         if r_err:
@@ -497,9 +510,6 @@ def _handle_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dic
     include_hw = coerce_bool(args.get("include_homework"))
     if include_hw is not None:
         web_patch["include_homework"] = include_hw
-    force_vt = coerce_bool(args.get("force_video_time"))
-    if force_vt is not None:
-        web_patch["force_video_time"] = force_vt
 
     ai_patch: Dict[str, Any] = {}
     engine_patch: Dict[str, Any] = {}
@@ -551,7 +561,6 @@ def _approval_start_study(args: Dict[str, Any], ctx: ToolContext) -> Optional[Di
     course_list = [str(c).strip() for c in (raw_ids or []) if str(c).strip()] if isinstance(raw_ids, list) else []
     shutdown = bool(coerce_bool(args.get("shutdown_on_complete")))
     include_hw = coerce_bool(args.get("include_homework"))
-    force_vt = coerce_bool(args.get("force_video_time"))
     speed = coerce_float(args.get("speed"))
     jobs = coerce_int(args.get("jobs"))
     details = [
@@ -563,8 +572,6 @@ def _approval_start_study(args: Dict[str, Any], ctx: ToolContext) -> Optional[Di
         details.append(f"并发数：{jobs}")
     if include_hw:
         details.append("同时自动完成独立作业：是")
-    if force_vt:
-        details.append("强制补足视频时长：是")
     if shutdown:
         details.append("高危提示：任务完成后将自动关闭电脑")
     return {
@@ -692,10 +699,6 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                         "type": "boolean",
                         "description": "是否同时自动完成课程中的独立作业，默认沿用已保存配置。",
                     },
-                    "force_video_time": {
-                        "type": "boolean",
-                        "description": "是否强制补足视频学习时长，默认沿用已保存配置。",
-                    },
                 },
                 "required": ["course_ids"],
             },
@@ -710,7 +713,7 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
             description=(
                 "启动学习通课程辅助工具任务：visits（刷学习次数）、catalog（扫描课程视频/阅读/下载资源清单）、"
                 "homework_list（扫描独立作业列表）、homework（基于 homework_list 结果自动完成独立作业，高危需确认）、"
-                "video_time（基于 catalog 结果补视频观看时长）、read_time（累计阅读时长）、download（基于 catalog 结果批量下载课件）。"
+                "video_time（补音视频观看时长：支持 custom 自定义分钟数、full 按所选资源原片完整播放、full_course 一键强制刷满整门课全部音视频）、read_time（累计阅读时长）、download（基于 catalog 结果批量下载课件）。"
             ),
             parameters={
                 "type": "object",
@@ -763,7 +766,16 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                     },
                     "minutes": {
                         "type": "number",
-                        "description": "read_time / video_time 模式：每项的目标分钟数（0.1-1440，默认 30）。",
+                        "description": "read_time / video_time(custom) 模式：每项的目标分钟数（0.1-1440，默认 30）。",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["custom", "full", "full_course"],
+                        "description": "video_time 模式：custom（自定义分钟数，默认）、full（按所选音视频原片时长完整播放 1 遍）、full_course（一键强制刷满所选课程全部音视频，无需 catalog）。",
+                    },
+                    "speed": {
+                        "type": "number",
+                        "description": "video_time(full / full_course) 模式：播放倍速（1.0-2.0，默认 1.0）。",
                     },
                     "shutdown_on_complete": {
                         "type": "boolean",
@@ -903,7 +915,6 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                     "jobs": {"type": "integer", "description": "默认并发数（1-8）"},
                     "notopen_action": {"type": "string", "enum": ["retry", "continue"]},
                     "include_homework": {"type": "boolean", "description": "默认刷课时是否同时自动完成独立作业"},
-                    "force_video_time": {"type": "boolean", "description": "默认刷课时是否强制补足视频学习时长"},
                     "ai_enabled": {"type": "boolean", "description": "刷课时是否启用 AI 题库协同"},
                     "ai_priority": {
                         "type": "string",

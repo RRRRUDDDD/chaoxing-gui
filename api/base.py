@@ -311,7 +311,6 @@ class Chaoxing:
         self.cipher = AESCipher()
         self.tiku = tiku
         self.kwargs = kwargs
-        self.force_video_time = bool(kwargs.get("force_video_time", False))
         self.session_manager = SessionManager(account.username if account else None)
         self._closed = False
         self._root_course_list_html = None
@@ -672,11 +671,7 @@ class Chaoxing:
             if not card_page_has_payload(_resp.text):
                 break
 
-            _job_list, _job_info = (
-                decode_course_card(_resp.text, force_video_time=True)
-                if self.force_video_time
-                else decode_course_card(_resp.text)
-            )
+            _job_list, _job_info = decode_course_card(_resp.text)
             if _job_info.get("notOpen", False):
                 # 直接返回, 节省一次请求
                 logger.info("该章节未开放")
@@ -925,8 +920,6 @@ class Chaoxing:
 
 
     def _get_video_wait_time(self) -> int:
-        if self.force_video_time:
-            return int(random.uniform(30, 58))
         return int(random.uniform(30, 90))
 
     def study_video(
@@ -963,25 +956,19 @@ class Chaoxing:
             return StudyResult.SUCCESS
 
         raw_play_time = int(_job["playTime"]) // 1000
-        if self.force_video_time:
-            play_time = 0
-        else:
-            play_time = self._get_video_resume_time_seconds(_job["playTime"], duration)
-            if raw_play_time >= duration:
-                logger.info(
-                    "视频续播点 {}s 已达到或超过总时长 {}s，按官方播放器规则从 0s 重新播放: {}",
-                    raw_play_time,
-                    duration,
-                    _job["name"],
-                )
+        play_time = self._get_video_resume_time_seconds(_job["playTime"], duration)
+        if raw_play_time >= duration:
+            logger.info(
+                "视频续播点 {}s 已达到或超过总时长 {}s，按官方播放器规则从 0s 重新播放: {}",
+                raw_play_time,
+                duration,
+                _job["name"],
+            )
         last_log_time = None
         last_iter = time.time()
         wait_time = self._get_video_wait_time()
 
-        logger.info(
-            f"开始任务: {_job['name']}, 总时长: {duration}s, 已进行: {play_time}s"
-            + (" [强制刷时长模式]" if self.force_video_time else "")
-        )
+        logger.info(f"开始任务: {_job['name']}, 总时长: {duration}s, 已进行: {play_time}s")
 
         # 首次上报进度
         if callable(progress_callback):
@@ -996,21 +983,15 @@ class Chaoxing:
             forbidden_retry = 0
             max_forbidden_retry = 2
             passed = False
-            finished_full_duration = False
-            full_duration_retries = 0
-            max_full_duration_retries = 3
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
 
-            while not passed or (self.force_video_time and not finished_full_duration):
+            while not passed:
                 if _is_cancelled(cancel_check):
                     return StudyResult.SKIPPED
                 # Sometimes the last request needs to be sent several times to complete the task
                 if last_log_time is None or play_time - last_log_time >= wait_time or play_time == duration:
-                    if self.force_video_time:
-                        isdrag_val = 4 if int(play_time) >= duration else 0
-                    else:
-                        isdrag_val = 4 if play_time == duration else 3
+                    isdrag_val = 4 if play_time == duration else 3
                     passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration,
                                                             int(play_time), _type, headers=headers,
                                                             cancel_check=cancel_check,
@@ -1037,7 +1018,7 @@ class Chaoxing:
                             # otherwise every later report replays the stale value
                             # and keeps hitting 403 until the task is skipped.
                             duration = int(refreshed_meta.get("duration", duration))
-                            if refreshed_meta.get("playTime") is not None and not self.force_video_time:
+                            if refreshed_meta.get("playTime") is not None:
                                 play_time = self._get_video_resume_time_seconds(
                                     refreshed_meta["playTime"], duration
                                 )
@@ -1049,23 +1030,9 @@ class Chaoxing:
                     elif not passed and state != 200:
                         return StudyResult.ERROR
 
-                    if self.force_video_time and int(play_time) >= duration and state == 200:
-                        if passed or not _job.get("jobid"):
-                            finished_full_duration = True
-                            passed = True
-                            break
-                        full_duration_retries += 1
-                        if full_duration_retries >= max_full_duration_retries:
-                            logger.warning(
-                                "已达到完整时长但服务端未确认完成，已重试{}次: {}",
-                                full_duration_retries,
-                                _job["name"],
-                            )
-                            return StudyResult.ERROR
-
                     wait_time = self._get_video_wait_time()
                     last_log_time = play_time
-                    if passed and not self.force_video_time:
+                    if passed:
                         break
 
                 dt = (time.time() - last_iter) * _speed # Since uploading the progress takes time, we assume that the video is still playing in the background, so manually calculate the time elapsed is required

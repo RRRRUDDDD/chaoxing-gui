@@ -197,14 +197,12 @@ def card_page_has_payload(html_text: str) -> bool:
 
 def decode_course_card(
     html_text: str,
-    force_video_time: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     解析任务点列表页面，提取任务点信息
     
     Args:
         html_text: 任务点列表页面的HTML内容
-        force_video_time: 是否开启强制刷满音视频观看时长模式（默认关闭）
         
     Returns:
         待办任务点列表和任务信息的元组；passed_jobs 保留明确已完成的任务身份
@@ -233,22 +231,18 @@ def decode_course_card(
 
     # 处理所有附件任务
     cards = cards_data.get("attachments", [])
-    job_info["passed_jobs"] = _extract_passed_jobs(cards, force_video_time=force_video_time)
-    job_list = _process_attachment_cards(cards, force_video_time=force_video_time)
+    job_info["passed_jobs"] = _extract_passed_jobs(cards)
+    job_list = _process_attachment_cards(cards)
 
     return job_list, job_info
 
 
 def _extract_passed_jobs(
     cards: List[Dict[str, Any]],
-    force_video_time: bool = False,
 ) -> List[Dict[str, Any]]:
     """保留明确已完成任务的身份，允许完成后缺少 job 和播放参数。"""
     passed_jobs = []
     for card in cards:
-        if force_video_time and _is_video_or_audio_card(card):
-            # 强制刷时长模式下音视频需重新进入待办执行，不写入 passed_jobs 以免被调度层跳过。
-            continue
         card_type = card.get("type", "")
         property_data = card.get("property", {})
         if not isinstance(card_type, str) or not isinstance(property_data, dict):
@@ -350,14 +344,12 @@ _IGNORED_CARD_MODULES = frozenset({"insertclasstask"})
 
 def _process_attachment_cards(
     cards: List[Dict[str, Any]],
-    force_video_time: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     处理所有附件任务卡片，强化直播任务识别逻辑
     
     Args:
         cards: 附件任务卡片列表
-        force_video_time: 是否开启强制刷满音视频观看时长模式（默认关闭）
         
     Returns:
         处理后的任务列表
@@ -366,10 +358,10 @@ def _process_attachment_cards(
     
     for index, card in enumerate(cards):
         is_media = _is_video_or_audio_card(card)
-        # 跳过已通过的任务（字符串/数字也能正确识别）；强制刷时长模式下音视频不跳过
+        # 跳过已通过的任务（字符串/数字也能正确识别）
         card_passed = _normalize_bool(card.get("isPassed", False))
         card["isPassed"] = card_passed
-        if card_passed and not (force_video_time and is_media):
+        if card_passed:
             continue
 
         # 处理无job字段的特殊任务
@@ -382,13 +374,6 @@ def _process_attachment_cards(
                 work_job = _process_work_task(card)
                 if work_job and work_job.get("jobid"):
                     job_list.append(work_job)
-                continue
-            if force_video_time and is_media:
-                if "otherInfo" in card and isinstance(card["otherInfo"], str):
-                    card["otherInfo"] = card["otherInfo"].split("&")[0]
-                video_job = _process_video_task(card)
-                if video_job:
-                    job_list.append(video_job)
                 continue
             # 尝试识别阅读任务
             read_job = _process_read_task(card)

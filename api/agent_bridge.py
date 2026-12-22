@@ -94,7 +94,6 @@ class ChaoxingAgentBridge:
         notopen_action=None,
         shutdown_on_complete=False,
         include_homework=None,
-        force_video_time=None,
     ):
         saved = self._get_load_web_config()().get("settings")
         defaults = saved if isinstance(saved, dict) else {}
@@ -110,7 +109,6 @@ class ChaoxingAgentBridge:
             "notification_config": defaults.get("notification_config") if isinstance(defaults.get("notification_config"), dict) else {},
             "shutdown_on_complete": bool(shutdown_on_complete),
             "include_homework": bool(defaults.get("include_homework", False)) if include_homework is None else bool(include_homework),
-            "force_video_time": bool(defaults.get("force_video_time", False)) if force_video_time is None else bool(force_video_time),
         }
         common_config, configs = web_tasks.build_study_config(payload)
         try:
@@ -128,7 +126,6 @@ class ChaoxingAgentBridge:
             "jobs": common_config["jobs"],
             "notopen_action": common_config["notopen_action"],
             "include_homework": bool(common_config.get("include_homework", False)),
-            "force_video_time": bool(common_config.get("force_video_time", False)),
         }
 
     def start_course_tool(
@@ -312,7 +309,6 @@ class ChaoxingAgentBridge:
             "notopen_action": settings.get("notopen_action", "retry"),
             "shutdown_on_complete": bool(settings.get("shutdown_on_complete", False)),
             "include_homework": bool(settings.get("include_homework", False)),
-            "force_video_time": bool(settings.get("force_video_time", False)),
             "selectedCourseIds": selected,
         }
 
@@ -323,7 +319,7 @@ class ChaoxingAgentBridge:
             for key in ("speed", "jobs", "notopen_action"):
                 if key in patch:
                     settings[key] = patch[key]
-            for key in ("include_homework", "force_video_time"):
+            for key in ("include_homework",):
                 if key in patch:
                     settings[key] = bool(patch[key])
             stored["settings"] = settings

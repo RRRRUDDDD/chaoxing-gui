@@ -85,8 +85,6 @@ def init_chaoxing(common_config, tiku_config):
     extra_kwargs = {}
     if callable(common_config.get("quiz_review_handler")):
         extra_kwargs["quiz_review_handler"] = common_config["quiz_review_handler"]
-    if common_config.get("force_video_time"):
-        extra_kwargs["force_video_time"] = True
     chaoxing = Chaoxing(account=account, tiku=tiku, query_delay=query_delay, **extra_kwargs)
 
     return chaoxing

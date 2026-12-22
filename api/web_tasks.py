@@ -76,7 +76,6 @@ def initial_study_status(
     shutdown_on_complete=False,
     include_homework=False,
     homework_submit_mode="save",
-    force_video_time=False,
 ):
     return {
         "progress": 0,
@@ -86,7 +85,6 @@ def initial_study_status(
         "current_task": "",
         "shutdown_on_complete": bool(shutdown_on_complete),
         "include_homework": bool(include_homework),
-        "force_video_time": bool(force_video_time),
         "homework_submit_mode": normalize_submit_mode(homework_submit_mode),
         "stats": {
             "total_courses": 0, "completed_courses": 0, "failed_courses": 0,
@@ -754,8 +752,8 @@ def build_study_config(data):
     include_homework = data.get("include_homework", False)
     if not isinstance(include_homework, bool):
         raise ValueError("include_homework 必须为布尔值")
-    force_video_time = data.get("force_video_time", False)
-    if not isinstance(force_video_time, bool):
+    # Older front ends and recovery records may still send force_video_time; merged into video_time tool.
+    if not isinstance(data.get("force_video_time", False), bool):
         raise ValueError("force_video_time 必须为布尔值")
     common_config = {
         "username": username, "password": password, "use_cookies": use_cookies,
@@ -763,7 +761,6 @@ def build_study_config(data):
         "retry_interval": retry_interval, "notopen_action": notopen_action, "interactive": False,
         "shutdown_on_complete": shutdown_on_complete,
         "include_homework": include_homework,
-        "force_video_time": force_video_time,
     }
     return common_config, configs
 
@@ -858,7 +855,7 @@ def start_study_task(store, common_config, configs, *, launch_study=None) -> str
         key: common_config[key]
         for key in (
             "course_list", "jobs", "speed", "retry_interval", "notopen_action",
-            "include_homework", "force_video_time",
+            "include_homework",
         )
     }
     resume_config.update(zip(("tiku_config", "notification_config"), configs))
@@ -868,7 +865,6 @@ def start_study_task(store, common_config, configs, *, launch_study=None) -> str
             shutdown_on_complete=common_config["shutdown_on_complete"],
             include_homework=common_config["include_homework"],
             homework_submit_mode=(configs[0] if configs else {}).get("submit", "save"),
-            force_video_time=common_config["force_video_time"],
         ),
         {"courses": [], "active_jobs": {}},
         resume_config=resume_config,
@@ -983,7 +979,6 @@ def resume_study_task(
         initial_study_status(
             include_homework=common_config["include_homework"],
             homework_submit_mode=(configs[0] if configs else {}).get("submit", "save"),
-            force_video_time=common_config["force_video_time"],
         ),
         {"courses": [], "active_jobs": {}},
     )
