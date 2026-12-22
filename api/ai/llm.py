@@ -275,8 +275,8 @@ def _ensure_utf8_encoding(resp: Any) -> None:
     if "charset=" not in ctype:
         try:
             resp.encoding = "utf-8"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("设置响应默认 UTF-8 编码失败: {}", redact(exc))
 
 
 def _format_http_error(resp: requests.Response, *, api_key: str = "") -> ModelCallError:
