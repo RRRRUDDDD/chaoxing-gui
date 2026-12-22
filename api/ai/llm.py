@@ -586,18 +586,19 @@ def _build_protocol_request(
         endpoint = _normalize_endpoint(base_url, "/chat/completions")
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        lower_model = runtime_model.lower()
+        uses_max_completion_tokens = lower_model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
         payload = {
             "model": runtime_model,
             "messages": _to_openai_chat_messages(messages),
             "stream": bool(stream),
-            "max_tokens": limit,
+            ("max_completion_tokens" if uses_max_completion_tokens else "max_tokens"): limit,
         }
         if stream and include_stream_usage:
             payload["stream_options"] = {"include_usage": True}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
-        lower_model = runtime_model.lower()
         is_o_series = lower_model.startswith(("o1", "o3", "o4")) or "reasoner" in lower_model
         if enable_thinking:
             if not is_o_series:
@@ -1083,16 +1084,17 @@ def _call_once(
         endpoint = _normalize_endpoint(base_url, "/chat/completions")
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        lower_model = runtime_model.lower()
+        uses_max_completion_tokens = lower_model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
         payload = {
             "model": runtime_model,
             "messages": _to_openai_chat_messages(messages),
             "stream": False,
-            "max_tokens": limit,
+            ("max_completion_tokens" if uses_max_completion_tokens else "max_tokens"): limit,
         }
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
-        lower_model = runtime_model.lower()
         is_o_series = lower_model.startswith(("o1", "o3", "o4")) or "reasoner" in lower_model
         if enable_thinking:
             if not is_o_series:
@@ -1350,8 +1352,11 @@ def list_ollama_models(
         param_size = str(details.get("parameter_size") or "").strip()
         display_name = f"{model_id} ({param_size})" if param_size else model_id
         lower_id = model_id.lower()
-        has_vision = any(tok in lower_id for tok in ("vl", "vision", "llava", "minicpm-v", "moondream", "bakllava"))
-        enable_thinking = any(tok in lower_id for tok in ("deepseek-r1", "qwq", "r1:"))
+        has_vision = any(
+            tok in lower_id
+            for tok in ("vl", "vision", "llava", "minicpm-v", "moondream", "bakllava", "qwen3.5", "qwen4", "gemma3", "gemma4")
+        )
+        enable_thinking = any(tok in lower_id for tok in ("deepseek-r1", "deepseek-v4", "qwq", "r1:", "thinking"))
         models.append(
             {
                 "modelId": model_id,

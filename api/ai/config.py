@@ -12,11 +12,34 @@ from api.paths import data_dir
 from api.privacy import register_config, register_secret
 
 MAX_ANSWER_MODELS = 5
-PRESET_VERSION = 2
+PRESET_VERSION = 3
 
 VALID_PROTOCOLS = ("openai_chat", "openai_responses", "anthropic")
 VALID_PRIORITIES = ("local_ocs_ai", "local_ai_ocs", "local_ai_only", "ocs_only")
 VALID_SEARCH_PROVIDERS = ("tavily", "brave", "exa", "zhipu", "you", "deepseek")
+
+# Historical built-in preset models (presetVersion <= 2) eligible for automatic
+# replacement on preset upgrade when unmodified and not actively selected.
+LEGACY_PRESET_MODELS: Dict[str, Dict[str, Any]] = {
+    "deepseek/deepseek-chat": {"displayName": "DeepSeek Chat (V3)", "temperature": 0.2, "maxTokens": 4096},
+    "deepseek/deepseek-reasoner": {"displayName": "DeepSeek Reasoner (R1)", "temperature": 0.2, "maxTokens": 8192},
+    "openai/gpt-4o": {"displayName": "GPT-4o (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "openai/gpt-4o-mini": {"displayName": "GPT-4o mini (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "openai/o3-mini": {"displayName": "o3-mini (推理)", "temperature": 0.2, "maxTokens": 8192},
+    "anthropic/claude-3-7-sonnet-latest": {"displayName": "Claude 3.7 Sonnet (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "anthropic/claude-3-5-haiku-latest": {"displayName": "Claude 3.5 Haiku", "temperature": 0.2, "maxTokens": 4096},
+    "gemini/gemini-2.5-flash": {"displayName": "Gemini 2.5 Flash (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "gemini/gemini-2.5-pro": {"displayName": "Gemini 2.5 Pro (视觉+推理)", "temperature": 0.2, "maxTokens": 8192},
+    "siliconflow/Qwen/Qwen2.5-72B-Instruct": {"displayName": "Qwen2.5-72B-Instruct", "temperature": 0.2, "maxTokens": 4096},
+    "siliconflow/Qwen/Qwen2.5-VL-72B-Instruct": {"displayName": "Qwen2.5-VL-72B (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "siliconflow/deepseek-ai/DeepSeek-R1": {"displayName": "DeepSeek-R1 (推理)", "temperature": 0.2, "maxTokens": 8192},
+    "dashscope/qwen-plus": {"displayName": "Qwen Plus", "temperature": 0.2, "maxTokens": 4096},
+    "dashscope/qwen-vl-max": {"displayName": "Qwen-VL-Max (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "zhipu/glm-4-flash": {"displayName": "GLM-4-Flash", "temperature": 0.2, "maxTokens": 4096},
+    "zhipu/glm-4v-plus": {"displayName": "GLM-4V-Plus (视觉)", "temperature": 0.2, "maxTokens": 4096},
+    "moonshot/moonshot-v1-8k": {"displayName": "Moonshot v1 8K", "temperature": 0.2, "maxTokens": 4096},
+    "ollama/qwen2.5:7b": {"displayName": "Qwen2.5 7B (本地)", "temperature": 0.2, "maxTokens": 4096},
+}
 
 SEARCH_PROVIDERS_META: List[Dict[str, str]] = [
     {"id": "tavily", "name": "Tavily", "keyField": "tavilyApiKey", "website": "https://www.tavily.com/", "toolName": "tavily_search"},
@@ -42,21 +65,21 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "deepseek/deepseek-chat",
-                    "modelId": "deepseek-chat",
-                    "displayName": "DeepSeek Chat (V3)",
+                    "id": "deepseek/deepseek-flash",
+                    "modelId": "deepseek-flash",
+                    "displayName": "DeepSeek V4.1 Flash (主力·视觉)",
                     "platformId": "deepseek",
                     "enabled": True,
-                    "hasVision": False,
+                    "hasVision": True,
                     "enableThinking": False,
                     "thinkingEffort": "medium",
                     "temperature": 0.2,
                     "maxTokens": 4096,
                 },
                 {
-                    "id": "deepseek/deepseek-reasoner",
-                    "modelId": "deepseek-reasoner",
-                    "displayName": "DeepSeek Reasoner (R1)",
+                    "id": "deepseek/deepseek-v4-pro",
+                    "modelId": "deepseek-v4-pro",
+                    "displayName": "DeepSeek V4 Pro (旗舰·推理)",
                     "platformId": "deepseek",
                     "enabled": True,
                     "hasVision": False,
@@ -79,9 +102,9 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "openai/gpt-4o",
-                    "modelId": "gpt-4o",
-                    "displayName": "GPT-4o (视觉)",
+                    "id": "openai/gpt-6.2-sol",
+                    "modelId": "gpt-6.2-sol",
+                    "displayName": "GPT-6.2 Sol (主力·视觉)",
                     "platformId": "openai",
                     "enabled": True,
                     "hasVision": True,
@@ -91,9 +114,9 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "maxTokens": 4096,
                 },
                 {
-                    "id": "openai/gpt-4o-mini",
-                    "modelId": "gpt-4o-mini",
-                    "displayName": "GPT-4o mini (视觉)",
+                    "id": "openai/gpt-6-luna",
+                    "modelId": "gpt-6-luna",
+                    "displayName": "GPT-6 Luna (轻量·视觉)",
                     "platformId": "openai",
                     "enabled": True,
                     "hasVision": True,
@@ -103,12 +126,12 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "maxTokens": 4096,
                 },
                 {
-                    "id": "openai/o3-mini",
-                    "modelId": "o3-mini",
-                    "displayName": "o3-mini (推理)",
+                    "id": "openai/gpt-6.3-astra",
+                    "modelId": "gpt-6.3-astra",
+                    "displayName": "GPT-6.3 Astra (旗舰·推理)",
                     "platformId": "openai",
                     "enabled": True,
-                    "hasVision": False,
+                    "hasVision": True,
                     "enableThinking": True,
                     "thinkingEffort": "medium",
                     "temperature": 0.2,
@@ -128,9 +151,9 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "anthropic/claude-3-7-sonnet-latest",
-                    "modelId": "claude-3-7-sonnet-latest",
-                    "displayName": "Claude 3.7 Sonnet (视觉)",
+                    "id": "anthropic/claude-sonnet-5-6",
+                    "modelId": "claude-sonnet-5-6",
+                    "displayName": "Claude Sonnet 5.6 (主力·视觉)",
                     "platformId": "anthropic",
                     "enabled": True,
                     "hasVision": True,
@@ -140,16 +163,28 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "maxTokens": 4096,
                 },
                 {
-                    "id": "anthropic/claude-3-5-haiku-latest",
-                    "modelId": "claude-3-5-haiku-latest",
-                    "displayName": "Claude 3.5 Haiku",
+                    "id": "anthropic/claude-haiku-5-5",
+                    "modelId": "claude-haiku-5-5",
+                    "displayName": "Claude Haiku 5.5 (轻量·视觉)",
                     "platformId": "anthropic",
                     "enabled": True,
-                    "hasVision": False,
+                    "hasVision": True,
                     "enableThinking": False,
                     "thinkingEffort": "medium",
                     "temperature": 0.2,
                     "maxTokens": 4096,
+                },
+                {
+                    "id": "anthropic/claude-opus-5-6",
+                    "modelId": "claude-opus-5-6",
+                    "displayName": "Claude Opus 5.6 (旗舰·推理)",
+                    "platformId": "anthropic",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": True,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 8192,
                 },
             ],
         },
@@ -165,9 +200,9 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "gemini/gemini-2.5-flash",
-                    "modelId": "gemini-2.5-flash",
-                    "displayName": "Gemini 2.5 Flash (视觉)",
+                    "id": "gemini/gemini-4-hydrogen",
+                    "modelId": "gemini-4-hydrogen",
+                    "displayName": "Gemini 4 Hydrogen (轻量·视觉)",
                     "platformId": "gemini",
                     "enabled": True,
                     "hasVision": True,
@@ -177,14 +212,26 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "maxTokens": 4096,
                 },
                 {
-                    "id": "gemini/gemini-2.5-pro",
-                    "modelId": "gemini-2.5-pro",
-                    "displayName": "Gemini 2.5 Pro (视觉+推理)",
+                    "id": "gemini/gemini-4-neon",
+                    "modelId": "gemini-4-neon",
+                    "displayName": "Gemini 4 Neon (主力·视觉)",
                     "platformId": "gemini",
                     "enabled": True,
                     "hasVision": True,
                     "enableThinking": True,
                     "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 8192,
+                },
+                {
+                    "id": "gemini/gemini-4-carbon",
+                    "modelId": "gemini-4-carbon",
+                    "displayName": "Gemini 4 Carbon (旗舰·推理)",
+                    "platformId": "gemini",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": True,
+                    "thinkingEffort": "high",
                     "temperature": 0.2,
                     "maxTokens": 8192,
                 },
@@ -202,21 +249,9 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "siliconflow/Qwen/Qwen2.5-72B-Instruct",
-                    "modelId": "Qwen/Qwen2.5-72B-Instruct",
-                    "displayName": "Qwen2.5-72B-Instruct",
-                    "platformId": "siliconflow",
-                    "enabled": True,
-                    "hasVision": False,
-                    "enableThinking": False,
-                    "thinkingEffort": "medium",
-                    "temperature": 0.2,
-                    "maxTokens": 4096,
-                },
-                {
-                    "id": "siliconflow/Qwen/Qwen2.5-VL-72B-Instruct",
-                    "modelId": "Qwen/Qwen2.5-VL-72B-Instruct",
-                    "displayName": "Qwen2.5-VL-72B (视觉)",
+                    "id": "siliconflow/deepseek-ai/DeepSeek-V4.1-Flash",
+                    "modelId": "deepseek-ai/DeepSeek-V4.1-Flash",
+                    "displayName": "DeepSeek-V4.1-Flash (视觉)",
                     "platformId": "siliconflow",
                     "enabled": True,
                     "hasVision": True,
@@ -226,9 +261,21 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "maxTokens": 4096,
                 },
                 {
-                    "id": "siliconflow/deepseek-ai/DeepSeek-R1",
-                    "modelId": "deepseek-ai/DeepSeek-R1",
-                    "displayName": "DeepSeek-R1 (推理)",
+                    "id": "siliconflow/Qwen/Qwen3.5-122B-A10B",
+                    "modelId": "Qwen/Qwen3.5-122B-A10B",
+                    "displayName": "Qwen3.5-122B (主力·视觉)",
+                    "platformId": "siliconflow",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": False,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 4096,
+                },
+                {
+                    "id": "siliconflow/deepseek-ai/DeepSeek-V4-Pro",
+                    "modelId": "deepseek-ai/DeepSeek-V4-Pro",
+                    "displayName": "DeepSeek-V4-Pro (旗舰·推理)",
                     "platformId": "siliconflow",
                     "enabled": True,
                     "hasVision": False,
@@ -251,21 +298,9 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "dashscope/qwen-plus",
-                    "modelId": "qwen-plus",
-                    "displayName": "Qwen Plus",
-                    "platformId": "dashscope",
-                    "enabled": True,
-                    "hasVision": False,
-                    "enableThinking": False,
-                    "thinkingEffort": "medium",
-                    "temperature": 0.2,
-                    "maxTokens": 4096,
-                },
-                {
-                    "id": "dashscope/qwen-vl-max",
-                    "modelId": "qwen-vl-max",
-                    "displayName": "Qwen-VL-Max (视觉)",
+                    "id": "dashscope/qwen3.7-plus",
+                    "modelId": "qwen3.7-plus",
+                    "displayName": "Qwen3.7 Plus (主力·视觉)",
                     "platformId": "dashscope",
                     "enabled": True,
                     "hasVision": True,
@@ -273,6 +308,30 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "thinkingEffort": "medium",
                     "temperature": 0.2,
                     "maxTokens": 4096,
+                },
+                {
+                    "id": "dashscope/qwen3.8-flash",
+                    "modelId": "qwen3.8-flash",
+                    "displayName": "Qwen3.8 Flash (轻量·视觉)",
+                    "platformId": "dashscope",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": False,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 4096,
+                },
+                {
+                    "id": "dashscope/qwen4-max",
+                    "modelId": "qwen4-max",
+                    "displayName": "Qwen4 Max (旗舰·视觉+推理)",
+                    "platformId": "dashscope",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": True,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 8192,
                 },
             ],
         },
@@ -288,21 +347,9 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "zhipu/glm-4-flash",
-                    "modelId": "glm-4-flash",
-                    "displayName": "GLM-4-Flash",
-                    "platformId": "zhipu",
-                    "enabled": True,
-                    "hasVision": False,
-                    "enableThinking": False,
-                    "thinkingEffort": "medium",
-                    "temperature": 0.2,
-                    "maxTokens": 4096,
-                },
-                {
-                    "id": "zhipu/glm-4v-plus",
-                    "modelId": "glm-4v-plus",
-                    "displayName": "GLM-4V-Plus (视觉)",
+                    "id": "zhipu/glm-5.3-flash",
+                    "modelId": "glm-5.3-flash",
+                    "displayName": "GLM-5.3 Flash (轻量·视觉)",
                     "platformId": "zhipu",
                     "enabled": True,
                     "hasVision": True,
@@ -310,6 +357,18 @@ def default_platforms() -> List[Dict[str, Any]]:
                     "thinkingEffort": "medium",
                     "temperature": 0.2,
                     "maxTokens": 4096,
+                },
+                {
+                    "id": "zhipu/glm-5.4",
+                    "modelId": "glm-5.4",
+                    "displayName": "GLM-5.4 (旗舰·视觉+推理)",
+                    "platformId": "zhipu",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": True,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 8192,
                 },
             ],
         },
@@ -325,16 +384,28 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "moonshot/moonshot-v1-8k",
-                    "modelId": "moonshot-v1-8k",
-                    "displayName": "Moonshot v1 8K",
+                    "id": "moonshot/kimi-k3.1-pro-highspeed",
+                    "modelId": "kimi-k3.1-pro-highspeed",
+                    "displayName": "Kimi K3.1 Pro 高速版 (视觉)",
                     "platformId": "moonshot",
                     "enabled": True,
-                    "hasVision": False,
+                    "hasVision": True,
                     "enableThinking": False,
                     "thinkingEffort": "medium",
                     "temperature": 0.2,
                     "maxTokens": 4096,
+                },
+                {
+                    "id": "moonshot/kimi-k3.1-pro",
+                    "modelId": "kimi-k3.1-pro",
+                    "displayName": "Kimi K3.1 Pro (旗舰·视觉+推理)",
+                    "platformId": "moonshot",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": True,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 8192,
                 },
             ],
         },
@@ -350,9 +421,21 @@ def default_platforms() -> List[Dict[str, Any]]:
             "isPreset": True,
             "models": [
                 {
-                    "id": "ollama/qwen2.5:7b",
-                    "modelId": "qwen2.5:7b",
-                    "displayName": "Qwen2.5 7B (本地)",
+                    "id": "ollama/qwen3.5:9b",
+                    "modelId": "qwen3.5:9b",
+                    "displayName": "Qwen3.5 9B (本地·视觉)",
+                    "platformId": "ollama",
+                    "enabled": True,
+                    "hasVision": True,
+                    "enableThinking": False,
+                    "thinkingEffort": "medium",
+                    "temperature": 0.2,
+                    "maxTokens": 4096,
+                },
+                {
+                    "id": "ollama/qwen3:8b",
+                    "modelId": "qwen3:8b",
+                    "displayName": "Qwen3 8B (本地)",
                     "platformId": "ollama",
                     "enabled": True,
                     "hasVision": False,
@@ -484,12 +567,41 @@ def _normalize_platform(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _is_unmodified_legacy_preset(model: Dict[str, Any]) -> bool:
+    legacy = LEGACY_PRESET_MODELS.get(model["id"])
+    if not legacy:
+        return False
+    return (
+        model.get("displayName") == legacy["displayName"]
+        and abs(float(model.get("temperature", 0.2)) - float(legacy["temperature"])) < 1e-9
+        and int(model.get("maxTokens", 4096)) == int(legacy["maxTokens"])
+    )
+
+
+def _collect_selected_model_ids(raw: Dict[str, Any]) -> set[str]:
+    selected: set[str] = set()
+    for field in ("selectedTextModels", "selectedSummaryModels"):
+        vals = raw.get(field)
+        if isinstance(vals, list):
+            for item in vals:
+                sid = str(item or "").strip()
+                if sid:
+                    selected.add(sid)
+    for field in ("selectedVisionModel", "selectedAgentModel"):
+        sid = str(raw.get(field) or "").strip()
+        if sid:
+            selected.add(sid)
+    return selected
+
+
 def _refresh_builtin_presets(
     platforms: List[Dict[str, Any]],
     preset_platforms: List[Dict[str, Any]],
+    protected_model_ids: Optional[set[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Losslessly append newly added preset platforms and models without touching custom platforms or user selections."""
+    """Upgrade built-in presets while preserving custom platforms, custom models, active selections, and edited legacy entries."""
     preset_by_id = {p["id"]: p for p in preset_platforms}
+    protected = protected_model_ids or set()
     existing_pids = set()
 
     for platform in platforms:
@@ -500,13 +612,28 @@ def _refresh_builtin_presets(
         preset = preset_by_id.get(pid)
         if not preset:
             continue
-        existing_ids = {m["id"] for m in platform.get("models", [])}
-        existing_model_ids = {m["modelId"] for m in platform.get("models", [])}
+
+        preset_model_ids = {m["id"] for m in preset.get("models", [])}
+        kept_models: List[Dict[str, Any]] = []
+        for existing in platform.get("models", []):
+            mid = existing["id"]
+            if (
+                mid not in preset_model_ids
+                and mid not in protected
+                and _is_unmodified_legacy_preset(existing)
+            ):
+                continue
+            kept_models.append(existing)
+
+        existing_ids = {m["id"] for m in kept_models}
+        existing_model_ids = {m["modelId"] for m in kept_models}
+        new_presets: List[Dict[str, Any]] = []
         for preset_model in preset.get("models", []):
             if preset_model["id"] not in existing_ids and preset_model["modelId"] not in existing_model_ids:
-                platform["models"].append(copy.deepcopy(preset_model))
+                new_presets.append(copy.deepcopy(preset_model))
                 existing_ids.add(preset_model["id"])
                 existing_model_ids.add(preset_model["modelId"])
+        platform["models"] = new_presets + kept_models
 
     for preset in preset_platforms:
         if preset["id"] not in existing_pids:
@@ -535,7 +662,11 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
                 seen_pids.add(norm["id"])
                 platforms.append(norm)
         if stored_preset_version < PRESET_VERSION:
-            platforms = _refresh_builtin_presets(platforms, base["platforms"])
+            platforms = _refresh_builtin_presets(
+                platforms,
+                base["platforms"],
+                protected_model_ids=_collect_selected_model_ids(raw),
+            )
     else:
         platforms = base["platforms"]
 

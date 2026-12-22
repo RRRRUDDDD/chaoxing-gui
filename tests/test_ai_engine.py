@@ -92,7 +92,7 @@ class TestAnswerValidationAndCorrectionRetry(unittest.TestCase):
         self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-engine"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         cfg["engine"]["enabled"] = True
         cfg["engine"]["autoSaveToBank"] = True
         self.cfg.save(cfg)
@@ -209,19 +209,19 @@ class TestAnswerValidationAndCorrectionRetry(unittest.TestCase):
 
     def test_summary_model_also_runs_correction_retry(self):
         cfg = self.cfg.load()
-        cfg["selectedSummaryModels"] = ["deepseek/deepseek-reasoner"]
+        cfg["selectedSummaryModels"] = ["deepseek/deepseek-v4-pro"]
         self.cfg.save(cfg)
 
         summary_calls = 0
 
         def fake_call(platform, model, messages, **kwargs):
             nonlocal summary_calls
-            if model["id"] == "deepseek/deepseek-reasoner":
+            if model["id"] == "deepseek/deepseek-v4-pro":
                 summary_calls += 1
                 if summary_calls == 1:
-                    return ModelCallResult(content='{"answer":"无此选项"}', model_name="DeepSeek Reasoner")
-                return ModelCallResult(content='{"answer":"键盘###鼠标"}', model_name="DeepSeek Reasoner")
-            return ModelCallResult(content='{"answer":"键盘###鼠标"}', model_name="DeepSeek Chat")
+                    return ModelCallResult(content='{"answer":"无此选项"}', model_name="DeepSeek V4 Pro")
+                return ModelCallResult(content='{"answer":"键盘###鼠标"}', model_name="DeepSeek V4 Pro")
+            return ModelCallResult(content='{"answer":"键盘###鼠标"}', model_name="DeepSeek V4.1 Flash")
 
         with patch("api.ai.engine.call_model", side_effect=fake_call):
             res = self.engine.answer_question(
@@ -253,9 +253,9 @@ class TestBatchAnsweringAndDynamicPrompt(unittest.TestCase):
         self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-batch"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         cfg["platforms"][1]["apiKey"] = "sk-test-vision"
-        cfg["selectedVisionModel"] = "openai/gpt-4o"
+        cfg["selectedVisionModel"] = "openai/gpt-6.2-sol"
         cfg["engine"]["enabled"] = True
         cfg["engine"]["autoSaveToBank"] = True
         self.cfg.save(cfg)
@@ -345,9 +345,9 @@ class TestBatchAnsweringAndDynamicPrompt(unittest.TestCase):
 
         def fake_call(platform, model, messages, **kwargs):
             nonlocal batch_calls, vision_calls
-            if model["id"] == "openai/gpt-4o":
+            if model["id"] == "openai/gpt-6.2-sol":
                 vision_calls += 1
-                return ModelCallResult(content='{"answer":"图答案"}', model_name="GPT-4o")
+                return ModelCallResult(content='{"answer":"图答案"}', model_name="GPT-6.2 Sol")
             batch_calls += 1
             payload = json.loads(messages[1]["content"])
             return ModelCallResult(

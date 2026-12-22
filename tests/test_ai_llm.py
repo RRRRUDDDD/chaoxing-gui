@@ -332,15 +332,21 @@ class TestOllamaDiscovery(unittest.TestCase):
                         "model": "deepseek-r1:8b",
                         "details": {},
                     },
+                    {
+                        "name": "qwen3.5:9b",
+                        "model": "qwen3.5:9b",
+                        "details": {"parameter_size": "9B"},
+                    },
                 ]
             },
         )
         models = list_ollama_models("http://127.0.0.1:11434/v1", timeout=5, session=session)
         session.get.assert_called_once_with("http://127.0.0.1:11434/api/tags", timeout=5, allow_redirects=False)
-        self.assertEqual([m["modelId"] for m in models], ["qwen2.5:7b", "llava:latest", "deepseek-r1:8b"])
+        self.assertEqual([m["modelId"] for m in models], ["qwen2.5:7b", "llava:latest", "deepseek-r1:8b", "qwen3.5:9b"])
         self.assertEqual(models[0]["displayName"], "qwen2.5:7b (7.6B)")
         self.assertTrue(models[1]["hasVision"])
         self.assertTrue(models[2]["enableThinking"])
+        self.assertTrue(models[3]["hasVision"])
 
 
 def _mock_sse_response(lines, *, status_code: int = 200, content_type: str = "text/event-stream; charset=utf-8"):
@@ -581,6 +587,25 @@ class TestLLMStreaming(unittest.TestCase):
             rate_limiter=ProviderRateLimiter(concurrency=2),
         )
         self.assertEqual(res.content, "非流式中文回复：学习情况正常")
+
+    def test_gpt6_uses_max_completion_tokens_in_openai_chat(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
+        model = {"id": "openai/gpt-6.2-sol", "modelId": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "maxTokens": 2048}
+
+        session = MagicMock()
+        session.post.return_value = _mock_response(200, {"choices": [{"message": {"content": "ok"}}]})
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+        )
+        self.assertEqual(res.content, "ok")
+        sent_payload = session.post.call_args.kwargs["json"]
+        self.assertEqual(sent_payload["max_completion_tokens"], 2048)
+        self.assertNotIn("max_tokens", sent_payload)
 
 
 if __name__ == "__main__":

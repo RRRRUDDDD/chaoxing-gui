@@ -94,7 +94,7 @@ class AgentToolRegistryTests(unittest.TestCase):
 
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
         plat, mod = self.cfg.resolve_agent_model()
 
@@ -399,7 +399,7 @@ class AgentToolRegistryTests(unittest.TestCase):
 
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         # Folder management (create / rename / list / reject delete)

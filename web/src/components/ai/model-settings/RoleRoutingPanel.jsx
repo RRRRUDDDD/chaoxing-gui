@@ -315,7 +315,7 @@ export default function RoleRoutingPanel({
         <div className="grid gap-2 sm:grid-cols-12">
           <Input
             className="h-9 text-xs sm:col-span-5"
-            placeholder="模型 ID（如 gpt-4.1-mini）"
+            placeholder="模型 ID（如 gpt-6.2-sol、deepseek-flash）"
             value={newModelId}
             onChange={(e) => setNewModelId(e.target.value)}
           />

@@ -291,7 +291,7 @@ def _search_deepseek(query: str, api_key: str, session: Optional[requests.Sessio
         "https://api.deepseek.com/v1/chat/completions",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
         json={
-            "model": "deepseek-chat",
+            "model": "deepseek-flash",
             "messages": [
                 {
                     "role": "system",

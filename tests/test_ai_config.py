@@ -85,8 +85,9 @@ class TestAIConfigPresetRefresh(unittest.TestCase):
             self.assertIn("deepseek/my-custom-finetune", ds_models)
             self.assertEqual(ds_models["deepseek/deepseek-chat"]["displayName"], "DeepSeek Custom Label")
             self.assertEqual(ds_models["deepseek/deepseek-chat"]["temperature"], 0.7)
-            # Newly added built-in model from presets is appended
-            self.assertIn("deepseek/deepseek-reasoner", ds_models)
+            # Newly added built-in models from presets are inserted ahead of legacy/custom entries
+            self.assertIn("deepseek/deepseek-flash", ds_models)
+            self.assertIn("deepseek/deepseek-v4-pro", ds_models)
 
             # Custom platform and user selections remain untouched
             custom = next((p for p in loaded["platforms"] if p["id"] == "custom_123"), None)
@@ -100,13 +101,80 @@ class TestAIConfigPresetRefresh(unittest.TestCase):
             loaded_ids = {p["id"] for p in loaded["platforms"]}
             self.assertTrue(preset_ids.issubset(loaded_ids))
 
+    def test_preset_upgrade_replaces_unmodified_unused_legacy_models_and_keeps_selected(self):
+        v2_config = {
+            "presetVersion": 2,
+            "platforms": [
+                {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "displayName": "OpenAI",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiProtocol": "openai_chat",
+                    "apiKey": "sk-openai-user",
+                    "enabled": True,
+                    "isPreset": True,
+                    "models": [
+                        {"id": "openai/gpt-4o", "modelId": "gpt-4o", "displayName": "GPT-4o (视觉)", "temperature": 0.2, "maxTokens": 4096},
+                        {"id": "openai/gpt-4o-mini", "modelId": "gpt-4o-mini", "displayName": "GPT-4o mini (视觉)", "temperature": 0.2, "maxTokens": 4096},
+                        {"id": "openai/o3-mini", "modelId": "o3-mini", "displayName": "o3-mini (推理)", "temperature": 0.2, "maxTokens": 8192},
+                    ],
+                },
+                {
+                    "id": "gemini",
+                    "name": "Gemini",
+                    "displayName": "Google Gemini",
+                    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "apiProtocol": "openai_chat",
+                    "apiKey": "sk-gemini-user",
+                    "enabled": True,
+                    "isPreset": True,
+                    "models": [
+                        {"id": "gemini/gemini-2.5-flash", "modelId": "gemini-2.5-flash", "displayName": "Gemini 2.5 Flash (视觉)", "hasVision": True, "temperature": 0.2, "maxTokens": 4096},
+                        {"id": "gemini/gemini-2.5-pro", "modelId": "gemini-2.5-pro", "displayName": "Gemini 2.5 Pro (视觉+推理)", "hasVision": True, "temperature": 0.2, "maxTokens": 8192},
+                    ],
+                },
+                {
+                    "id": "moonshot",
+                    "name": "Moonshot",
+                    "displayName": "Moonshot Kimi",
+                    "baseUrl": "https://api.moonshot.cn/v1",
+                    "apiProtocol": "openai_chat",
+                    "apiKey": "",
+                    "enabled": True,
+                    "isPreset": True,
+                    "models": [
+                        {"id": "moonshot/moonshot-v1-8k", "modelId": "moonshot-v1-8k", "displayName": "Moonshot v1 8K", "temperature": 0.2, "maxTokens": 4096},
+                    ],
+                },
+            ],
+            "selectedVisionModel": "gemini/gemini-2.5-flash",
+        }
+
+        upgraded = normalize_config(v2_config)
+        self.assertEqual(upgraded["presetVersion"], PRESET_VERSION)
+
+        openai = next(p for p in upgraded["platforms"] if p["id"] == "openai")
+        self.assertEqual(openai["apiKey"], "sk-openai-user")
+        self.assertEqual([m["modelId"] for m in openai["models"]], ["gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra"])
+
+        gemini = next(p for p in upgraded["platforms"] if p["id"] == "gemini")
+        gemini_ids = [m["id"] for m in gemini["models"]]
+        self.assertEqual(gemini_ids[:3], ["gemini/gemini-4-hydrogen", "gemini/gemini-4-neon", "gemini/gemini-4-carbon"])
+        self.assertIn("gemini/gemini-2.5-flash", gemini_ids)
+        self.assertNotIn("gemini/gemini-2.5-pro", gemini_ids)
+        self.assertEqual(upgraded["selectedVisionModel"], "gemini/gemini-2.5-flash")
+
+        moonshot = next(p for p in upgraded["platforms"] if p["id"] == "moonshot")
+        self.assertEqual([m["modelId"] for m in moonshot["models"]], ["kimi-k3.1-pro-highspeed", "kimi-k3.1-pro"])
+
     def test_same_preset_version_does_not_readd_deleted_builtin_models(self):
         cfg = normalize_config(None)
         ds = next(p for p in cfg["platforms"] if p["id"] == "deepseek")
-        ds["models"] = [m for m in ds["models"] if m["id"] != "deepseek/deepseek-reasoner"]
+        ds["models"] = [m for m in ds["models"] if m["id"] != "deepseek/deepseek-v4-pro"]
         reloaded = normalize_config(cfg)
         ds2 = next(p for p in reloaded["platforms"] if p["id"] == "deepseek")
-        self.assertNotIn("deepseek/deepseek-reasoner", [m["id"] for m in ds2["models"]])
+        self.assertNotIn("deepseek/deepseek-v4-pro", [m["id"] for m in ds2["models"]])
 
 
 class TestDiscoverModelsRoute(unittest.TestCase):

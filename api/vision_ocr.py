@@ -3,9 +3,9 @@
 外部 AI 视觉模型 OCR 模块
 
 支持多种 AI 视觉模型进行图片文字/公式识别：
-- OpenAI GPT-4o / GPT-4-vision
-- Claude 3 Vision (Anthropic)
-- 通义千问 VL (Qwen-VL)
+- OpenAI GPT-6 Vision
+- Claude Vision (Anthropic)
+- 通义千问多模态 (Qwen)
 - 硅基流动 (SiliconFlow) 视觉模型
 - 其他 OpenAI 兼容 API
 
@@ -67,23 +67,23 @@ DEFAULT_OCR_PROMPT = """你是一个专业的 OCR 文字识别引擎。请严格
 PROVIDER_DEFAULTS: Dict[str, Dict[str, str]] = {
     "openai": {
         "endpoint": "https://api.openai.com/v1/chat/completions",
-        "model": "gpt-4o",
+        "model": "gpt-6.1-terra",
     },
     "claude": {
         "endpoint": "https://api.anthropic.com/v1/messages",
-        "model": "claude-3-5-sonnet-20241022",
+        "model": "claude-sonnet-5-6",
     },
     "qwen": {
         "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-        "model": "qwen-vl-plus",
+        "model": "qwen3.8-flash",
     },
     "siliconflow": {
         "endpoint": "https://api.siliconflow.cn/v1/chat/completions",
-        "model": "Qwen/Qwen2-VL-72B-Instruct",
+        "model": "deepseek-ai/DeepSeek-V4.1-Flash",
     },
     "openai_compatible": {
         "endpoint": "",  # 必须用户指定
-        "model": "gpt-4o",
+        "model": "gpt-6.1-terra",
     },
 }
 
@@ -226,6 +226,8 @@ def _call_openai_compatible(config: Dict[str, str], image_bytes: bytes) -> OCRRe
         "Content-Type": "application/json",
     }
 
+    lower_model = str(config["model"]).lower()
+    token_key = "max_completion_tokens" if lower_model.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6")) else "max_tokens"
     payload = {
         "model": config["model"],
         "messages": [
@@ -242,7 +244,7 @@ def _call_openai_compatible(config: Dict[str, str], image_bytes: bytes) -> OCRRe
                 ]
             }
         ],
-        "max_tokens": 1024,
+        token_key: 1024,
         "temperature": 0.1,
     }
 

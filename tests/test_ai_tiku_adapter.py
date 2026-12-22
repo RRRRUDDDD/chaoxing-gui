@@ -20,7 +20,7 @@ class TestTikuHybridAdapter(unittest.TestCase):
         self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-hybrid"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         cfg["engine"]["enabled"] = True
         cfg["engine"]["autoSaveToBank"] = True
         self.cfg.save(cfg)

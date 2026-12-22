@@ -142,7 +142,7 @@ class TestQuizRetryStateUnit(unittest.TestCase):
                 cfg_store = AIConfigStore(os.path.join(tmpdir, "ai_config.json"))
                 cfg = cfg_store.load()
                 cfg["platforms"][0]["apiKey"] = "sk-test"
-                cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+                cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
                 cfg["engine"]["enabled"] = True
                 cfg_store.save(cfg)
                 engine = AIEngine(db, cfg_store)

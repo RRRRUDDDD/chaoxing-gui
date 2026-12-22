@@ -117,8 +117,8 @@ class TestAISubsystem(unittest.TestCase):
     def test_engine_layered_models_summary_and_same_question_dedup(self):
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-deepseek"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat", "deepseek/deepseek-reasoner"]
-        cfg["selectedSummaryModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"]
+        cfg["selectedSummaryModels"] = ["deepseek/deepseek-flash"]
         cfg["engine"]["enabled"] = True
         cfg["engine"]["autoSaveToBank"] = True
         cfg["engine"]["enableSameQuestionCheck"] = True
@@ -158,7 +158,7 @@ class TestAISubsystem(unittest.TestCase):
     def test_hybrid_tiku_cooperation_priorities(self):
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         cfg["engine"]["enabled"] = True
         cfg["engine"]["priority"] = "local_ocs_ai"
         self.cfg.save(cfg)
@@ -184,7 +184,7 @@ class TestAISubsystem(unittest.TestCase):
     def test_practice_study_graph_and_agent_chat(self):
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         q = self.db.save_question(
@@ -273,7 +273,7 @@ class TestAISubsystem(unittest.TestCase):
     def test_agent_chaoxing_tools_and_react_fallback(self):
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         class FakeChaoxingBridge:
@@ -426,7 +426,7 @@ class TestAISubsystem(unittest.TestCase):
 
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         # Seed question, pending correction, practice history, and knowledge graph
@@ -583,7 +583,7 @@ class TestAISubsystem(unittest.TestCase):
 
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         test_app = Flask(__name__)
@@ -779,7 +779,7 @@ class TestAISubsystem(unittest.TestCase):
 
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         # 1) Multi-step token usage accumulation across OpenAI / Anthropic / Responses schemas
@@ -882,7 +882,7 @@ class TestAISubsystem(unittest.TestCase):
         # 4) Adaptive native tool probing for reasoner models: tries native first, caches failure
         clear_native_tool_capability_cache()
         plat = cfg["platforms"][0]
-        reasoner_model = next(m for m in plat["models"] if m["modelId"] == "deepseek-reasoner")
+        reasoner_model = next(m for m in plat["models"] if m["modelId"] == "deepseek-v4-pro")
         probe_log = []
 
         def probe_caller(p, m, msgs, **kwargs):
@@ -890,7 +890,7 @@ class TestAISubsystem(unittest.TestCase):
             probe_log.append(has_tools)
             if has_tools:
                 raise ModelCallError("HTTP 400: tool calling unsupported", status_code=400, retryable=False)
-            return ModelCallResult(content="直接回复", model_name="DeepSeek Reasoner")
+            return ModelCallResult(content="直接回复", model_name="DeepSeek V4 Pro")
 
         run_agent_loop(
             plat,
@@ -902,7 +902,7 @@ class TestAISubsystem(unittest.TestCase):
         )
         # First turn probed native (True), then fell back to ReAct (False)
         self.assertEqual(probe_log, [True, False])
-        self.assertIn(("deepseek", "deepseek-reasoner"), _NATIVE_TOOL_UNSUPPORTED)
+        self.assertIn(("deepseek", "deepseek-v4-pro"), _NATIVE_TOOL_UNSUPPORTED)
 
         # Second turn skips native probe directly
         probe_log.clear()
@@ -924,8 +924,8 @@ class TestAISubsystem(unittest.TestCase):
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-deepseek"
         cfg["platforms"][1]["apiKey"] = "sk-openai"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
-        cfg["selectedVisionModel"] = "openai/gpt-4o"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-v4-pro"]
+        cfg["selectedVisionModel"] = "openai/gpt-6.2-sol"
         self.cfg.save(cfg)
 
         class ApprovalBridge:
@@ -1008,9 +1008,9 @@ class TestAISubsystem(unittest.TestCase):
 
         def vision_aware_llm(platform, model, messages, **kwargs):
             seen_calls.append((model["modelId"], messages))
-            if model["modelId"] == "gpt-4o":
-                return ModelCallResult(content="图片题目：求 sin(x) 的导数", model_name="GPT-4o")
-            return ModelCallResult(content="sin(x) 的导数是 cos(x)。", model_name="DeepSeek Chat")
+            if model["modelId"] == "gpt-6.2-sol":
+                return ModelCallResult(content="图片题目：求 sin(x) 的导数", model_name="GPT-6.2 Sol")
+            return ModelCallResult(content="sin(x) 的导数是 cos(x)。", model_name="DeepSeek V4 Pro")
 
         with patch("api.ai.study_ai.call_model", side_effect=vision_aware_llm):
             r_img = client.post(
@@ -1027,10 +1027,10 @@ class TestAISubsystem(unittest.TestCase):
             self.assertEqual(r_img.status_code, 200)
             body = r_img.get_json()
             self.assertTrue(body["status"])
-            # First call extracted image via configured vision model GPT-4o, second answered with DeepSeek
-            self.assertEqual(seen_calls[0][0], "gpt-4o")
+            # First call extracted image via configured vision model GPT-6.2 Sol, second answered with DeepSeek
+            self.assertEqual(seen_calls[0][0], "gpt-6.2-sol")
             self.assertEqual(seen_calls[0][1][0]["images"], [tiny_png])
-            self.assertEqual(seen_calls[1][0], "deepseek-chat")
+            self.assertEqual(seen_calls[1][0], "deepseek-v4-pro")
             self.assertIn("图片内容识别结果", seen_calls[1][1][-1]["content"])
             # Session persisted in SQLite contains imageCount=1 and NO raw base64 data URL
             saved_sess = self.db.get_agent_session(body["data"]["session"]["id"])
@@ -1144,7 +1144,7 @@ class TestAISubsystem(unittest.TestCase):
     def test_phase4_long_session_summary_compression_truncate_edit_and_delete_rpc(self):
         cfg = self.cfg.load()
         cfg["platforms"][0]["apiKey"] = "sk-test-key"
-        cfg["selectedTextModels"] = ["deepseek/deepseek-chat"]
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
         self.cfg.save(cfg)
 
         test_app = Flask(__name__)
