@@ -3,10 +3,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+import io
+import json
 import threading
 import time
 import unittest
 from unittest.mock import MagicMock
+
+import requests
+from requests.utils import get_encoding_from_headers
 
 from api.ai.llm import (
     ModelCallError,
@@ -501,6 +506,81 @@ class TestLLMStreaming(unittest.TestCase):
         )
         self.assertEqual(res2.content, "非流式兜底响应")
         self.assertEqual(session2.post.call_count, 2)
+
+    def test_sse_stream_utf8_without_charset_header_does_not_mojibake_or_split_on_0x85(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
+        model = {"id": "openai/gpt-4o", "modelId": "gpt-4o", "displayName": "GPT-4o"}
+
+        # Includes UTF-8 characters whose bytes contain 0x85 (e.g. 情=E6 83 85, 全=E5 85 A8, 内=E5 86 85),
+        # which `requests.iter_lines(decode_unicode=True)` with default ISO-8859-1 both garbles and splits on U+0085.
+        text_chunks = [
+            "一、当前状态与全部内容情况：",
+            "本地题库总题数 1928 题（100% 为 AI 题目）。",
+        ]
+        reasoning_chunk = "先核对学习总览情况与关联数据。"
+        raw_sse = (
+            "\ufeff"
+            + f"data: {json.dumps({'choices': [{'delta': {'reasoning_content': reasoning_chunk}}]}, ensure_ascii=False)}\n\n"
+            + f"data: {json.dumps({'choices': [{'delta': {'content': text_chunks[0]}}]}, ensure_ascii=False)}\n\n"
+            + f"data: {json.dumps({'choices': [{'delta': {'content': text_chunks[1]}}]}, ensure_ascii=False)}\n\n"
+            + "data: [DONE]\n\n"
+        ).encode("utf-8")
+
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers["Content-Type"] = "text/event-stream"  # No charset parameter!
+        resp.encoding = get_encoding_from_headers(resp.headers)
+        self.assertEqual(resp.encoding, "ISO-8859-1")
+        resp.raw = io.BytesIO(raw_sse)
+        resp.raw.decode_content = True
+
+        session = MagicMock()
+        session.post.return_value = resp
+        deltas = []
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "查看学习总览"}],
+            retry_count=0,
+            session=session,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda kind, chunk: deltas.append((kind, chunk)),
+        )
+        self.assertEqual(res.reasoning, reasoning_chunk)
+        self.assertEqual(res.content, "".join(text_chunks))
+        self.assertEqual(
+            deltas,
+            [
+                ("reasoning", reasoning_chunk),
+                ("text", text_chunks[0]),
+                ("text", text_chunks[1]),
+            ],
+        )
+
+    def test_non_stream_text_plain_utf8_json_without_charset_header(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
+        model = {"id": "openai/gpt-4o", "modelId": "gpt-4o", "displayName": "GPT-4o"}
+
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers["Content-Type"] = "text/plain"  # `requests` defaults this to ISO-8859-1
+        resp.encoding = get_encoding_from_headers(resp.headers)
+        resp._content = json.dumps(
+            {"choices": [{"message": {"content": "非流式中文回复：学习情况正常"}}]},
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        session = MagicMock()
+        session.post.return_value = resp
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+        )
+        self.assertEqual(res.content, "非流式中文回复：学习情况正常")
 
 
 if __name__ == "__main__":

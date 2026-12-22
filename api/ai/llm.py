@@ -261,7 +261,26 @@ def classify_llm_error(
     return message
 
 
+def _ensure_utf8_encoding(resp: Any) -> None:
+    """Default responses without an explicit Content-Type charset to UTF-8.
+
+    `requests` defaults any `text/*` response (including `text/event-stream`,
+    `text/plain`, and `text/json`) to `ISO-8859-1` when `charset=` is omitted,
+    which turns UTF-8 text into mojibake and splits SSE lines on UTF-8 byte 0x85.
+    """
+    headers = getattr(resp, "headers", None) or {}
+    ctype = ""
+    if hasattr(headers, "get"):
+        ctype = str(headers.get("Content-Type") or headers.get("content-type") or "").lower()
+    if "charset=" not in ctype:
+        try:
+            resp.encoding = "utf-8"
+        except Exception:
+            pass
+
+
 def _format_http_error(resp: requests.Response, *, api_key: str = "") -> ModelCallError:
+    _ensure_utf8_encoding(resp)
     status = resp.status_code
     body_json: Any = None
     raw_text = ""
@@ -631,6 +650,7 @@ def _call_once_stream(
     started = time.monotonic()
     http = session or requests
     resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True)
+    _ensure_utf8_encoding(resp)
 
     # Some OpenAI-compatible relays reject `stream_options` with 400/422; retry once without it.
     if (
@@ -648,6 +668,7 @@ def _call_once_stream(
             _close_response_quietly(resp)
             payload.pop("stream_options", None)
             resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True)
+            _ensure_utf8_encoding(resp)
 
     if not resp.ok:
         try:
@@ -695,13 +716,15 @@ def _call_once_stream(
         return slot
 
     try:
-        for raw_line in resp.iter_lines(decode_unicode=True):
+        # Read raw bytes and decode strictly as UTF-8 per WHATWG SSE spec;
+        # `decode_unicode=True` uses `resp.encoding` (ISO-8859-1 when `charset` is omitted).
+        for raw_line in resp.iter_lines(decode_unicode=False):
             if cancel_check is not None and cancel_check():
                 raise ModelCallError("任务已取消", retryable=False)
             if raw_line is None:
                 continue
             line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
-            line = line.strip()
+            line = line.lstrip("\ufeff").strip()
             if not line or line.startswith(":"):
                 continue
             if line.startswith("event:"):
@@ -979,6 +1002,7 @@ def _call_once(
         else:
             payload["temperature"] = temp
         resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        _ensure_utf8_encoding(resp)
         if not resp.ok:
             raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
@@ -1023,6 +1047,7 @@ def _call_once(
         else:
             payload["temperature"] = temp
         resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        _ensure_utf8_encoding(resp)
         if not resp.ok:
             raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
@@ -1075,6 +1100,7 @@ def _call_once(
         else:
             payload["temperature"] = temp
         resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        _ensure_utf8_encoding(resp)
         if not resp.ok:
             raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
@@ -1291,6 +1317,7 @@ def list_ollama_models(
     http = session or requests
     try:
         resp = http.get(endpoint, timeout=timeout, allow_redirects=False)
+        _ensure_utf8_encoding(resp)
     except requests.Timeout as exc:
         raise ModelCallError(f"连接 Ollama 超时（{timeout}秒），请确认 Ollama 服务已启动", retryable=False) from exc
     except requests.RequestException as exc:
