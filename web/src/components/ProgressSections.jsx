@@ -58,11 +58,17 @@ const getVerificationInfo = (verification) => {
 
 export const ActiveVideoJobs = memo(function ActiveVideoJobs({ activeJobs }) {
   if (!activeJobs.length) return null;
+  const liveCount = activeJobs.filter(([, job]) => job?.job_type === 'live').length;
+  const heading = liveCount === activeJobs.length
+    ? '正在观看直播'
+    : liveCount > 0
+      ? '正在学习视频 / 直播'
+      : '正在播放视频';
   return (
     <section className="rounded-xl border border-line bg-surface p-5 shadow-card animate-stagger-up" style={{ animationDelay: '180ms' }}>
       <h2 className="mb-4 flex items-center gap-2 text-[15px] font-semibold">
         <MonitorPlay className="h-4 w-4 text-brand" aria-hidden="true" />
-        正在播放视频
+        {heading}
         <span className="rounded-full bg-brand-soft px-2 py-0.5 text-xs font-medium text-brand tnum">
           {activeJobs.length}
         </span>
@@ -70,6 +76,7 @@ export const ActiveVideoJobs = memo(function ActiveVideoJobs({ activeJobs }) {
       <div className="space-y-3">
         {activeJobs.map(([jobKey, job]) => {
           const pct = Number.isFinite(job?.progress) ? Math.max(0, Math.min(100, job.progress)) : 0;
+          const isLive = job?.job_type === 'live';
           return (
             <div
               key={jobKey}
@@ -77,9 +84,16 @@ export const ActiveVideoJobs = memo(function ActiveVideoJobs({ activeJobs }) {
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h3 className="truncate text-sm font-medium" title={job?.job_name}>
-                    {job?.job_name || '未知任务'}
-                  </h3>
+                  <div className="flex items-center gap-1.5">
+                    {isLive && (
+                      <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 text-[11px] font-medium text-brand">
+                        直播
+                      </span>
+                    )}
+                    <h3 className="truncate text-sm font-medium" title={job?.job_name}>
+                      {job?.job_name || '未知任务'}
+                    </h3>
+                  </div>
                   <p className="mt-0.5 truncate text-xs text-faint" title={job?.course_name}>
                     {job?.course_name}
                   </p>

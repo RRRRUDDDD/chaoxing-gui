@@ -401,6 +401,7 @@ class StudyProgress:
                 del active[key]
             active[f"{course['courseId']}:{job['jobid']}"] = {
                 "course_name": course["title"], "job_name": job.get("name", "未知任务"),
+                "job_type": job.get("type", "video"),
                 "current_time": current_time, "duration": duration,
                 "progress": (current_time / duration * 100) if duration > 0 else 0,
                 "timestamp": now,

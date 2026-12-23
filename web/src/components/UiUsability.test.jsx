@@ -258,6 +258,33 @@ it('renders safe fallback values when active video job metrics are missing or Na
   expect(screen.queryByText(/NaN/)).toBeNull();
 });
 
+it('displays live badge and live heading for active live jobs', async () => {
+  api.get.mockImplementation(async (url) => {
+    if (url.endsWith('/details')) {
+      return ok({
+        courses: [],
+        active_jobs: {
+          'c1:live-1': {
+            job_name: '第一讲直播回放',
+            course_name: '直播课程',
+            job_type: 'live',
+            progress: 50,
+            current_time: 900,
+            duration: 1800,
+          },
+        },
+      });
+    }
+    if (url.startsWith('/logs/')) return { data: { status: true, data: [], next_cursor: 0 } };
+    return ok({ status: 'running', progress: 0, total: 1 });
+  });
+  render(<StudyProgress taskId="live-card-test" />);
+  expect(await screen.findByText('正在观看直播')).toBeTruthy();
+  expect(screen.getByText('直播')).toBeTruthy();
+  expect(screen.getByText('第一讲直播回放')).toBeTruthy();
+  expect(screen.getByText('50%')).toBeTruthy();
+});
+
 it('keeps outer AI tiku cooperation toggle synced before opening AI workspace and after returning', async () => {
   const openAI = vi.fn();
   api.get.mockResolvedValue(ok({

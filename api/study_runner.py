@@ -204,11 +204,19 @@ def process_job(
     elif job["type"] == "live":
         logger.trace(f"识别到直播任务, 任务章节: {course['title']} 任务ID: {job['jobid']}")
         try:
-            # 准备直播所需参数
+            limiter = getattr(chaoxing, "rate_limiter", None)
+            if limiter is not None and callable(getattr(limiter, "limit_rate", None)):
+                limiter.limit_rate(random_time=True, random_min=0, random_max=0.2)
+            if _is_cancelled(cancel_check):
+                return StudyResult.SKIPPED
+
+            # 准备直播所需参数（knowledgeid 在 job_info 缺失时回退到当前章节 point.id）
             defaults = {
                 "userid": chaoxing.get_uid(),
                 "clazzId": course.get("clazzId"),
-                "knowledgeid": job_info.get("knowledgeid"),
+                "knowledgeid": job_info.get("knowledgeid") or (point.get("id") if isinstance(point, dict) else ""),
+                "cpi": job_info.get("cpi") or course.get("cpi", ""),
+                "ktoken": job_info.get("ktoken", ""),
             }
 
             live = Live(
@@ -218,13 +226,24 @@ def process_job(
                 session=chaoxing.session_manager.get_session(),
             )
 
+            live_progress_cb = (
+                (lambda current_time, total_duration: progress_callback(course, job, float(current_time), float(total_duration)))
+                if callable(progress_callback)
+                else None
+            )
+
             # 直播刷取是同步循环, 直接在当前线程等待完成
-            completed = LiveProcessor.run_live(live, speed, cancel_check=cancel_check)
+            completed = LiveProcessor.run_live(
+                live,
+                speed,
+                cancel_check=cancel_check,
+                progress_callback=live_progress_cb,
+            )
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
             return StudyResult.SUCCESS if completed else StudyResult.ERROR
         except Exception as e:
-            logger.error(f"处理直播任务时出错: {str(e)}")
+            logger.error(f"处理直播任务时出错: {redact(e)}")
             return StudyResult.ERROR
 
     logger.error(f"未知任务类型: {job['type']}")

@@ -275,10 +275,16 @@ def _extract_passed_jobs(
             identity["id"] = property_data.get("id", "")
         elif job_type == "workid" and not identity.get("jobid"):
             identity["jobid"] = property_data.get("_jobid") or property_data.get("workid") or ""
-        if job_type == "live" and "jobid" not in card:
-            live_id = card.get("id")
-            if isinstance(live_id, (str, int)) and not isinstance(live_id, bool):
-                identity["jobid"] = str(live_id)
+        if job_type == "live" and not identity.get("jobid"):
+            for candidate in (
+                property_data.get("_jobid"),
+                card.get("id"),
+                property_data.get("liveId"),
+                property_data.get("liveid"),
+            ):
+                if isinstance(candidate, (str, int)) and not isinstance(candidate, bool) and str(candidate).strip():
+                    identity["jobid"] = str(candidate).strip()
+                    break
         identity = {
             key: value for key, value in identity.items()
             if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip()
@@ -438,19 +444,51 @@ def _process_attachment_cards(
 def _process_live_task(card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """处理直播类型任务，提取所有必要参数"""
     try:
-        property_data = card.get("property", {})
+        property_data = card.get("property") if isinstance(card.get("property"), dict) else {}
+        jobid = ""
+        for candidate in (
+            card.get("jobid"),
+            property_data.get("_jobid"),
+            card.get("id"),
+            property_data.get("liveId"),
+            property_data.get("liveid"),
+        ):
+            if isinstance(candidate, (str, int)) and not isinstance(candidate, bool) and str(candidate).strip():
+                jobid = str(candidate).strip()
+                break
+
+        live_id = property_data.get("liveId")
+        if live_id is None:
+            live_id = property_data.get("liveid")
+        stream_name = property_data.get("streamName")
+        if stream_name is None:
+            stream_name = property_data.get("streamname")
+        vdoid = property_data.get("vdoid")
+        if vdoid is None:
+            vdoid = property_data.get("vdoId")
+        if vdoid is None:
+            vdoid = property_data.get("videoId")
+
+        name = (
+            property_data.get("title")
+            or property_data.get("name")
+            or card.get("title")
+            or card.get("name")
+            or "未知直播"
+        )
         return {
             "type": "live",
-            "jobid": card.get("jobid", str(card.get("id", ""))),  # 兼容不同格式的任务ID
-            "name": property_data.get("title", property_data.get("name", "未知直播")),
+            "jobid": jobid,  # 兼容不同格式的任务ID
+            "name": str(name).strip() or "未知直播",
             "otherinfo": card.get("otherInfo", ""),
             "property": property_data,  # 保留完整属性用于后续处理
             "mid": card.get("mid", ""),
             "objectid": card.get("objectId", ""),
             "aid": card.get("aid", ""),
             # 补充直播特有标识
-            "liveId": property_data.get("liveId"),
-            "streamName": property_data.get("streamName")
+            "liveId": live_id,
+            "streamName": stream_name,
+            "vdoid": vdoid,
         }
     except Exception as e:
         logger.error(f"解析直播任务失败: {str(e)}, 任务数据: {str(card)[:200]}")
