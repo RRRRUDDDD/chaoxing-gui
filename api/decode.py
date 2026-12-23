@@ -56,17 +56,21 @@ def decode_course_list(html_text: str) -> List[Dict[str, str]]:
         if course.select_one("a.not-open-tip") or course.select_one("div.not-open-tip"):
             continue
         
+        course_anchor = course.select_one("a")
+        course_href = str(course_anchor.attrs.get("href") or "").strip() if course_anchor else ""
         course_detail = {
             "id": course.attrs["id"],
             "info": course.attrs["info"],
             "roleid": course.attrs["roleid"],
             "clazzId": course.select_one("input.clazzId").attrs["value"],
             "courseId": course.select_one("input.courseId").attrs["value"],
-            "cpi": re.findall(r"cpi=(.*?)&", course.select_one("a").attrs["href"])[0],
+            "cpi": re.findall(r"cpi=(.*?)&", course_href)[0],
             "title": course.select_one("span.course-name").attrs["title"],
             "desc": course.select_one("p.margint10").attrs["title"] if course.select_one("p.margint10") else "",
             "teacher": course.select_one("p.color3").attrs["title"]
         }
+        if course_href:
+            course_detail["courseUrl"] = course_href
         course_list.append(course_detail)
     
     return course_list
@@ -667,11 +671,35 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
     return form_data
 
 
+_QUESTION_ANSWER_FIELD_RE = re.compile(r"^(?:answer(?:type|Editor|check|wqbid|\d)|answers$)", re.I)
+_HOMEWORK_META_FIELDS = frozenset({
+    "courseId", "courseid", "classId", "clazzid", "clazzId", "_classId",
+    "cpi", "knowledgeid", "workId", "workid", "workRelationId", "workAnswerId",
+    "answerId", "oldWorkId", "oldSchoolId", "jobid", "api", "fullScore",
+    "isphone", "userId", "randomOptions", "enc_work", "standardEnc", "enc",
+    "matchEnc", "cfid", "totalQuestionNum", "enterPageTime", "mooc2",
+    "token", "pos", "workTimesEnc", "pyFlag", "saveStatus", "timeOver",
+})
+_DOWORK_SCRIPT_ACTION_RE = re.compile(
+    r"""['"]((?:https?://[^'"]+)?/(?:mooc-ans/)?work/addStudentWorkNew(?:Web)?(?:\?[^'"+\s]*)?)['"]"""
+)
+
+
 def decode_homework_page(html_content: str) -> Dict[str, Any]:
     """解析独立作业页面（/mooc-ans/mooc2/work/dowork），返回表单元信息与全部题目列表。"""
     soup = BeautifulSoup(html_content, "lxml")
     form_tag = soup.find("form", id="submitForm") or soup.find("form")
     data = decode_questions_info(html_content)
+
+    # 独立作业页面部分隐藏元信息字段可能位于 <form> 之外（例如 standardEnc / workAnswerId / enterPageTime）
+    for input_tag in soup.find_all("input", attrs={"type": "hidden"}):
+        raw_name = str(input_tag.attrs.get("name") or "").strip()
+        raw_id = str(input_tag.attrs.get("id") or "").strip()
+        field_key = raw_name or raw_id
+        if not field_key or _QUESTION_ANSWER_FIELD_RE.match(field_key):
+            continue
+        if field_key in _HOMEWORK_META_FIELDS and field_key not in data:
+            data[field_key] = str(input_tag.attrs.get("value") or "")
 
     top_ids: List[str] = []
     for q in data.get("questions", []):
@@ -682,7 +710,16 @@ def decode_homework_page(html_content: str) -> Dict[str, Any]:
     title_node = soup.select_one(".mark_title, .h2_subject, title")
     hw_title = title_node.get_text(" ", strip=True) if title_node else ""
 
-    data["form_action"] = str(form_tag.get("action") or "").strip() if form_tag else ""
+    form_action = str(form_tag.get("action") or "").strip() if form_tag else ""
+    if not form_action:
+        for script in soup.find_all("script"):
+            script_text = script.string or script.get_text() or ""
+            match = _DOWORK_SCRIPT_ACTION_RE.search(script_text)
+            if match:
+                form_action = match.group(1)
+                break
+
+    data["form_action"] = form_action
     data["form_method"] = str(form_tag.get("method") or "post").strip().lower() if form_tag else "post"
     data["top_question_ids"] = top_ids
     data["homework_title"] = hw_title
@@ -700,11 +737,12 @@ def _extract_form_data(soup: BeautifulSoup, *, form_tag=None) -> Dict[str, Any]:
     if not form_tag:
         return form_data
     
-    # 提取所有非答案字段的input
+    # 提取所有非单题答案字段的input（保留 answerId / workAnswerId 等元数据字段）
     for input_tag in form_tag.find_all("input"):
-        if "name" not in input_tag.attrs or "answer" in input_tag.attrs["name"]:
+        name = str(input_tag.attrs.get("name") or "").strip()
+        if not name or _QUESTION_ANSWER_FIELD_RE.match(name):
             continue
-        form_data[input_tag.attrs["name"]] = input_tag.attrs.get("value", "")
+        form_data[name] = input_tag.attrs.get("value", "")
     
     return form_data
 
@@ -844,7 +882,7 @@ def _get_question_type(type_code: str, type_name: str = "") -> str:
             return "completion"
         if "翻译" in name:
             return "translation"
-        if any(token in name for token in ("简答", "论述", "计算", "问答")):
+        if any(token in name for token in ("简答", "论述", "计算", "问答", "名词解释", "材料分析", "案例分析", "写作", "作文", "主观")):
             return "shortanswer"
 
     if code in ("5", "6"):
@@ -1322,6 +1360,9 @@ def _process_dowork_question(div_tag, font_decoder=None, *, seq_index: int = 1) 
             if ta_name:
                 primary_key = ta_name
                 answer_field.setdefault(ta_name, named_textarea.get_text() or "")
+        elif div_tag.select_one(".uploadBox, input[type='file']") is not None:
+            unsupported = True
+            unsupported_reason = f"暂不支持的题型（{type_name or '附件上传题'}）"
 
     result: Dict[str, Any] = {
         "id": question_id,

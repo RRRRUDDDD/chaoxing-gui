@@ -161,6 +161,33 @@ class TestDecodeLatexFormulas(unittest.TestCase):
         self.assertEqual(parsed["questions"][1]["options"], "第1组 1 左一\n第2组 A 右一")
         self.assertTrue(parsed["questions"][2]["unsupported"])
 
+    def test_decode_homework_page_preserves_answer_id_and_outside_form_metadata(self):
+        html = """
+        <html><body>
+          <input type="hidden" id="standardEnc" value="stdTokenOutside999">
+          <input type="hidden" name="enc_work" value="encWorkOutside888">
+          <form id="submitForm" method="post">
+            <input type="hidden" name="courseId" value="266056935">
+            <input type="hidden" name="answerId" value="0">
+            <div class="questionLi singleQuesId" data="501" typename="单选题">
+              <h3 class="mark_name">1. <span class="colorShallow">(单选题)</span>测试题</h3>
+              <div class="stem_answer">
+                <div class="answerBg"><span class="num_option" data="A">A</span><div class="answer_p">甲</div></div>
+              </div>
+              <input type="hidden" name="answertype501" value="0">
+              <input type="hidden" name="answer501" value="">
+            </div>
+          </form>
+          <script>var submitUrl = "/mooc-ans/work/addStudentWorkNewWeb";</script>
+        </body></html>
+        """
+        parsed = decode.decode_homework_page(html)
+        self.assertEqual(parsed["answerId"], "0")
+        self.assertEqual(parsed["standardEnc"], "stdTokenOutside999")
+        self.assertEqual(parsed["enc_work"], "encWorkOutside888")
+        self.assertEqual(parsed["form_action"], "/mooc-ans/work/addStudentWorkNewWeb")
+        self.assertEqual(len(parsed["questions"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
