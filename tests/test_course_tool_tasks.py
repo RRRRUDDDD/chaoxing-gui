@@ -4,6 +4,8 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from tests.storage_fixtures import saved_tasks_text
@@ -284,11 +286,41 @@ class CourseToolTaskTests(unittest.TestCase):
         task_id, _ = self.create("download", {"source_task_id": "source", "resource_ids": ["resource1"]}, [RESOURCE])
         with self.store.edit(task_id) as task:
             task.details["tool"]["output_dir"] = str(custom.resolve())
-        with patch("api.course_tool_tasks.os.startfile", create=True) as opening, \
-                patch("api.course_tool_tasks.sys.platform", "win32"):
+        opener_patch = (
+            patch("api.course_tool_tasks.os.startfile", create=True)
+            if sys.platform == "win32"
+            else patch("api.course_tool_tasks.subprocess.Popen")
+        )
+        with opener_patch as opening:
             self.assertEqual(tasks.open_download_directory(self.store, "alice", task_id, self.data_dir),
                              str(custom.resolve()))
-        opening.assert_called_once_with(str(custom.resolve()))
+        if sys.platform == "win32":
+            opening.assert_called_once_with(str(custom.resolve()))
+        else:
+            expected_cmd = "open" if sys.platform == "darwin" else "xdg-open"
+            opening.assert_called_once_with(
+                [expected_cmd, str(custom.resolve())],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+    def test_open_downloads_dispatches_platform_opener(self):
+        custom = self.data_dir / "课程资料"
+        custom.mkdir()
+        resolved = str(custom.resolve())
+        task_id, _ = self.create("download", {"source_task_id": "source", "resource_ids": ["resource1"]}, [RESOURCE])
+        with self.store.edit(task_id) as task:
+            task.details["tool"]["output_dir"] = resolved
+        for platform_name, command in (("darwin", "open"), ("linux", "xdg-open")):
+            with self.subTest(platform=platform_name), \
+                    patch("api.course_tool_tasks.sys.platform", platform_name), \
+                    patch("api.course_tool_tasks.subprocess.Popen") as opening:
+                self.assertEqual(tasks.open_download_directory(self.store, "alice", task_id, self.data_dir), resolved)
+                opening.assert_called_once_with(
+                    [command, resolved],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
     def test_completed_download_rows_remain_counted_when_resumed_worker_skips_them(self):
         task_id, config = self.create("download", {"source_task_id": "source", "resource_ids": ["resource1"]}, [RESOURCE])

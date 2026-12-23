@@ -2,6 +2,8 @@
 
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from tests.storage_fixtures import saved_tasks_text
@@ -249,14 +251,27 @@ class CourseToolApiTests(unittest.TestCase):
         response = self.start("download", {"source_task_id": source, "resource_ids": ["video1"]})
         task_id = response.get_json()["data"]["task_id"]
         directory = tasks.download_directory(self.directory, task_id, create=True)
-        with patch("api.course_tool_tasks.os.startfile", create=True) as opening, patch("api.course_tool_tasks.sys.platform", "win32"):
+        opener_patch = (
+            patch("api.course_tool_tasks.os.startfile", create=True)
+            if sys.platform == "win32"
+            else patch("api.course_tool_tasks.subprocess.Popen")
+        )
+        with opener_patch as opening:
             self.assertEqual(self.client.post(f"/api/task/{task_id}/open-downloads", json={"username": "bob"}).status_code, 404)
             self.assertEqual(self.client.post(f"/api/task/{task_id}/open-downloads", json={"username": "alice", "path": "C:/"}).status_code, 400)
             self.assertEqual(self.client.post(f"/api/task/{source}/open-downloads", json={"username": "alice"}).status_code, 400)
             opening.assert_not_called()
             response = self.client.post(f"/api/task/{task_id}/open-downloads", json={"username": "alice"})
             self.assertEqual(response.status_code, 200, response.get_json())
-            opening.assert_called_once_with(str(directory))
+            if sys.platform == "win32":
+                opening.assert_called_once_with(str(directory))
+            else:
+                expected_cmd = "open" if sys.platform == "darwin" else "xdg-open"
+                opening.assert_called_once_with(
+                    [expected_cmd, str(directory)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
     def test_read_time_url_mode_allows_empty_course_list_redacts_tokens_and_does_not_replay(self):
         study_url = (
