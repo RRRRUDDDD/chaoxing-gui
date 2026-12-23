@@ -1,4 +1,4 @@
-name: Build Windows Package
+name: Build Release Packages
 
 on:
   workflow_dispatch:
@@ -26,17 +26,25 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    shell: pwsh
-
 jobs:
   test-backend:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.11"
+          - os: windows-latest
+            python-version: "3.13"
+          - os: ubuntu-22.04
+            python-version: "3.11"
+          - os: macos-15
+            python-version: "3.11"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,23 +53,20 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-test.txt
       - name: Install offline test dependencies
-        run: |
-          python -m pip install -r requirements-test.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: python -m pip install -r requirements-test.txt
       - name: Lint Python (ruff)
-        run: |
-          python -m ruff check .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: python -m ruff check .
       - name: Run first-party regression tests
         env:
           PYTHONUTF8: "1"
-        run: |
-          python -m unittest discover -s tests -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: python -m unittest discover -s tests -v
 
   test-web:
     runs-on: windows-latest
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -104,8 +109,9 @@ jobs:
     needs: [test-backend, test-web]
     runs-on: windows-latest
     timeout-minutes: 120
-    permissions:
-      contents: write
+    defaults:
+      run:
+        shell: pwsh
     env:
       PYTHONUTF8: "1"
       CARGO_BUILD_JOBS: "1"
@@ -179,7 +185,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $requirements = Get-Content requirements.txt | Where-Object { $_ -notmatch 'packaging-skip' }
           $requirements | Set-Content "$env:RUNNER_TEMP\requirements-packaging.txt"
-          python -m pip install -r "$env:RUNNER_TEMP\requirements-packaging.txt"
+          python -m pip install --prefer-binary -r "$env:RUNNER_TEMP\requirements-packaging.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pyinstaller==6.21.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -345,7 +351,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64
-          path: release/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip
+          path: |
+            release/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip
+            release/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip.sha256
           if-no-files-found: error
 
       - name: Upload Tauri artifacts
@@ -355,8 +363,385 @@ jobs:
           path: desktop/release/tauri/
           if-no-files-found: error
 
+  build-linux:
+    needs: [test-backend, test-web]
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runs_on: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+          - platform: linux-arm64
+            runs_on: ubuntu-22.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+    env:
+      PYTHONUTF8: "1"
+      CARGO_BUILD_JOBS: "2"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+
+      - name: Install Linux Tauri and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm \
+            xdg-utils
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        timeout-minutes: 10
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - name: Set up pinned Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95.0"
+          targets: ${{ matrix.rust_target }}
+          components: rustfmt, clippy
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: ${{ matrix.platform }}-tauri-rust-1.95.0
+
+      - name: Validate source, lock and release versions
+        env:
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version_json="$(python desktop/scripts/version.py --check --json)"
+          version="$(python -c 'import json, sys; print(json.loads(sys.argv[1])["version"])' "$version_json")"
+          release_tag="v${version}"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${REQUESTED_RELEASE_TAG:-}" ]]; then
+            release_tag="${REQUESTED_RELEASE_TAG}"
+          fi
+          python desktop/scripts/version.py --check --tag "$release_tag"
+          echo "APP_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${release_tag}" >> "$GITHUB_ENV"
+          mkdir -p desktop/release/verification
+          printf '%s\n' "$version_json" > desktop/release/verification/version.json
+
+      - name: Build frontend and install desktop tooling
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          npm --prefix desktop ci
+
+      - name: Install packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          grep -v 'packaging-skip' requirements.txt > "${RUNNER_TEMP}/requirements-packaging.txt"
+          python -m pip install --prefer-binary -r "${RUNNER_TEMP}/requirements-packaging.txt"
+          python -m pip install pyinstaller==6.21.0
+
+      - name: Compare lightweight captcha OCR against pinned upstream
+        run: python desktop/scripts/verify-captcha-ocr.py --source --output desktop/release/verification/captcha-source.json
+
+      - name: Build single-file executable
+        run: python -m PyInstaller --clean --noconfirm packaging/chaoxing.spec
+
+      - name: Verify single-file OCR assets and real inference
+        run: python desktop/scripts/verify-captcha-ocr.py --executable dist/chaoxing-gui --output desktop/release/verification/captcha-independent.json
+
+      - name: Smoke test independent executable
+        run: python desktop/scripts/build-unix.py smoke-python --executable dist/chaoxing-gui --mode independent --evidence-dir desktop/release/verification/python-independent
+
+      - name: Assemble independent Python release archive
+        run: python desktop/scripts/build-unix.py package-python --executable dist/chaoxing-gui --platform "${{ matrix.platform }}" --version "${APP_VERSION}"
+
+      - name: Build desktop backend executable
+        run: |
+          python -m PyInstaller --clean --noconfirm packaging/chaoxing-backend.spec
+          if grep -q "('pystray'," build/chaoxing-backend/PYZ-00.toc; then
+            echo "pystray leaked into the desktop backend" >&2
+            exit 1
+          fi
+
+      - name: Verify desktop backend OCR assets and real inference
+        run: python desktop/scripts/verify-captcha-ocr.py --executable dist/chaoxing-backend/chaoxing-backend --output desktop/release/verification/captcha-backend.json
+
+      - name: Smoke test frozen desktop backend
+        run: python desktop/scripts/build-unix.py smoke-python --executable dist/chaoxing-backend/chaoxing-backend --mode backend --evidence-dir desktop/release/verification/python-backend
+
+      - name: Rust fmt/check/clippy/test and Tauri release build/package
+        run: python desktop/scripts/build-unix.py build-tauri --prepared --platform "${{ matrix.platform }}" --target "${{ matrix.rust_target }}" --jobs "${CARGO_BUILD_JOBS}"
+
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-packaging-verification
+          path: desktop/release/verification/
+          if-no-files-found: warn
+
+      - name: Upload independent Python artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaoxing-gui-python-${{ env.APP_VERSION }}-${{ matrix.platform }}
+          path: |
+            release/chaoxing-gui-python-${{ env.APP_VERSION }}-${{ matrix.platform }}.tar.gz
+            release/chaoxing-gui-python-${{ env.APP_VERSION }}-${{ matrix.platform }}.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Upload Tauri artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaoxing-gui-${{ env.APP_VERSION }}-${{ matrix.platform }}
+          path: desktop/release/tauri/
+          if-no-files-found: error
+
+  build-macos:
+    needs: [test-backend, test-web]
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runs_on: macos-15
+            rust_target: aarch64-apple-darwin
+          - platform: macos-x64
+            runs_on: macos-15-intel
+            rust_target: x86_64-apple-darwin
+    env:
+      PYTHONUTF8: "1"
+      CARGO_BUILD_JOBS: "2"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        timeout-minutes: 10
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - name: Set up pinned Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95.0"
+          targets: ${{ matrix.rust_target }}
+          components: rustfmt, clippy
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: ${{ matrix.platform }}-tauri-rust-1.95.0
+
+      - name: Validate source, lock and release versions
+        env:
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version_json="$(python desktop/scripts/version.py --check --json)"
+          version="$(python -c 'import json, sys; print(json.loads(sys.argv[1])["version"])' "$version_json")"
+          release_tag="v${version}"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${REQUESTED_RELEASE_TAG:-}" ]]; then
+            release_tag="${REQUESTED_RELEASE_TAG}"
+          fi
+          python desktop/scripts/version.py --check --tag "$release_tag"
+          echo "APP_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${release_tag}" >> "$GITHUB_ENV"
+          mkdir -p desktop/release/verification
+          printf '%s\n' "$version_json" > desktop/release/verification/version.json
+
+      - name: Build frontend and install desktop tooling
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          npm --prefix desktop ci
+
+      - name: Install packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          grep -v 'packaging-skip' requirements.txt > "${RUNNER_TEMP}/requirements-packaging.txt"
+          python -m pip install --prefer-binary -r "${RUNNER_TEMP}/requirements-packaging.txt"
+          python -m pip install pyinstaller==6.21.0
+
+      - name: Compare lightweight captcha OCR against pinned upstream
+        run: python desktop/scripts/verify-captcha-ocr.py --source --output desktop/release/verification/captcha-source.json
+
+      - name: Build single-file executable
+        run: python -m PyInstaller --clean --noconfirm packaging/chaoxing.spec
+
+      - name: Verify single-file OCR assets and real inference
+        run: python desktop/scripts/verify-captcha-ocr.py --executable dist/chaoxing-gui --output desktop/release/verification/captcha-independent.json
+
+      - name: Smoke test independent executable
+        run: python desktop/scripts/build-unix.py smoke-python --executable dist/chaoxing-gui --mode independent --evidence-dir desktop/release/verification/python-independent
+
+      - name: Assemble independent Python release archive
+        run: python desktop/scripts/build-unix.py package-python --executable dist/chaoxing-gui --platform "${{ matrix.platform }}" --version "${APP_VERSION}"
+
+      - name: Build desktop backend executable
+        run: |
+          python -m PyInstaller --clean --noconfirm packaging/chaoxing-backend.spec
+          if grep -q "('pystray'," build/chaoxing-backend/PYZ-00.toc; then
+            echo "pystray leaked into the desktop backend" >&2
+            exit 1
+          fi
+
+      - name: Verify desktop backend OCR assets and real inference
+        run: python desktop/scripts/verify-captcha-ocr.py --executable dist/chaoxing-backend/chaoxing-backend --output desktop/release/verification/captcha-backend.json
+
+      - name: Smoke test frozen desktop backend
+        run: python desktop/scripts/build-unix.py smoke-python --executable dist/chaoxing-backend/chaoxing-backend --mode backend --evidence-dir desktop/release/verification/python-backend
+
+      - name: Rust fmt/check/clippy/test and Tauri release build/package
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: python desktop/scripts/build-unix.py build-tauri --prepared --platform "${{ matrix.platform }}" --target "${{ matrix.rust_target }}" --jobs "${CARGO_BUILD_JOBS}"
+
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-packaging-verification
+          path: desktop/release/verification/
+          if-no-files-found: warn
+
+      - name: Upload independent Python artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaoxing-gui-python-${{ env.APP_VERSION }}-${{ matrix.platform }}
+          path: |
+            release/chaoxing-gui-python-${{ env.APP_VERSION }}-${{ matrix.platform }}.tar.gz
+            release/chaoxing-gui-python-${{ env.APP_VERSION }}-${{ matrix.platform }}.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Upload Tauri artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaoxing-gui-${{ env.APP_VERSION }}-${{ matrix.platform }}
+          path: desktop/release/tauri/
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-linux, build-macos]
+    if: success() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve release version and tag
+        env:
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version_json="$(python desktop/scripts/version.py --check --json)"
+          version="$(python -c 'import json, sys; print(json.loads(sys.argv[1])["version"])' "$version_json")"
+          release_tag="v${version}"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${REQUESTED_RELEASE_TAG:-}" ]]; then
+            release_tag="${REQUESTED_RELEASE_TAG}"
+          fi
+          python desktop/scripts/version.py --check --tag "$release_tag"
+          echo "APP_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${release_tag}" >> "$GITHUB_ENV"
+
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chaoxing-gui-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Combine SHA256SUMS across Windows, Linux and macOS
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          root = Path("release-assets")
+          entries = {}
+          for sums_file in sorted(root.glob("SHA256SUMS*.txt")):
+              for raw in sums_file.read_text(encoding="utf-8-sig").splitlines():
+                  line = raw.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  parts = line.split(None, 1)
+                  if len(parts) != 2:
+                      continue
+                  digest, name = parts[0].lower(), parts[1].strip()
+                  entries[name] = digest
+          combined = "\n".join(f"{entries[name]}  {name}" for name in sorted(entries)) + "\n"
+          (root / "SHA256SUMS.txt").write_text(combined, encoding="ascii")
+          PY
+
       - name: Publish GitHub Release
-        if: success() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
@@ -365,12 +750,40 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            release/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip
-            release/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip.sha256
-            desktop/release/tauri/chaoxing-gui-setup-${{ env.APP_VERSION }}-windows-x64.exe
-            desktop/release/tauri/chaoxing-gui-setup-${{ env.APP_VERSION }}-windows-x64.exe.manifest.json
-            desktop/release/tauri/chaoxing-gui-portable-${{ env.APP_VERSION }}-windows-x64.zip
-            desktop/release/tauri/chaoxing-gui-portable-${{ env.APP_VERSION }}-windows-x64.zip.manifest.json
-            desktop/release/tauri/chaoxing-gui-portable-${{ env.APP_VERSION }}-windows-x64.zip.sha256
-            desktop/release/tauri/chaoxing-gui-artifacts-${{ env.APP_VERSION }}-windows-x64.json
-            desktop/release/tauri/SHA256SUMS.txt
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-windows-x64.zip.sha256
+            release-assets/chaoxing-gui-setup-${{ env.APP_VERSION }}-windows-x64.exe
+            release-assets/chaoxing-gui-setup-${{ env.APP_VERSION }}-windows-x64.exe.manifest.json
+            release-assets/chaoxing-gui-portable-${{ env.APP_VERSION }}-windows-x64.zip
+            release-assets/chaoxing-gui-portable-${{ env.APP_VERSION }}-windows-x64.zip.manifest.json
+            release-assets/chaoxing-gui-portable-${{ env.APP_VERSION }}-windows-x64.zip.sha256
+            release-assets/chaoxing-gui-artifacts-${{ env.APP_VERSION }}-windows-x64.json
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-x64.deb
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-x64.deb.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-x64.rpm
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-x64.rpm.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-x64.AppImage
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-x64.AppImage.sha256
+            release-assets/chaoxing-gui-artifacts-${{ env.APP_VERSION }}-linux-x64.json
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-linux-x64.tar.gz
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-linux-x64.tar.gz.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-arm64.deb
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-arm64.deb.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-arm64.rpm
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-arm64.rpm.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-arm64.AppImage
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-linux-arm64.AppImage.sha256
+            release-assets/chaoxing-gui-artifacts-${{ env.APP_VERSION }}-linux-arm64.json
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-linux-arm64.tar.gz
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-linux-arm64.tar.gz.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-macos-arm64.dmg
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-macos-arm64.dmg.sha256
+            release-assets/chaoxing-gui-artifacts-${{ env.APP_VERSION }}-macos-arm64.json
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-macos-arm64.tar.gz
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-macos-arm64.tar.gz.sha256
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-macos-x64.dmg
+            release-assets/chaoxing-gui-${{ env.APP_VERSION }}-macos-x64.dmg.sha256
+            release-assets/chaoxing-gui-artifacts-${{ env.APP_VERSION }}-macos-x64.json
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-macos-x64.tar.gz
+            release-assets/chaoxing-gui-python-${{ env.APP_VERSION }}-macos-x64.tar.gz.sha256
+            release-assets/SHA256SUMS.txt
