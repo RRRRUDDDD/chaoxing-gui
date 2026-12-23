@@ -5,7 +5,7 @@ import Select from './ui/Select';
 import NumberInput from './ui/NumberInput';
 import { TikuSettings, AppSettings } from './AdvancedSettings';
 import CourseToolSettings, {
-  TaskTypePicker, courseToolLabels, parseReadUrls, validateReadUrlOptions, validateVisits,
+  TaskTypePicker, courseToolLabels, parseHomeworkUrls, parseReadUrls, validateHomeworkUrlOptions, validateReadUrlOptions, validateVisits,
 } from './CourseToolSettings';
 import RepositoryLink from './RepositoryLink';
 import ThemeToggle from './ThemeToggle';
@@ -21,6 +21,7 @@ export const AUTO_SAVE_DELAY_MS = 500;
 
 const taskHeadings = {
   study: '选择课程并配置学习参数',
+  homework: '选择课程或粘贴作业链接以处理独立作业',
   visits: '选择课程并提交学习次数',
   video_time: '选择课程并读取视频列表',
   read_time: '选择课程或粘贴章节链接以累计阅读时长',
@@ -36,6 +37,7 @@ const previewCourses = [
 const defaultToolOptions = () => ({
   count: '10', interval: '30', videoMode: 'select', videoSpeed: 1.0,
   readMode: 'catalog', readUrls: '', readMinutes: '30',
+  homeworkMode: 'catalog', homeworkUrls: '',
 });
 
 const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, onOpenAI, onOpenTutor, syncedAiEngine = null, configSyncVersion = 0, starting, loggingOut = false, startError, notice = '', activeTaskId, taskRunning = false, onReturnToTask, onShutdownChange, shutdownBanner = null, preview = false, active = true }) => {
@@ -194,19 +196,28 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
   const selectedCount = selectedCourses.length;
   const videoFullCourseMode = taskType === 'video_time' && toolOptions.videoMode === 'full_course';
   const readUrlMode = taskType === 'read_time' && toolOptions.readMode === 'url';
+  const homeworkUrlMode = taskType === 'homework' && toolOptions.homeworkMode === 'url';
   const parsedReadUrls = useMemo(() => parseReadUrls(toolOptions.readUrls), [toolOptions.readUrls]);
+  const parsedHomeworkUrls = useMemo(() => parseHomeworkUrls(toolOptions.homeworkUrls), [toolOptions.homeworkUrls]);
   // 页面被 App 隐藏保留草稿时，不允许任何选择或保存动作继续生效。
   const canSelect = active && !loading && loadedAccount === username && !loadError && !loggingOut;
   const validOptions = taskType === 'visits'
     ? Object.values(validateVisits(toolOptions)).every((error) => !error)
     : readUrlMode
       ? Object.values(validateReadUrlOptions(toolOptions)).every((error) => !error)
-      : true;
+      : homeworkUrlMode
+        ? Object.values(validateHomeworkUrlOptions(toolOptions)).every((error) => !error)
+        : true;
   const hasInvalidFields = Object.keys(invalidFields).length > 0;
-  const hasTarget = readUrlMode ? parsedReadUrls.length > 0 : courses.length > 0 && selectedCount > 0;
+  const hasTarget = readUrlMode
+    ? parsedReadUrls.length > 0
+    : homeworkUrlMode
+      ? parsedHomeworkUrls.length > 0
+      : courses.length > 0 && selectedCount > 0;
   const canStart = canSelect && hasTarget && validOptions && !hasInvalidFields && !starting && !taskRunning;
   const startLabel = {
     study: startStudyLabel,
+    homework: homeworkUrlMode ? '开始处理作业' : '读取作业列表',
     visits: '开始提交次数',
     video_time: videoFullCourseMode ? '开始强制刷满时长' : '读取视频列表',
     read_time: readUrlMode ? '开始累计阅读时长' : '读取阅读列表',
@@ -297,6 +308,22 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
     const shutdownOption = settings.shutdown_on_complete === true ? { shutdown_on_complete: true } : {};
     if (taskType === 'study') {
       onStartStudy({ ...settings, course_list: selectedCourses });
+    } else if (taskType === 'homework') {
+      if (homeworkUrlMode) {
+        onStartStudy({
+          task_type: 'homework',
+          course_list: [],
+          tool_options: { urls: parsedHomeworkUrls },
+          tiku_config: settings.tiku_config,
+          ...shutdownOption,
+        });
+      } else {
+        onStartStudy({
+          task_type: 'homework_list',
+          course_list: selectedCourses,
+          tool_options: {},
+        });
+      }
     } else if (taskType === 'visits') {
       onStartStudy({
         task_type: 'visits', course_list: selectedCourses,
@@ -567,6 +594,10 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                   <TikuSettings settings={settings} onChange={setSettings} onFieldValidity={setFieldValid} onOpenAI={onOpenAI ? handleOpenAI : undefined} />
                   </>}
 
+                  {taskType === 'homework' && (
+                    <TikuSettings settings={settings} onChange={setSettings} onFieldValidity={setFieldValid} onOpenAI={onOpenAI ? handleOpenAI : undefined} />
+                  )}
+
                   <div className="border-t border-line pt-5">
                     <AppSettings settings={settings} onChange={setSettings} onOpenAI={onOpenAI ? handleOpenAI : undefined} aiDisabled={loggingOut} />
                   </div>
@@ -593,9 +624,11 @@ const CourseSelectionContent = ({ userInfo, onStartStudy, onLogout, onReload, on
                   ? '当前任务结束后可开始新任务'
                   : readUrlMode
                     ? (parsedReadUrls.length ? `将按实际时间处理 ${parsedReadUrls.length} 条章节链接` : '请粘贴有效的章节链接')
-                    : selectedCount
-                      ? `将${taskType === 'study' ? '学习' : '处理'}已勾选的 ${selectedCount} 门课程`
-                      : '请至少勾选一门课程'}
+                    : homeworkUrlMode
+                      ? (parsedHomeworkUrls.length ? `将按当前答题设置处理 ${parsedHomeworkUrls.length} 条作业链接` : '请粘贴有效的作业链接')
+                      : selectedCount
+                        ? `将${taskType === 'study' ? '学习' : '处理'}已勾选的 ${selectedCount} 门课程`
+                        : '请至少勾选一门课程'}
               </p>
               {startError && (
                 <div

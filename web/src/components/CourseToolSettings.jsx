@@ -17,11 +17,18 @@ export const courseToolLabels = {
   homework_list: '作业读取', homework: '独立作业',
 };
 
-const taskTypeOrder = ['study', 'visits', 'video_time', 'read_time', 'download'];
+const taskTypeOrder = ['study', 'homework', 'visits', 'video_time', 'read_time', 'download'];
 const readHostPattern = /^mooc\d+(?:-\d+|-ans)?\.chaoxing\.com$/i;
+const mobilelearnHostPattern = /^mobilelearn\.chaoxing\.com$/i;
 const readPathPattern = /^\/(?:mooc-ans\/)?mycourse\/studentstudy$/;
+const doworkPathPattern = /^\/(?:mooc-ans\/)?(?:mooc2\/)?work\/(?:dowork|doHomeWorkNew)$/;
+const courseShellPathPattern = /^\/(?:visit\/stucoursemiddle|(?:mooc2-ans\/|mooc-ans\/)?mycourse\/(?:stu|studentcourse))$/;
+const workListPathPattern = /^\/(?:mooc-ans\/)?(?:mooc2\/)?work\/(?:list|stuworklist|getAllWork)$/;
+const mobilelearnQuizPathPattern = /^\/page\/quiz\/stu\/(?:answerQuestion2|quizStudentQuestion|answerQuestion)$/;
+const mobilelearnActiveListPathPattern = /^\/(?:page\/active\/stuActiveList|v2\/apis\/active\/student\/activelist)$/;
 const numericIdPattern = /^\d{1,20}$/;
 const maxReadUrls = 50;
+const maxHomeworkUrls = 50;
 
 // 决策顺序第一环：先选本次要做什么，再挑课程和参数。
 const TaskTypePicker = ({ taskType, onTaskTypeChange, disabled = false }) => {
@@ -111,6 +118,66 @@ export function validateReadUrlOptions(options) {
   };
 }
 
+export function parseHomeworkUrls(text) {
+  return parseReadUrls(text);
+}
+
+export function isValidHomeworkUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (!['https:', 'http:'].includes(parsed.protocol)) return false;
+  if (parsed.username || parsed.password || parsed.hash || (parsed.port && parsed.port !== '443')) return false;
+  const isMoocHost = readHostPattern.test(parsed.hostname);
+  const isMobilelearnHost = mobilelearnHostPattern.test(parsed.hostname);
+  if (!isMoocHost && !isMobilelearnHost) return false;
+  const params = new Map();
+  for (const [key, value] of parsed.searchParams.entries()) {
+    const lower = key.toLowerCase();
+    if (!params.has(lower)) params.set(lower, value.trim());
+  }
+  const courseId = params.get('courseid') || '';
+  const classId = params.get('classid') || params.get('clazzid') || '';
+  const cpi = params.get('cpi') || '';
+  const fid = params.get('fid') || '';
+  if (!numericIdPattern.test(courseId) || !numericIdPattern.test(classId)) return false;
+  if (cpi && !numericIdPattern.test(cpi)) return false;
+  if (fid && !numericIdPattern.test(fid)) return false;
+
+  if (isMobilelearnHost) {
+    if (mobilelearnQuizPathPattern.test(parsed.pathname)) {
+      return numericIdPattern.test(params.get('activeid') || '');
+    }
+    return mobilelearnActiveListPathPattern.test(parsed.pathname);
+  }
+  if (doworkPathPattern.test(parsed.pathname)) {
+    const workId = params.get('workid') || params.get('workrelationid') || '';
+    const answerId = params.get('answerid') || params.get('workanswerid') || '';
+    return numericIdPattern.test(workId) && (!answerId || numericIdPattern.test(answerId));
+  }
+  if (courseShellPathPattern.test(parsed.pathname) || workListPathPattern.test(parsed.pathname)) {
+    return numericIdPattern.test(cpi);
+  }
+  return false;
+}
+
+export function validateHomeworkUrlOptions(options) {
+  const urls = parseHomeworkUrls(options?.homeworkUrls ?? '');
+  let urlsError = '';
+  if (!urls.length) {
+    urlsError = '请粘贴至少一条有效的超星作业链接、随堂测验链接或课程列表链接';
+  } else if (urls.length > maxHomeworkUrls) {
+    urlsError = `单次最多支持 ${maxHomeworkUrls} 条作业链接`;
+  } else if (urls.some((item) => !isValidHomeworkUrl(item))) {
+    urlsError = '存在无效链接，支持 mooc2/work/dowork、mycourse/stu（作业/任务）或 mobilelearn 随堂测验链接';
+  }
+  return { urls: urlsError };
+}
+
 const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = false }) => {
   const errors = useMemo(
     () => (taskType === 'visits' ? validateVisits(options) : { count: '', interval: '' }),
@@ -126,6 +193,12 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
     [taskType, readMode, options],
   );
   const readModeName = useId();
+  const homeworkMode = options.homeworkMode === 'url' ? 'url' : 'catalog';
+  const homeworkUrlErrors = useMemo(
+    () => (taskType === 'homework' && homeworkMode === 'url' ? validateHomeworkUrlOptions(options) : { urls: '' }),
+    [taskType, homeworkMode, options],
+  );
+  const homeworkModeName = useId();
   const [downloadDir, setDownloadDir] = useState(() => loadDownloadDir());
   const [picking, setPicking] = useState(false);
   const canPickFolder = isTauriDesktop();
@@ -154,6 +227,65 @@ const CourseToolSettings = ({ taskType, options, onOptionsChange, disabled = fal
   };
   return (
     <div className="space-y-5">
+      {taskType === 'homework' && (
+        <>
+          <fieldset className="space-y-1.5" aria-label="独立作业来源">
+            <legend className="text-[13px] font-medium text-ink">目标来源</legend>
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-line/70 bg-soft/80 p-1">
+              {[
+                ['catalog', '按课程读取'],
+                ['url', '按作业链接'],
+              ].map(([value, label]) => (
+                <label key={value} className="relative cursor-pointer">
+                  <input
+                    type="radio"
+                    name={homeworkModeName}
+                    value={value}
+                    checked={homeworkMode === value}
+                    disabled={disabled}
+                    onChange={() => onOptionsChange({ ...options, homeworkMode: value })}
+                    className="peer sr-only"
+                  />
+                  <span className="flex h-8 items-center justify-center rounded-lg px-2 text-[13px] font-medium text-body transition-colors duration-150 hover:text-ink peer-checked:bg-surface peer-checked:text-brand peer-checked:shadow-xs peer-focus-visible:outline-none peer-focus-visible:ring-4 peer-focus-visible:ring-brand/20 peer-disabled:cursor-not-allowed peer-disabled:opacity-45">
+                    {label}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {homeworkMode === 'catalog' ? (
+            <p className="text-[13px] leading-relaxed text-body">
+              先读取所选课程的独立作业与任务随堂测验列表，再勾选待做项批量求解。是否自动交卷受下方「答题设置 → 自动提交答题」统一调控。
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor="homework-urls">作业链接（有多条时每行一条）</Label>
+              <Textarea
+                id="homework-urls"
+                rows={4}
+                value={options.homeworkUrls ?? ''}
+                disabled={disabled}
+                onChange={(event) => onOptionsChange({ ...options, homeworkUrls: event.target.value })}
+                placeholder="https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork?courseId=...&classId=...&workId=..."
+                aria-invalid={!!(options.homeworkUrls?.trim() && homeworkUrlErrors.urls)}
+                aria-describedby="homework-urls-hint"
+                spellCheck={false}
+                className="font-mono text-xs leading-relaxed"
+              />
+              <p
+                id="homework-urls-hint"
+                role={options.homeworkUrls?.trim() && homeworkUrlErrors.urls ? 'alert' : undefined}
+                className={`text-xs ${options.homeworkUrls?.trim() && homeworkUrlErrors.urls ? 'text-danger' : 'text-faint'}`}
+              >
+                {(options.homeworkUrls?.trim() && homeworkUrlErrors.urls)
+                  || '支持 mooc2/work/dowork 作业页、mycourse/stu（pageHeader=8 作业 / pageHeader=0 任务随堂测验）以及 mobilelearn 随堂测验链接，无需先勾选课程。'}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+
       {taskType === 'visits' && (
         <>
           {[

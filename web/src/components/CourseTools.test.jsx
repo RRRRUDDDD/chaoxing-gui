@@ -538,12 +538,12 @@ describe('shared App start lifecycle', () => {
 });
 
 describe('standalone homework integrated into auto study', () => {
-  it('places include_homework inside 答题设置 above 批改反馈重做与分批答题 without redundant badge', async () => {
+  it('places include_homework inside 答题设置 above 批改反馈重做与分批答题 and exposes standalone homework tool', async () => {
     selectionServices();
     const start = vi.fn();
     render(<CourseSelection userInfo={account} onStartStudy={start} />);
     await screen.findByRole('radio', { name: '自动学习' });
-    expect(screen.queryByRole('radio', { name: /独立作业/ })).toBeNull();
+    expect(screen.getByRole('radio', { name: '独立作业' })).toBeTruthy();
     expect(screen.queryByText(/仅暂存\s*·\s*绝不自动交卷/)).toBeNull();
 
     // 同步处理独立作业位于「答题设置」折叠面板内部，且在「批改反馈重做与分批答题」上方
@@ -563,6 +563,49 @@ describe('standalone homework integrated into auto study', () => {
       course_list: ['one'],
       include_homework: true,
     });
+  });
+
+  it('starts standalone homework by course catalog or direct dowork/mycourse-stu URLs', async () => {
+    selectionServices();
+    const start = vi.fn();
+    render(<CourseSelection userInfo={account} onStartStudy={start} />);
+    fireEvent.click(await screen.findByRole('radio', { name: '独立作业' }));
+    expect(screen.getByRole('button', { name: '读取作业列表' }).disabled).toBe(true);
+
+    // 1. By course catalog -> homework_list
+    fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
+    fireEvent.click(screen.getByRole('button', { name: '读取作业列表' }));
+    expect(start).toHaveBeenLastCalledWith({
+      task_type: 'homework_list',
+      course_list: ['one'],
+      tool_options: {},
+    });
+
+    // 2. By direct URLs -> homework (no selected course needed)
+    fireEvent.click(screen.getByRole('radio', { name: '按作业链接' }));
+    const runBtn = screen.getByRole('button', { name: '开始处理作业' });
+    expect(runBtn.disabled).toBe(true);
+
+    const doworkUrl = 'https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork?courseId=266056935&classId=151851405&cpi=481751950&workId=59772487&answerId=0&standardEnc=40a67a1ed07d27b81a7d6fd60be92ea9&enc=629b0a1ef35a12333d4bb1026f211c79';
+    const stuUrl = 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=266056935&clazzid=151851405&cpi=481751950&enc=eab31c73473c788d8c35510b6a9e2153&t=1797949018592&pageHeader=8&v=2&hideHead=0';
+    const page0Url = 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu?courseid=265910918&clazzid=152295892&cpi=481751950&enc=1ba96ccd6e2171973aff00ce3965e407&t=1797954823834&pageHeader=0&v=2&hideHead=0';
+    const mobilelearnQuizUrl = 'https://mobilelearn.chaoxing.com/page/quiz/stu/answerQuestion2?activeId=7000189665330&classId=152295892&fid=2948&courseId=265910918';
+
+    fireEvent.change(screen.getByLabelText('作业链接（有多条时每行一条）'), {
+      target: { value: 'https://evil.example/mooc2/work/dowork?courseId=1&classId=2&workId=3' },
+    });
+    expect(runBtn.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('作业链接（有多条时每行一条）'), {
+      target: { value: `${doworkUrl}\n${stuUrl}\n${page0Url}\n${mobilelearnQuizUrl}\n${doworkUrl}` },
+    });
+    expect(runBtn.disabled).toBe(false);
+    fireEvent.click(runBtn);
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({
+      task_type: 'homework',
+      course_list: [],
+      tool_options: { urls: [doworkUrl, stuUrl, page0Url, mobilelearnQuizUrl] },
+    }));
   });
 
   it('starts /start with include_homework and renders per-course homework results in StudyProgress', async () => {

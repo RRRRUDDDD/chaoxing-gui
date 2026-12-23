@@ -288,8 +288,11 @@ function App() {
   };
 
   const handleStartStudy = async (settings) => {
-    const hasReadUrls = settings.task_type === 'read_time' && settings.tool_options?.urls?.length > 0;
-    if (loggingOutRef.current || startingRef.current || !userInfo || taskRunning || (!settings.course_list?.length && !hasReadUrls)) return;
+    const hasDirectUrls = (settings.task_type === 'read_time'
+      || settings.task_type === 'homework'
+      || settings.task_type === 'homework_list')
+      && settings.tool_options?.urls?.length > 0;
+    if (loggingOutRef.current || startingRef.current || !userInfo || taskRunning || (!settings.course_list?.length && !hasDirectUrls)) return;
     if (isPreview) {
       setTaskId('preview-task');
       setTaskStatus('completed');
