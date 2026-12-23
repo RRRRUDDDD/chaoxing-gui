@@ -459,6 +459,21 @@ def write_sha256_sidecar(path: Path) -> str:
     return digest
 
 
+def prepare_tauri_env(base_env: dict[str, str], plat: str) -> dict[str, str]:
+    tauri_env = dict(base_env)
+    tauri_env["CI"] = "true"
+    if plat.startswith("linux-"):
+        # Standard Linux AppImage CI safeguards on Ubuntu 22.04+ (avoids FUSE and relr strip failures).
+        tauri_env["NO_STRIP"] = "true"
+        tauri_env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    elif plat.startswith("macos-"):
+        # Unset empty Apple signing/notarization env vars (e.g., unconfigured GitHub Actions secrets):
+        # tauri-bundler checks variable presence via std::env::var() and treats "" as configured.
+        for key in [k for k, v in tauri_env.items() if k.startswith("APPLE_") and not v.strip()]:
+            tauri_env.pop(key, None)
+    return tauri_env
+
+
 def build_tauri_unix(
     *,
     plat: str,
@@ -508,12 +523,7 @@ def build_tauri_unix(
     if bundle_root.exists():
         shutil.rmtree(bundle_root)
 
-    tauri_env = dict(cargo_env)
-    tauri_env["CI"] = "true"
-    if plat.startswith("linux-"):
-        # Standard Linux AppImage CI safeguards on Ubuntu 22.04+ (avoids FUSE and relr strip failures).
-        tauri_env["NO_STRIP"] = "true"
-        tauri_env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    tauri_env = prepare_tauri_env(cargo_env, plat)
 
     run_cmd(
         [
@@ -591,7 +601,9 @@ def build_tauri_unix(
         "target": target,
         "rust": rust_version,
         "tauriFramework": tauri_framework,
-        "signed": bool(os.environ.get("APPLE_SIGNING_IDENTITY")) if plat.startswith("macos-") else False,
+        "signed": bool(
+            tauri_env.get("APPLE_SIGNING_IDENTITY") or tauri_env.get("APPLE_CERTIFICATE")
+        ) if plat.startswith("macos-") else False,
         "builtAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "artifacts": manifest_entries,
     }

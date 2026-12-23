@@ -97,6 +97,45 @@ class UnixPackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing"):
             self.mod.verify_bundle_entries("incomplete.deb", valid[:-1])
 
+    def test_prepare_tauri_env_strips_blank_apple_vars_and_keeps_real_values(self):
+        base = {
+            "PATH": "/usr/bin",
+            "APPLE_CERTIFICATE": "",
+            "APPLE_CERTIFICATE_PASSWORD": "   ",
+            "APPLE_SIGNING_IDENTITY": "",
+            "APPLE_ID": "",
+            "APPLE_API_KEY": "",
+        }
+        macos_unsigned = self.mod.prepare_tauri_env(base, "macos-arm64")
+        self.assertEqual(macos_unsigned["CI"], "true")
+        self.assertEqual(macos_unsigned["PATH"], "/usr/bin")
+        for key in (
+            "APPLE_CERTIFICATE",
+            "APPLE_CERTIFICATE_PASSWORD",
+            "APPLE_SIGNING_IDENTITY",
+            "APPLE_ID",
+            "APPLE_API_KEY",
+        ):
+            self.assertNotIn(key, macos_unsigned)
+
+        signed_base = {
+            **base,
+            "APPLE_CERTIFICATE": "YmFzZTY0LWNlcnQ=",
+            "APPLE_CERTIFICATE_PASSWORD": "secret",
+            "APPLE_SIGNING_IDENTITY": "Developer ID Application: Example",
+        }
+        macos_signed = self.mod.prepare_tauri_env(signed_base, "macos-x64")
+        self.assertEqual(macos_signed["APPLE_CERTIFICATE"], "YmFzZTY0LWNlcnQ=")
+        self.assertEqual(macos_signed["APPLE_CERTIFICATE_PASSWORD"], "secret")
+        self.assertEqual(macos_signed["APPLE_SIGNING_IDENTITY"], "Developer ID Application: Example")
+        self.assertNotIn("APPLE_ID", macos_signed)
+        self.assertNotIn("APPLE_API_KEY", macos_signed)
+
+        linux_env = self.mod.prepare_tauri_env({"PATH": "/usr/bin"}, "linux-x64")
+        self.assertEqual(linux_env["CI"], "true")
+        self.assertEqual(linux_env["NO_STRIP"], "true")
+        self.assertEqual(linux_env["APPIMAGE_EXTRACT_AND_RUN"], "1")
+
 
 if __name__ == "__main__":
     unittest.main()

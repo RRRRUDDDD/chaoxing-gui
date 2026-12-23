@@ -196,6 +196,8 @@ fn respond(
     request_tx: mpsc::Sender<Vec<u8>>,
     header_tx: mpsc::Sender<()>,
 ) {
+    // macOS/BSD accepted sockets inherit O_NONBLOCK from the non-blocking listener.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -206,7 +208,9 @@ fn respond(
     let mut buf = [0; 8192];
     loop {
         let n = match stream.read(&mut buf) {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
             Ok(n) => n,
         };
         request.extend_from_slice(&buf[..n]);
