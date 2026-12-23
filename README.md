@@ -8,9 +8,9 @@
 
 登录 → 选课 → 一键开始，自动学习、AI 题库答题与进度日志一目了然！
 
-[![Build Windows Package](https://github.com/RRRRUDDDD/chaoxing-gui/actions/workflows/main.yml/badge.svg)](https://github.com/RRRRUDDDD/chaoxing-gui/actions/workflows/main.yml)
+[![Build Release Packages](https://github.com/RRRRUDDDD/chaoxing-gui/actions/workflows/main.yml/badge.svg)](https://github.com/RRRRUDDDD/chaoxing-gui/actions/workflows/main.yml)
 [![Release](https://img.shields.io/github/v/release/RRRRUDDDD/chaoxing-gui)](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)](#-下载)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#-下载)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
 [**下载**](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) · [使用手册](docs/USER_GUIDE.md) · [常见问题](#-常见问题) · [开发指南](docs/DEVELOPMENT.md) · [反馈](https://github.com/RRRRUDDDD/chaoxing-gui/issues)
@@ -36,16 +36,20 @@
 
 ## 📦 下载
 
-前往 [Releases](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) 下载 Windows x64 发行文件（不要下 `Source code`）：
+前往 [Releases](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) 下载对应系统的发行文件（不要下 `Source code`）：
 
-| 版本 | 下载与用法 |
-| --- | --- |
-| 安装版（推荐） | `chaoxing-gui-setup-…-windows-x64.exe`，安装后从开始菜单启动，支持应用内自动更新 |
-| Tauri 便携版 | `chaoxing-gui-portable-…-windows-x64.zip`，完整解压后运行 `Start-Chaoxing.cmd` |
-| 独立 Python 版 | 名称含 `python` 的 `.zip`，解压后运行 `chaoxing-gui.exe`，在默认浏览器中打开 |
+| 平台 | 版本 | 下载与用法 |
+| --- | --- | --- |
+| Windows x64 | 安装版（推荐） | `chaoxing-gui-setup-…-windows-x64.exe`，安装后从开始菜单启动，支持应用内自动更新 |
+| Windows x64 | Tauri 便携版 | `chaoxing-gui-portable-…-windows-x64.zip`，完整解压后运行 `Start-Chaoxing.cmd` |
+| macOS（Apple Silicon / Intel） | 桌面安装镜像 | `chaoxing-gui-…-macos-arm64.dmg` / `macos-x64.dmg`，拖入「应用程序」后启动 |
+| Linux（x64 / arm64） | 桌面发行包 | `.deb`（Debian/Ubuntu）、`.rpm`（Fedora/RHEL）或 `.AppImage`（赋予执行权限后直接运行） |
+| 全平台 | 独立 Python 版 | 名称含 `python` 的 `.zip` / `.tar.gz`，解压后运行 `chaoxing-gui`，在默认浏览器中打开 |
 
 > [!NOTE]
-> Tauri 桌面版需要 **Microsoft Edge WebView2 Runtime**，无需另装 Python / Node.js / Rust。安装版缺少时会自动联网安装；便携版缺少请运行包内 `Install-WebView2.cmd`（离线安装见 [桌面版指南](desktop/README.md#webview2-与离线安装)）。便携版请完整解压，不要在 ZIP 内直接运行。
+> - **Windows**：Tauri 桌面版需要 **Microsoft Edge WebView2 Runtime**（无需另装 Python / Node.js / Rust）。安装版缺少时会自动联网安装；便携版缺少请运行包内 `Install-WebView2.cmd`（离线安装见 [桌面版指南](desktop/README.md#webview2-与离线安装)）。便携版请完整解压，不要在 ZIP 内直接运行。
+> - **macOS**：如未签名版本首次打开被系统拦截提示“已损坏”或“无法验证开发者”，请在终端运行 `xattr -cr "/Applications/Chaoxing GUI.app"` 后重新打开，或在「系统设置 → 隐私与安全性」中允许打开。
+> - **Linux**：桌面版依赖系统 WebKitGTK 4.1（Ubuntu/Debian 可安装 `libwebkit2gtk-4.1-0`；`.deb`/`.rpm` 安装时会自动解析依赖）。
 
 ## 🚀 快速上手
 
@@ -108,7 +112,7 @@
 
 ## 🛠️ 开发者
 
-技术栈为 Tauri 2 + React + Python。源码运行、命令行模式与离线测试请看 [开发指南](docs/DEVELOPMENT.md)，Windows 桌面打包与签名见 [桌面版指南](desktop/README.md)。
+技术栈为 Tauri 2 + React + Python。源码运行、命令行模式与离线测试请看 [开发指南](docs/DEVELOPMENT.md)，Windows / macOS / Linux 桌面打包与签名见 [桌面版指南](desktop/README.md)。
 
 ## 🙏 致谢
 

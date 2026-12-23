@@ -1,4 +1,4 @@
-# Windows 桌面版开发与打包指南
+# 桌面版开发与打包指南（Windows / macOS / Linux）
 
 ## Tauri 2 Windows x64（P3）
 
@@ -84,6 +84,18 @@ cd desktop && npm run dev:tauri
 
 # Windows x64 安装包与便携包
 packaging\build_tauri.bat
+
+# Linux / macOS 桌面包与独立 Python 包
+./packaging/build_unix.sh
 ```
 
 产物在 `desktop/release/tauri/`。后端仍用 `packaging/chaoxing-backend.spec` 冻结，由 Tauri 安装包一起分发。`CHAOXING_HEADLESS=1` 使后端绑定本机并关闭托盘和浏览器自启。
+
+## Linux 与 macOS 发行（Tauri 2 + PyInstaller）
+
+Tauri 2 会按宿主平台自动合并 `tauri.windows.conf.json`、`tauri.linux.conf.json`、`tauri.macos.conf.json`：
+
+- **Linux（`x64` / `arm64`）**：`productName` 为 `chaoxing-gui`，输出 `.deb`、`.rpm`、`.AppImage` 及独立 Python `.tar.gz`。Ubuntu 22.04+ 构建需安装 `libwebkit2gtk-4.1-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`patchelf`、`rpm`、`libssl-dev`、`libxdo-dev`、`xdg-utils`、`build-essential`。
+- **macOS（`arm64` / `x64`）**：`productName` 为 `Chaoxing GUI`，输出 `.dmg` 及独立 Python `.tar.gz`。最低支持 macOS 11.0；未配置 Apple Developer 签名密钥时生成未公证包，用户可执行 `xattr -cr "/Applications/Chaoxing GUI.app"` 后打开。如在 GitHub Actions 配置 `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY` 等 Secrets，Tauri 会自动执行签名与公证。
+- **跨平台宿主行为**：Linux/macOS 使用 POSIX 进程组（`process_group(0)` + `killpg`）替代 Windows Job Object 管理后端进程树；更新检测使用 `manual` 模式，发现新版本后在系统默认浏览器打开 GitHub Releases 页面下载。
+- **统一发布**：CI 在 Windows、Linux（`ubuntu-22.04`、`ubuntu-22.04-arm`）与 macOS（`macos-15`、`macos-15-intel`）全部构建与校验通过后，由 `publish-release` 作业合并所有平台的 `SHA256SUMS.txt` 并统一发布到 GitHub Releases。

@@ -37,18 +37,20 @@
 
 ## 安装与启动说明
 
-从 [GitHub Releases](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) 的 **Assets** 中下载对应 Windows x64 发行文件（不要下载 `Source code` 源码压缩包）：
+从 [GitHub Releases](https://github.com/RRRRUDDDD/chaoxing-gui/releases/latest) 的 **Assets** 中下载对应系统与架构的发行文件（不要下载 `Source code` 源码压缩包）：
 
-| 下载文件 | 使用方法 |
-| --- | --- |
-| 名称含 `setup` 的 `.exe` | 运行安装程序，完成后从开始菜单或桌面快捷方式启动 |
-| Tauri 便携版 `.zip` | 完整解压到可写文件夹，再运行 `Start-Chaoxing.cmd` |
-| 名称含 `python` 的 `.zip` | 独立 Python 版：完整解压后运行 `chaoxing-gui.exe`，控制台在默认浏览器中打开；数据保存在解压目录，与 Tauri 版不互通 |
-| 旧版 `desktop-portable` 单文件 `.exe` | 按对应 Release 的说明直接运行；其功能和数据位置可能与新版不同 |
+| 下载文件 | 平台 | 使用方法 |
+| --- | --- | --- |
+| 名称含 `setup` 的 `.exe` | Windows x64 | 运行安装程序，完成后从开始菜单或桌面快捷方式启动 |
+| Tauri 便携版 `.zip` | Windows x64 | 完整解压到可写文件夹，再运行 `Start-Chaoxing.cmd` |
+| `chaoxing-gui-…-macos-arm64.dmg` / `macos-x64.dmg` | macOS（Apple Silicon / Intel） | 打开镜像将 `Chaoxing GUI.app` 拖入「应用程序」；如遇未签名提示，终端运行 `xattr -cr "/Applications/Chaoxing GUI.app"` 后打开 |
+| `.deb` / `.rpm` / `.AppImage` | Linux（x64 / arm64） | Debian/Ubuntu 安装 `.deb`，Fedora/RHEL 安装 `.rpm`，或对 `.AppImage` 执行 `chmod +x` 后直接运行 |
+| 名称含 `python` 的 `.zip` / `.tar.gz` | 全平台 | 独立 Python 版：完整解压后运行 `chaoxing-gui`（Windows 为 `chaoxing-gui.exe`），控制台在默认浏览器中打开；数据保存在解压目录，与 Tauri 版不互通 |
+| 旧版 `desktop-portable` 单文件 `.exe` | Windows | 按对应 Release 的说明直接运行；其功能和数据位置可能与新版不同 |
 
-- 桌面发行包不要求另行安装 Python、Node.js 或 Rust。**Tauri 便携版不能在 ZIP 内直接运行，也不能只复制其中一个 EXE**，请保留解压后的全部文件。
-- 当前 Tauri 桌面版需要 **Microsoft Edge WebView2 Runtime**。安装版在缺少运行时时会尝试联网安装；便携版若提示缺少运行时，请运行包内的 `Install-WebView2.cmd`。离线安装方法见 [桌面版指南](../desktop/README.md#webview2-与离线安装)。
-- Release 页面同时提供 `SHA256SUMS.txt` 和各发行文件的 `.sha256` 校验值，下载后可核对文件完整性。
+- 桌面发行包不要求另行安装 Python、Node.js 或 Rust。**Windows Tauri 便携版不能在 ZIP 内直接运行，也不能只复制其中一个 EXE**，请保留解压后的全部文件。
+- Windows Tauri 桌面版需要 **Microsoft Edge WebView2 Runtime**（安装版缺少时会自动联网安装，便携版请运行 `Install-WebView2.cmd`，离线安装见 [桌面版指南](../desktop/README.md#webview2-与离线安装)）；Linux 桌面版依赖系统 WebKitGTK 4.1。
+- Release 页面同时提供统一的 `SHA256SUMS.txt` 和各发行文件的 `.sha256` 校验值，下载后可核对文件完整性。
 
 ---
 
