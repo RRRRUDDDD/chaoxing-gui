@@ -14,6 +14,7 @@ import time
 from api.course_tools import parse_studentstudy_url
 from api.exceptions import LoginError
 from api.fs_policy import reject_links
+from api.homework import parse_homework_url
 from api.logger import logger
 from api.privacy import sanitize_errors
 from api.shutdown import shutdown_manager
@@ -42,6 +43,7 @@ TASK_LABELS = {
 MAX_ITEMS = 1000
 MAX_CATALOG_ITEMS = 5000
 MAX_READ_URLS = 50
+MAX_HOMEWORK_URLS = 50
 # Keep every complete task snapshot within the native proxy's MAX_RESPONSE_BODY
 # (4 MiB in desktop/src-tauri/src/api_proxy.rs).
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
@@ -126,12 +128,23 @@ def parse_options(task_type, options):
         "video_time": {"mode", "source_task_id", "resource_ids", "minutes", "speed"},
         "read_time": {"source_task_id", "resource_ids", "urls", "minutes"},
         "download": {"source_task_id", "resource_ids", "download_dir"},
-        "homework_list": set(),
-        "homework": {"source_task_id", "homework_ids", "resource_ids"},
+        "homework_list": {"urls"},
+        "homework": {"source_task_id", "homework_ids", "resource_ids", "urls"},
     }[task_type]
     if set(options) - allowed:
         raise ValueError("课程工具包含不支持的参数")
     if task_type == "homework_list":
+        if "urls" in options:
+            raw_urls = options.get("urls")
+            if not isinstance(raw_urls, list) or not 1 <= len(raw_urls) <= MAX_HOMEWORK_URLS:
+                raise ValueError(f"请输入 1 到 {MAX_HOMEWORK_URLS} 条作业列表链接")
+            urls = []
+            for item in raw_urls:
+                parsed = parse_homework_url(item)
+                if parsed["kind"] not in {"course_stu", "work_list", "active_list"}:
+                    raise ValueError("读取作业列表仅支持课程作业/任务列表链接（mycourse/stu、mooc2/work/list 或 stuActiveList）")
+                urls.append(parsed["url"])
+            return {"urls": list(dict.fromkeys(urls))}
         return {}
     if task_type == "visits":
         return {"count": _number(options.get("count", 10), "学习次数", 1, 1000, integer=True),
@@ -164,6 +177,14 @@ def parse_options(task_type, options):
             "urls": urls,
             "minutes": _number(options.get("minutes", 30), "每个链接的目标阅读分钟数", 0.1, 1440),
         }
+    if task_type == "homework" and "urls" in options:
+        if any(key in options for key in ("source_task_id", "homework_ids", "resource_ids")):
+            raise ValueError("按链接处理作业时不能同时传入作业列表参数")
+        raw_urls = options.get("urls")
+        if not isinstance(raw_urls, list) or not 1 <= len(raw_urls) <= MAX_HOMEWORK_URLS:
+            raise ValueError(f"请输入 1 到 {MAX_HOMEWORK_URLS} 条作业链接")
+        urls = list(dict.fromkeys(parse_homework_url(item)["url"] for item in raw_urls))
+        return {"urls": urls}
     source = options.get("source_task_id")
     ids = options.get("homework_ids") if task_type == "homework" and "homework_ids" in options else options.get("resource_ids")
     item_label = "作业" if task_type == "homework" else "资源"
@@ -194,13 +215,18 @@ def resume_config(config):
         saved["tool_options"]["urls"] = [
             parse_studentstudy_url(item)["sanitized_url"] for item in saved["tool_options"]["urls"]
         ]
+    elif saved["task_type"] in {"homework", "homework_list"} and "urls" in saved["tool_options"]:
+        # Strip signed tokens (enc/standardEnc/stuenc) from disk persistence.
+        saved["tool_options"]["urls"] = [
+            parse_homework_url(item)["sanitized_url"] for item in saved["tool_options"]["urls"]
+        ]
     return saved
 
 
 def initial_status(config, details=None):
     kind = config["task_type"]
     options = config["tool_options"]
-    if kind == "read_time" and "urls" in options:
+    if kind in {"read_time", "homework", "homework_list"} and "urls" in options:
         total = len(options["urls"])
     else:
         total = len(options.get("resource_ids", config["course_list"]))
@@ -254,7 +280,7 @@ def initial_details(config, resources):
     elif kind in TIMED_TOOLS:
         total = round(options["minutes"] * 60) * len(resources)
     elif kind == "homework_list":
-        total = len(config["course_list"])
+        total = len(options["urls"]) if "urls" in options else len(config["course_list"])
     elif kind in {"download", "homework"}:
         total = None
     else:
@@ -638,6 +664,29 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                         with store.edit(task_id) as task:
                             task.details["courses"] = url_courses
                         _run_read_urls(task_id, store, config, service, enrolled, progress, cancelled)
+                    elif config["task_type"] in {"homework", "homework_list"} and "urls" in config["tool_options"]:
+                        url_courses = []
+                        seen_courses = set()
+                        for raw_url in config["tool_options"]["urls"]:
+                            course_id = parse_homework_url(raw_url)["courseId"]
+                            if course_id in seen_courses:
+                                continue
+                            seen_courses.add(course_id)
+                            title = str(enrolled.get(course_id, {}).get("title") or f"课程 {course_id}")[:120]
+                            url_courses.append({"id": course_id, "title": title, "status": "pending", "chapters": []})
+                        with store.edit(task_id) as task:
+                            task.details["courses"] = url_courses
+                        if config["task_type"] == "homework_list":
+                            hw_service = create_homework_service(client, cancelled, config.get("tiku_config"))
+                            _run_homework_list_urls(task_id, store, config, hw_service, enrolled, progress, cancelled)
+                        else:
+                            hw_service = create_homework_service(
+                                client,
+                                cancelled,
+                                config.get("tiku_config"),
+                                review_handler=lambda payload: store.wait_for_quiz_review(task_id, payload),
+                            )
+                            _run_homework_urls(task_id, store, config, hw_service, enrolled, progress, cancelled)
                     else:
                         if any(course_id not in enrolled for course_id in config["course_list"]):
                             raise ValueError("部分课程已不属于当前账号，请重新获取课程列表")
@@ -1180,6 +1229,250 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
 
             with store.edit(task_id) as task:
                 _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+    finally:
+        if hasattr(tiku, "close"):
+            try:
+                tiku.close()
+            except Exception as exc:
+                logger.debug("关闭独立作业题库资源失败: {}", exc)
+
+
+def _course_from_homework_url(parsed, enrolled):
+    course_id = parsed["courseId"]
+    base = enrolled.get(course_id) or {}
+    return {
+        **base,
+        "courseId": course_id,
+        "clazzId": parsed["clazzId"] or str(base.get("clazzId") or ""),
+        "cpi": parsed["cpi"] or str(base.get("cpi") or ""),
+        "title": str(base.get("title") or f"课程 {course_id}")[:120],
+    }
+
+
+def _run_homework_list_urls(task_id, store, config, hw_service, enrolled, progress, cancelled):
+    options = config["tool_options"]
+    for index, raw_url in enumerate(options["urls"], 1):
+        if cancelled():
+            break
+        parsed = parse_homework_url(raw_url)
+        course = _course_from_homework_url(parsed, enrolled)
+        item = {"id": f"url-{index}", "name": course["title"]}
+        progress.begin(course, item, 1, "页")
+        try:
+            state = "completed"
+            scanned = _public_homeworks(
+                hw_service,
+                hw_service.list_course_homeworks(
+                    course,
+                    on_page=lambda done, total: progress.update(done, total, count_units=False),
+                    list_url_override=raw_url,
+                ),
+            )
+            doable_count = sum(1 for entry in scanned if entry.get("doable") is True)
+            with store.edit(task_id) as task:
+                resources = task.details["tool"]["resources"]
+                existing_ids = {entry["id"] for entry in resources}
+                incoming = [entry for entry in scanned if entry["id"] not in existing_ids]
+                merged = [*resources, *incoming]
+                if _catalog_fits(task.details, merged):
+                    task.details["tool"]["resources"] = merged
+                    if not scanned:
+                        message = "未检测到独立作业"
+                    else:
+                        message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答）"
+                else:
+                    prioritized = [e for e in incoming if e.get("doable") is True] + [
+                        e for e in incoming if e.get("doable") is not True
+                    ]
+                    kept = _fit_catalog_prefix(task.details, resources, prioritized)
+                    if not kept:
+                        raise ValueError("作业列表过多，请减少链接数量后分批读取")
+                    task.details["tool"]["resources"] = [*resources, *kept]
+                    state = "partial"
+                    message = f"作业列表过多，已保留前 {len(kept)} / {len(incoming)} 项"
+            progress.completed = 1
+            progress.record(course, item, state, {"scanned": 1}, message)
+            logger.info("{}：{}", course["title"], message)
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            state = "skipped" if cancelled() else "error"
+            progress.completed = 0
+            progress.record(course, item, state, {"scanned": 0}, message="已停止" if cancelled() else str(exc))
+            if not cancelled():
+                logger.error("{}作业列表读取失败：{}", course["title"], exc)
+            else:
+                break
+
+
+def _record_homework_solve_result(course, item, result, progress):
+    solved_count = int(result.get("solved_count") or 0)
+    has_gaps = bool(
+        result.get("unanswered_numbers")
+        or result.get("unsupported_numbers")
+        or result.get("undecodable_numbers")
+    )
+    if not result.get("saved") and not result.get("submitted"):
+        row_state = "skipped"
+    elif has_gaps:
+        row_state = "partial"
+    else:
+        row_state = "completed"
+    progress.completed = solved_count
+    row_data = {
+        "total_questions": int(result.get("total_questions") or 0),
+        "solved_count": solved_count,
+        "saved": bool(result.get("saved")),
+        "submitted": bool(result.get("submitted")),
+        "unanswered_numbers": list(result.get("unanswered_numbers") or [])[:80],
+        "unsupported_numbers": list(result.get("unsupported_numbers") or [])[:80],
+        "undecodable_numbers": list(result.get("undecodable_numbers") or [])[:80],
+        "sources": dict(result.get("sources") or {}),
+    }
+    display_item = item
+    if result.get("homework_title") and str(result["homework_title"]).strip():
+        display_item = {**item, "name": str(result["homework_title"]).strip()}
+    message = str(result.get("message") or "")
+    progress.record(course, display_item, row_state, row_data, message)
+    logger.info("{}：{}", display_item["name"], message)
+
+
+def _run_homework_urls(task_id, store, config, hw_service, enrolled, progress, cancelled):
+    options = config["tool_options"]
+    tiku = hw_service.tiku_factory(hw_service.tiku_config)
+    try:
+        if getattr(tiku, "DISABLE", False):
+            raise RuntimeError("未启用 AI 答题或外部 OCS 题库，请先在答题设置或 AI 工作台中启用后再处理独立作业")
+
+        planned_total = len(options["urls"])
+        for index, raw_url in enumerate(options["urls"], 1):
+            if cancelled():
+                break
+            parsed = parse_homework_url(raw_url)
+            course = _course_from_homework_url(parsed, enrolled)
+
+            if parsed["kind"] in {"dowork", "mobilelearn_quiz"}:
+                is_ml = parsed["kind"] == "mobilelearn_quiz"
+                item_id_val = parsed["activeId"] if is_ml else parsed["workId"]
+                hw_item = {
+                    "id": f"url-{index}",
+                    "course_id": course["courseId"],
+                    "course_title": course["title"],
+                    "clazz_id": course["clazzId"],
+                    "cpi": course["cpi"],
+                    "fid": parsed.get("fid", ""),
+                    "work_id": item_id_val,
+                    "active_id": parsed["activeId"] if is_ml else "",
+                    "work_answer_id": parsed["workAnswerId"],
+                    "name": f"随堂测验 {item_id_val}" if is_ml else f"作业 {item_id_val}",
+                    "title": f"随堂测验 {item_id_val}" if is_ml else f"作业 {item_id_val}",
+                    "doable": True,
+                    "expired": False,
+                    "submitted": False,
+                    "not_started": False,
+                    "source_kind": "mobilelearn_quiz" if is_ml else "dowork",
+                    "do_url": raw_url,
+                }
+                progress.begin(course, hw_item, None, "题")
+                try:
+                    result = hw_service.solve_and_save_homework(
+                        course,
+                        hw_item,
+                        on_progress=lambda done, total: progress.update(done, total, count_units=False),
+                        tiku=tiku,
+                    )
+                    _record_homework_solve_result(course, hw_item, result, progress)
+                except CheckpointError:
+                    raise
+                except Exception as exc:
+                    progress.completed = 0
+                    progress.record(
+                        course,
+                        hw_item,
+                        "skipped" if cancelled() else "error",
+                        {"solved_count": 0, "saved": False},
+                        message="已停止" if cancelled() else str(exc),
+                    )
+                    if not cancelled():
+                        logger.error("独立作业「{}」处理失败：{}", hw_item["name"], exc)
+                    else:
+                        break
+            else:
+                scan_item = {"id": f"url-list-{index}", "name": f"读取作业列表：{course['title']}"}
+                progress.begin(course, scan_item, 1, "页")
+                try:
+                    scanned = hw_service.list_course_homeworks(
+                        course,
+                        on_page=lambda done, total: progress.update(done, total, count_units=False),
+                        list_url_override=raw_url,
+                    )
+                except CheckpointError:
+                    raise
+                except Exception as exc:
+                    progress.completed = 0
+                    progress.record(
+                        course,
+                        scan_item,
+                        "skipped" if cancelled() else "error",
+                        {"solved_count": 0, "saved": False},
+                        message="已停止" if cancelled() else str(exc),
+                    )
+                    if not cancelled():
+                        logger.error("读取作业列表失败（{}）：{}", course["title"], exc)
+                    else:
+                        break
+                    continue
+
+                doable = [hw for hw in scanned if hw.get("doable") is True]
+                if not doable:
+                    progress.completed = 0
+                    progress.record(
+                        course,
+                        {"id": f"url-list-{index}", "name": course["title"]},
+                        "completed",
+                        {"solved_count": 0, "saved": False},
+                        f"共检测到 {len(scanned)} 项作业，暂无待做项",
+                    )
+                    continue
+
+                if len(doable) > 1:
+                    planned_total += len(doable) - 1
+                    with store.edit(task_id) as task:
+                        task.status["total"] = planned_total
+                        task.status["stats"]["total_tasks"] = planned_total
+
+                for hw in doable:
+                    if cancelled():
+                        break
+                    progress.begin(course, hw, None, "题")
+                    try:
+                        result = hw_service.solve_and_save_homework(
+                            course,
+                            hw,
+                            on_progress=lambda done, total: progress.update(done, total, count_units=False),
+                            tiku=tiku,
+                        )
+                        _record_homework_solve_result(course, hw, result, progress)
+                    except CheckpointError:
+                        raise
+                    except Exception as exc:
+                        progress.completed = 0
+                        progress.record(
+                            course,
+                            hw,
+                            "skipped" if cancelled() else "error",
+                            {"solved_count": 0, "saved": False},
+                            message="已停止" if cancelled() else str(exc),
+                        )
+                        if not cancelled():
+                            logger.error("独立作业「{}」处理失败：{}", hw.get("name") or hw.get("title"), exc)
+                        else:
+                            break
+
+        if not cancelled():
+            with store.edit(task_id) as task:
+                for course_entry in task.details.get("courses", []):
+                    course_entry["status"] = _course_status_from_results(task.details, course_entry["id"])
     finally:
         if hasattr(tiku, "close"):
             try:

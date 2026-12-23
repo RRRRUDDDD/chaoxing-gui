@@ -388,24 +388,30 @@ def create_app(
 
     @flask_app.route("/api/homework/list", methods=["POST"])
     def start_homework_list():
-        """Scan standalone homeworks for selected courses as a background task."""
-        try:
-            data = _json_body()
-            payload = {**data, "task_type": "homework_list", "tool_options": {}}
-            return _start_course_tool(payload)
-        except (ValueError, InputFormatError) as exc:
-            return jsonify({"status": False, "msg": redact(exc)}), 400
-
-    @flask_app.route("/api/homework/run", methods=["POST"])
-    def start_homework_run():
-        """Solve selected standalone homeworks governed by unified tiku submit settings."""
+        """Scan standalone homeworks for selected courses or pasted homework list URLs as a background task."""
         try:
             data = _json_body()
             raw_options = data.get("tool_options")
             if raw_options is not None and not isinstance(raw_options, dict):
                 raise ValueError("tool_options 必须为对象")
             merged_options = dict(raw_options or {})
-            for key in ("source_task_id", "homework_ids", "resource_ids"):
+            if "urls" in data and "urls" not in merged_options:
+                merged_options["urls"] = data["urls"]
+            payload = {**data, "task_type": "homework_list", "tool_options": merged_options}
+            return _start_course_tool(payload)
+        except (ValueError, InputFormatError) as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+
+    @flask_app.route("/api/homework/run", methods=["POST"])
+    def start_homework_run():
+        """Solve selected standalone homeworks or pasted homework URLs governed by unified tiku submit settings."""
+        try:
+            data = _json_body()
+            raw_options = data.get("tool_options")
+            if raw_options is not None and not isinstance(raw_options, dict):
+                raise ValueError("tool_options 必须为对象")
+            merged_options = dict(raw_options or {})
+            for key in ("source_task_id", "homework_ids", "resource_ids", "urls"):
                 if key in data and key not in merged_options:
                     merged_options[key] = data[key]
             payload = {**data, "task_type": "homework", "tool_options": merged_options}

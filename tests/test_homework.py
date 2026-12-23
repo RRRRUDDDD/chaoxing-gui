@@ -21,6 +21,7 @@ from api.homework import (
     build_save_only_payload,
     extract_work_list_target,
     parse_homework_list,
+    parse_homework_url,
 )
 from api.decode import decode_homework_page
 from api.exceptions import FontDecodeError
@@ -825,6 +826,349 @@ class HomeworkApiAndTaskTests(unittest.TestCase):
         self.assertEqual(status["status"], "partial")
         details = self.store.get_details(task_id)
         self.assertIn("未启用 AI 答题或外部 OCS 题库", details["courses"][0]["homework_notice"])
+
+    def test_parse_homework_url_supports_dowork_and_mycourse_stu_and_strips_tokens(self):
+        dowork = (
+            "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork"
+            "?courseId=266056935&classId=151851405&cpi=481751950&workId=59772487"
+            "&answerId=0&standardEnc=40a67a1ed07d27b81a7d6fd60be92ea9&enc=629b0a1ef35a12333d4bb1026f211c79"
+        )
+        parsed_do = parse_homework_url(dowork)
+        self.assertEqual(parsed_do["kind"], "dowork")
+        self.assertEqual(parsed_do["courseId"], "266056935")
+        self.assertEqual(parsed_do["clazzId"], "151851405")
+        self.assertEqual(parsed_do["workId"], "59772487")
+        self.assertEqual(parsed_do["workAnswerId"], "0")
+        self.assertNotIn("standardEnc", parsed_do["sanitized_url"])
+        self.assertNotIn("enc=", parsed_do["sanitized_url"])
+
+        stu = (
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu"
+            "?courseid=266056935&clazzid=151851405&cpi=481751950"
+            "&enc=eab31c73473c788d8c35510b6a9e2153&t=1797949018592&pageHeader=8&v=2&hideHead=0"
+        )
+        parsed_stu = parse_homework_url(stu)
+        self.assertEqual(parsed_stu["kind"], "course_stu")
+        self.assertEqual(parsed_stu["courseId"], "266056935")
+        self.assertEqual(parsed_stu["clazzId"], "151851405")
+        self.assertEqual(parsed_stu["cpi"], "481751950")
+        self.assertNotIn("eab31c73473c788d8c35510b6a9e2153", parsed_stu["sanitized_url"])
+
+        with self.assertRaises(ValueError):
+            parse_homework_url("https://evil.example/mooc-ans/mooc2/work/dowork?courseId=1&classId=2&workId=3")
+
+    def test_list_course_homeworks_follows_stucoursemiddle_redirect_and_passes_workenc_and_stuenc(self):
+        stu_url = (
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu"
+            "?courseid=200001&clazzid=300001&cpi=400001"
+            "&enc=stuEncToken999999&t=1797949018592&pageHeader=8&v=2&hideHead=0"
+        )
+        stu_html = """
+        <html><body>
+          <input type="hidden" id="workEnc" value="workEncToken123456">
+          <input type="hidden" id="openc" value="opencToken777777">
+        </body></html>
+        """
+        work_list_html = (FIXTURES / "work_list.html").read_text(encoding="utf-8")
+
+        calls = []
+
+        def fake_get(url, params=None, headers=None, timeout=None, allow_redirects=None):
+            calls.append({"url": url, "params": dict(params or {}), "headers": dict(headers or {})})
+            if "stucoursemiddle" in url:
+                resp = _FakeResponse("", status_code=302, url=url)
+                resp.headers = {"Location": stu_url}
+                return resp
+            if "/mycourse/stu" in url:
+                return _FakeResponse(stu_html, status_code=200, url=url)
+            if "/work/list" in url:
+                return _FakeResponse(work_list_html, status_code=200, url=url)
+            if "/v2/apis/active/student/activelist" in url:
+                return _FakeResponse(json.dumps({"result": 1, "data": {"activeList": []}}), status_code=200, url=url)
+            raise AssertionError(f"Unexpected GET {url}")
+
+        session = MagicMock()
+        session.get.side_effect = fake_get
+        chaoxing = MagicMock()
+        chaoxing.session_manager.get_session.return_value = session
+
+        svc = HomeworkService(chaoxing)
+        items = svc.list_course_homeworks(COURSE)
+        self.assertEqual(len(items), 6)
+        self.assertEqual(len(calls), 4)
+        self.assertIn("stucoursemiddle", calls[0]["url"])
+        self.assertEqual(calls[0]["params"].get("pageHeader"), "8")
+        self.assertEqual(calls[2]["params"].get("enc"), "workEncToken123456")
+        self.assertEqual(calls[2]["params"].get("stuenc"), "stuEncToken999999")
+        self.assertEqual(calls[2]["params"].get("openc"), "opencToken777777")
+        self.assertEqual(calls[2]["headers"].get("Referer"), stu_url)
+
+    def test_extract_work_list_target_supports_pageheader8_iframe(self):
+        stu_html = """
+        <html><body>
+          <input type="hidden" id="enc" value="stuEncFromInput999">
+          <iframe id="frame_content-zy"
+            src="/mooc-ans/mooc2/work/list?courseId=200001&amp;classId=300001&amp;cpi=400001&amp;ut=s&amp;enc=workEncFromIframe888"></iframe>
+        </body></html>
+        """
+        url, params = extract_work_list_target(stu_html, COURSE)
+        self.assertEqual(url, "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/list")
+        self.assertEqual(params["enc"], "workEncFromIframe888")
+        self.assertEqual(params["stuenc"], "stuEncFromInput999")
+
+    def test_build_homework_payload_backfills_query_tokens_when_form_action_empty(self):
+        dowork_url = (
+            "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork"
+            "?courseId=266056935&classId=151851405&cpi=481751950&workId=59772487"
+            "&answerId=0&standardEnc=stdenc1234567890&enc=enc1234567890"
+        )
+        parsed = {
+            "form_action": "",
+            "enc_work": "encWorkToken123456",
+            "answerId": "0",
+            "top_question_ids": ["10", "11"],
+            "questions": [],
+        }
+        target_url, payload = build_homework_payload(parsed, {"answer10": "A"}, submit=False, base_url=dowork_url)
+        query = dict(parse_qsl(urlsplit(target_url).query, keep_blank_values=True))
+        self.assertEqual(query["_classId"], "151851405")
+        self.assertEqual(query["courseid"], "266056935")
+        self.assertEqual(query["token"], "encWorkToken123456")
+        self.assertEqual(query["totalQuestionNum"], "2")
+        self.assertEqual(query["standardEnc"], "stdenc1234567890")
+        self.assertEqual(query["pyFlag"], "1")
+        self.assertEqual(payload["answerId"], "0")
+        self.assertEqual(payload["standardEnc"], "stdenc1234567890")
+        self.assertEqual(payload["workRelationId"], "59772487")
+
+    def test_homework_run_route_and_runner_support_direct_dowork_and_stu_urls(self):
+        dowork_url = (
+            "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork"
+            "?courseId=266056935&classId=151851405&cpi=481751950&workId=59772487"
+            "&answerId=0&standardEnc=40a67a1ed07d27b81a7d6fd60be92ea9&enc=629b0a1ef35a12333d4bb1026f211c79"
+        )
+        stu_url = (
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu"
+            "?courseid=266056935&clazzid=151851405&cpi=481751950"
+            "&enc=eab31c73473c788d8c35510b6a9e2153&t=1797949018592&pageHeader=8&v=2&hideHead=0"
+        )
+        resp = self.client.post(
+            "/api/homework/run",
+            json={
+                "username": "alice",
+                "password": "pw",
+                "urls": [dowork_url, stu_url],
+                "tiku_config": {"submit": "save", "ai_enabled": True},
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        task_id = resp.get_json()["data"]["task_id"]
+        with self.store.edit(task_id) as task:
+            saved_resume = task.resume_config
+        self.assertEqual(saved_resume["task_type"], "homework")
+        self.assertNotIn("standardEnc", json.dumps(saved_resume))
+        self.assertNotIn("eab31c73473c788d8c35510b6a9e2153", json.dumps(saved_resume))
+
+        # Execute run_tool_task directly for both dowork and mycourse/stu URLs
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.login.return_value = {"status": True}
+        fake_client.get_course_list.return_value = [
+            {"courseId": "266056935", "clazzId": "151851405", "cpi": "481751950", "title": "测试课程"}
+        ]
+        hw_service = MagicMock()
+        hw_service.tiku_config = {}
+        hw_service.tiku_factory.return_value = _StubTiku({})
+        hw_service.list_course_homeworks.return_value = [
+            {
+                "id": "hw-from-stu",
+                "course_id": "266056935",
+                "course_title": "测试课程",
+                "name": "列表里的作业",
+                "title": "列表里的作业",
+                "doable": True,
+                "do_url": dowork_url,
+            }
+        ]
+        hw_service.solve_and_save_homework.return_value = {
+            "saved": True,
+            "submitted": False,
+            "homework_title": "实测独立作业",
+            "total_questions": 2,
+            "solved_count": 2,
+            "unanswered_numbers": [],
+            "unsupported_numbers": [],
+            "undecodable_numbers": [],
+            "sources": {"ai_batch": 2},
+            "message": "已暂存 2 / 2 题",
+        }
+        launched_cfg = self.launch.call_args.args[2]
+        with patch("api.course_tool_tasks.create_homework_service", return_value=hw_service):
+            tasks.run_tool_task(task_id, self.store, launched_cfg, str(self.directory), lambda u, p: fake_client)
+
+        self.assertEqual(self.store.get_status(task_id)["status"], "completed")
+        rows = self.store.get_details(task_id)["tool"]["results"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["name"], "实测独立作业")
+        self.assertEqual(hw_service.list_course_homeworks.call_args.kwargs.get("list_url_override"), stu_url)
+
+    def test_parse_homework_url_supports_pageheader0_and_mobilelearn_quiz(self):
+        page0_url = (
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu"
+            "?courseid=265910918&clazzid=152295892&cpi=481751950"
+            "&enc=1ba96ccd6e2171973aff00ce3965e407&t=1797954823834&pageHeader=0&v=2&hideHead=0"
+        )
+        p0 = parse_homework_url(page0_url)
+        self.assertEqual(p0["kind"], "course_stu")
+        self.assertEqual(p0["pageHeader"], "0")
+        self.assertIn("pageHeader=0", p0["sanitized_url"])
+        self.assertNotIn("1ba96ccd6e2171973aff00ce3965e407", p0["sanitized_url"])
+
+        quiz_url = (
+            "https://mobilelearn.chaoxing.com/page/quiz/stu/answerQuestion2"
+            "?activeId=7000189665330&classId=152295892&fid=2948&courseId=265910918"
+        )
+        pq = parse_homework_url(quiz_url)
+        self.assertEqual(pq["kind"], "mobilelearn_quiz")
+        self.assertEqual(pq["activeId"], "7000189665330")
+        self.assertEqual(pq["fid"], "2948")
+
+    def test_mobilelearn_pageheader0_list_and_solve_temp_save_and_submit(self):
+        page0_url = (
+            "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu"
+            "?courseid=265910918&clazzid=152295892&cpi=481751950"
+            "&enc=1ba96ccd6e2171973aff00ce3965e407&t=1797954823834&pageHeader=0&v=2&hideHead=0"
+        )
+        course_p0 = {"courseId": "265910918", "clazzId": "152295892", "cpi": "481751950", "title": "债权法-2026"}
+        activelist_payload = {
+            "result": 1,
+            "data": {
+                "activeList": [
+                    {"id": 1001, "activeType": 2, "status": 1, "nameOne": "普通签到"},
+                    {"id": 70001, "activeType": 42, "status": 1, "nameOne": "第八章测试（待做）", "nameFour": "剩余:20小时"},
+                    {"id": 70002, "activeType": 42, "status": 1, "nameOne": "第七章测试（已交）", "nameFour": "剩余:10小时"},
+                    {"id": 70003, "activeType": 42, "status": 2, "nameOne": "第六章测试（已结束）", "nameFour": ""},
+                ]
+            },
+        }
+        quiz_detail_doable = {
+            "result": 1,
+            "data": {
+                "hasAnswerPermission": 1,
+                "pptActive": {"id": 70001, "status": 1, "activeType": 42, "name": "第八章测试（待做）"},
+                "pptUserAttend": {"status": 0},
+                "questionlist": [
+                    {
+                        "id": 901, "type": 0, "ismust": 1, "content": "<p>违约金性质？</p>",
+                        "answer": [{"name": "A", "content": "<p>补偿性为主</p>"}, {"name": "B", "content": "<p>纯惩罚性</p>"}],
+                        "personAnswer": None,
+                    },
+                    {
+                        "id": 902, "type": 1, "ismust": 1, "content": "<p>违约责任承担方式？</p>",
+                        "answer": [
+                            {"name": "A", "content": "<p>继续履行</p>"},
+                            {"name": "B", "content": "<p>赔偿损失</p>"},
+                            {"name": "C", "content": "<p>行政拘留</p>"},
+                        ],
+                        "personAnswer": {"myoption": ""},
+                    },
+                    {
+                        "id": 903, "type": 16, "ismust": 0, "content": "<p>违约方可以免责。</p>",
+                        "answer": [{"name": "1", "content": "对"}, {"name": "2", "content": "错"}],
+                        "personAnswer": None,
+                    },
+                    {
+                        "id": 904, "type": 2, "ismust": 0, "content": "<p>填入两空。</p>",
+                        "answer": [{"name": "1", "content": ""}, {"name": "2", "content": ""}],
+                        "personAnswer": None,
+                    },
+                    {
+                        "id": 905, "type": 4, "ismust": 0, "content": "<p>简述不可抗力。</p>",
+                        "answer": [],
+                        "personAnswer": {"content": "", "recs": [{"objectid": "keep-me"}]},
+                    },
+                ],
+            },
+        }
+        quiz_detail_submitted = {
+            "result": 1,
+            "data": {
+                "hasAnswerPermission": 1,
+                "pptActive": {"id": 70002, "status": 1, "activeType": 42, "name": "第七章测试（已交）"},
+                "pptUserAttend": {"status": 3},
+                "questionlist": [],
+            },
+        }
+
+        posted = []
+
+        def fake_get(url, params=None, headers=None, timeout=None, allow_redirects=None):
+            if "/v2/apis/active/student/activelist" in url:
+                return _FakeResponse(json.dumps(activelist_payload), url=url)
+            if "/v2/apis/quiz/quizDetail2" in url:
+                aid = str((params or {}).get("activeId", ""))
+                body = quiz_detail_doable if aid == "70001" else quiz_detail_submitted
+                return _FakeResponse(json.dumps(body), url=url)
+            raise AssertionError(f"Unexpected GET {url}")
+
+        def fake_post(url, params=None, json=None, data=None, headers=None, timeout=None, allow_redirects=None):
+            posted.append({"url": url, "params": dict(params or {}), "json": json})
+            return _FakeResponse('{"result": 1, "msg": "ok"}', url=url)
+
+        session = MagicMock()
+        session.get.side_effect = fake_get
+        session.post.side_effect = fake_post
+        chaoxing = MagicMock()
+        chaoxing.get_fid.return_value = "2948"
+        chaoxing.session_manager.get_session.return_value = session
+
+        # 1. Scan pageHeader=0 URL
+        svc = HomeworkService(chaoxing)
+        scanned = svc.list_course_homeworks(course_p0, list_url_override=page0_url)
+        by_id = {item["work_id"]: item for item in scanned}
+        self.assertEqual(set(by_id.keys()), {"70001", "70002", "70003"})
+        self.assertTrue(by_id["70001"]["doable"])
+        self.assertEqual(by_id["70001"]["source_kind"], "mobilelearn_quiz")
+        self.assertTrue(by_id["70002"]["submitted"])
+        self.assertFalse(by_id["70002"]["doable"])
+        self.assertTrue(by_id["70003"]["expired"])
+        self.assertFalse(by_id["70003"]["doable"])
+
+        # 2. Save mode -> POST saveStuAnswerQuizTemp
+        full_tiku = _StubTiku({
+            "1": ("A", "ai_batch"),
+            "2": ("AB", "ai_batch"),
+            "3": ("错", "ai_batch"),
+            "4": ("甲###乙", "ai_batch"),
+            "5": ("不能预见、不能避免且不能克服的客观情况。", "ai_batch"),
+        })
+        svc_save = HomeworkService(chaoxing, tiku_config={"submit": "save"}, tiku_factory=lambda _c: full_tiku)
+        res_save = svc_save.solve_and_save_homework(course_p0, by_id["70001"])
+        self.assertTrue(res_save["saved"])
+        self.assertFalse(res_save["submitted"])
+        self.assertEqual(res_save["solved_count"], 5)
+        self.assertIn("saveStuAnswerQuizTemp", posted[-1]["url"])
+        sent_qs = posted[-1]["json"]
+        self.assertEqual(sent_qs[0]["personAnswer"]["myoption"], "A")
+        self.assertEqual(sent_qs[1]["personAnswer"]["myoption"], "AB")
+        self.assertEqual(sent_qs[2]["personAnswer"]["myoption"], "2")
+        self.assertEqual(sent_qs[3]["personAnswer"]["blankAnswer"], [{"name": "1", "content": "甲"}, {"name": "2", "content": "乙"}])
+        self.assertEqual(sent_qs[4]["personAnswer"]["recs"], [{"objectid": "keep-me"}])
+
+        # 3. Auto submit mode meeting cover_rate -> POST doQuestionAnswering
+        svc_auto = HomeworkService(chaoxing, tiku_config={"submit": "auto", "cover_rate": 0.8}, tiku_factory=lambda _c: full_tiku)
+        res_auto = svc_auto.solve_and_save_homework(course_p0, by_id["70001"])
+        self.assertTrue(res_auto["submitted"])
+        self.assertIn("doQuestionAnswering", posted[-1]["url"])
+        self.assertEqual(posted[-1]["params"]["classId"], "152295892")
+
+        # 4. Required question (ismust=1) unanswered -> auto mode safely degrades to saveStuAnswerQuizTemp
+        partial_tiku = _StubTiku({"1": (None, "none"), "2": ("AB", "ai_batch"), "3": ("错", "ai_batch"), "4": ("甲###乙", "ai_batch"), "5": ("ok", "ai_batch")})
+        svc_must = HomeworkService(chaoxing, tiku_config={"submit": "auto", "cover_rate": 0.5}, tiku_factory=lambda _c: partial_tiku)
+        res_must = svc_must.solve_and_save_homework(course_p0, by_id["70001"])
+        self.assertTrue(res_must["saved"])
+        self.assertFalse(res_must["submitted"])
+        self.assertIn("saveStuAnswerQuizTemp", posted[-1]["url"])
 
 
 if __name__ == "__main__":

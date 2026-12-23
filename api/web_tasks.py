@@ -802,15 +802,18 @@ def build_tool_config(data, *, load_web_config_fn):
     if not isinstance(kind, str) or kind not in course_tool_tasks.TOOL_TYPES:
         raise ValueError("不支持的执行功能")
     tool_options = course_tool_tasks.parse_options(kind, data.get("tool_options", {}))
-    url_mode = kind == "read_time" and "urls" in tool_options
+    url_mode = kind in {"read_time", "homework", "homework_list"} and "urls" in tool_options
     raw_courses = data.get("course_list")
     if url_mode and raw_courses is None:
         raw_courses = []
     course_list = parse_course_ids(raw_courses, allow_empty=url_mode)
     if url_mode and not course_list:
-        course_list = list(dict.fromkeys(
-            course_tool_tasks.parse_studentstudy_url(item)["courseId"] for item in tool_options["urls"]
-        ))
+        parser = (
+            course_tool_tasks.parse_studentstudy_url
+            if kind == "read_time"
+            else course_tool_tasks.parse_homework_url
+        )
+        course_list = list(dict.fromkeys(parser(item)["courseId"] for item in tool_options["urls"]))
     if len(course_list) > 100:
         raise ValueError("请分批选择课程，每次最多 100 门")
     if any(len(course_id) > 128 for course_id in course_list):
