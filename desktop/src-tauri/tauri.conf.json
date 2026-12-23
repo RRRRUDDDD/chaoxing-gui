@@ -41,7 +41,6 @@
     "resources": {
       "resources/backend/": "backend/",
       "resources/backend-manifest.json": "backend-manifest.json",
-      "../portable/": "./",
       "../../LICENSE": "LICENSE",
       "windows/LICENSE_MIT": "TAURI-LICENSE.txt"
     },

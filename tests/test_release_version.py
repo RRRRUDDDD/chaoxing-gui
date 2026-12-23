@@ -112,6 +112,29 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.run_check("--check", "--artifacts", str(self.root / "artifacts"), success=False)
                 (self.root / "artifacts" / name).unlink()
 
+    def test_linux_and_macos_artifact_versions_are_validated(self):
+        valid_names = (
+            "chaoxing-gui-1.1.1-linux-x64.deb",
+            "chaoxing-gui-1.1.1-linux-x64.rpm",
+            "chaoxing-gui-1.1.1-linux-x64.AppImage",
+            "chaoxing-gui-1.1.1-linux-arm64.deb",
+            "chaoxing-gui-1.1.1-macos-arm64.dmg",
+            "chaoxing-gui-1.1.1-macos-x64.dmg",
+        )
+        for name in valid_names:
+            self.write(f"unix-artifacts/{name}", "test")
+        self.run_check("--check", "--artifacts", str(self.root / "unix-artifacts"))
+
+        for bad_name in (
+            "chaoxing-gui-1.0.0-linux-x64.deb",
+            "chaoxing-gui-1.1.1-macos-arm64.deb",
+            "chaoxing-gui-1.1.1-linux-x64.dmg",
+        ):
+            with self.subTest(name=bad_name):
+                self.write(f"unix-artifacts/{bad_name}", "bad")
+                self.run_check("--check", "--artifacts", str(self.root / "unix-artifacts"), success=False)
+                (self.root / "unix-artifacts" / bad_name).unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

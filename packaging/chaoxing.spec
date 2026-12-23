@@ -33,7 +33,9 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,
+    # Windows hides the console because pystray provides a tray menu; Linux/macOS
+    # run as a standalone CLI/browser launcher (and macOS onefile requires console=True without BUNDLE).
+    console=sys.platform != "win32",
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

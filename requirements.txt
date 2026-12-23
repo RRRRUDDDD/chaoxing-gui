@@ -10,7 +10,9 @@ fonttools>=4.60.1
 # Pillow/NumPy/ONNX Runtime directly. Revalidate assets before changing this pin.
 ddddocr==1.6.1
 numpy>=1.26.4
-onnxruntime>=1.20.0
+# onnxruntime dropped prebuilt macosx_x86_64 wheels after 1.23.2.
+onnxruntime>=1.20.0; sys_platform != "darwin" or platform_machine != "x86_64"
+onnxruntime>=1.20.0,<=1.23.2; sys_platform == "darwin" and platform_machine == "x86_64"
 Pillow>=10.1.0
 tqdm>=4.67.1
 # Tray icon of the standalone exe (packaging/chaoxing.spec); the desktop backend excludes it.

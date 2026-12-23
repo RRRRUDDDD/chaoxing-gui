@@ -10,7 +10,23 @@ import tomllib
 
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")
-ARTIFACT = re.compile(r"chaoxing-gui-(setup|portable)-(.+)-windows-x64\.(exe|zip)")
+WINDOWS_ARTIFACT = re.compile(r"chaoxing-gui-(setup|portable)-(.+)-windows-x64\.(exe|zip)")
+UNIX_ARTIFACT = re.compile(
+    r"chaoxing-gui-(.+)-(?:linux-(?:x64|arm64)\.(deb|rpm|AppImage)|macos-(?:arm64|x64)\.(dmg))"
+)
+ARTIFACT_SUFFIXES = (".exe", ".zip", ".deb", ".rpm", ".appimage", ".dmg")
+
+
+def match_artifact_version(filename):
+    win = WINDOWS_ARTIFACT.fullmatch(filename)
+    if win is not None:
+        if win[3] != {"setup": "exe", "portable": "zip"}[win[1]]:
+            return None
+        return win[2]
+    unix = UNIX_ARTIFACT.fullmatch(filename)
+    if unix is not None:
+        return unix[1]
+    return None
 
 
 def read_text(path):
@@ -106,7 +122,7 @@ def main(argv=None):
     mode.add_argument("--sync", action="store_true", help="copy the source version into metadata")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--tag", action="append", default=[], help="also validate this release tag")
-    parser.add_argument("--artifacts", type=Path, help="validate all Tauri exe/zip artifact names here")
+    parser.add_argument("--artifacts", type=Path, help="validate all Tauri release artifact names here")
     parser.add_argument("--json", action="store_true", help="emit a machine-readable result")
     args = parser.parse_args(argv)
     report = {"success": False, "version": None, "errors": []}
@@ -125,14 +141,13 @@ def main(argv=None):
         if args.artifacts is not None:
             directory = args.artifacts.resolve(strict=True)
             for path in sorted(directory.iterdir()):
-                if path.is_file() and path.suffix.lower() in (".exe", ".zip"):
-                    match = ARTIFACT.fullmatch(path.name)
-                    if (match is None or match[2] != version or
-                            match[3] != {"setup": "exe", "portable": "zip"}[match[1]]):
+                if path.is_file() and path.suffix.lower() in ARTIFACT_SUFFIXES:
+                    artifact_version = match_artifact_version(path.name)
+                    if artifact_version != version:
                         errors.append(f"artifact {path.name!r} does not match Tauri version {version}")
                     artifacts.append(path.name)
             if not artifacts:
-                errors.append("artifact directory contains no Tauri exe/zip files")
+                errors.append("artifact directory contains no Tauri release package files")
         report.update(success=not errors, version=version, errors=errors,
                       metadata=[{"path": name, "version": value} for name, value in entries],
                       tags=tags, artifacts=artifacts, synchronized=args.sync)
