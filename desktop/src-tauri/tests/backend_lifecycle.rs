@@ -15,14 +15,15 @@ fn target_bin(name: &str) -> std::path::PathBuf {
     if p.ends_with("deps") {
         p.pop();
     }
-    let candidate = p.join(format!("{name}.exe"));
+    let file_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let candidate = p.join(&file_name);
     if candidate.is_file() {
         candidate
     } else {
         // Fallback: same dir as the test exe (some layouts).
         let mut q = std::env::current_exe().unwrap();
         q.pop();
-        q.join(format!("{name}.exe"))
+        q.join(file_name)
     }
 }
 
@@ -241,6 +242,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -255,6 +257,37 @@ fn process_alive(pid: u32) -> bool {
         let _ = CloseHandle(handle);
         alive
     }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid_i32) = i32::try_from(pid) else {
+        return false;
+    };
+    if unsafe { libc::kill(pid_i32, 0) } != 0 {
+        return false;
+    }
+    // A child that exited before its parent called try_wait() is still in the
+    // process table as a zombie; treat zombies as exited to match Windows.
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        if let Some(rest) = stat.rsplit_once(')').map(|(_, tail)| tail.trim_start()) {
+            if rest.starts_with('Z') {
+                return false;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+    {
+        let stat = String::from_utf8_lossy(&output.stdout);
+        if stat.trim().is_empty() || stat.trim_start().starts_with('Z') {
+            return false;
+        }
+    }
+    true
 }
 
 fn assert_process_exited(pid: u32) {

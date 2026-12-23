@@ -5,21 +5,10 @@
 //! A process exit on either side of that rename is safe to retry. The host must
 //! not start the backend after an IO error or while the old Electron is running.
 
-use crate::session_store;
-use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Write};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Storage::FileSystem::{
-    FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_READ, FILE_SHARE_WRITE,
-};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, InternalGetWindowText, HWND_MESSAGE};
+#[cfg(not(windows))]
+use std::io;
+#[cfg(not(windows))]
+use std::path::Path;
 
 pub const LEGACY_DIR_ENV: &str = "CHAOXING_LEGACY_DATA_DIR";
 pub const LEGACY_DIR_DEFAULT: &str = "chaoxing-desktop";
@@ -27,18 +16,8 @@ pub const DONE_MARKER: &str = "migration-v1.done";
 /// A sibling of `data`, never a directory inside the published business data.
 pub const STAGING_DIR: &str = ".migration-staging";
 
-const FILE_WHITELIST: [&str; 5] = [
-    "renderer-session.json",
-    "web_config.json",
-    "cookies.txt",
-    "cache.json",
-    "config.ini",
-];
-const DIR_WHITELIST: [&str; 1] = [".cookies"];
-const INVALID_SESSION_NOTICE: &str =
-    "Legacy renderer-session.json is corrupt, exceeds 4096 bytes, or has an invalid schema; it was not imported.";
-
 #[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum MigrationOutcome {
     /// A completed import or existing new business data prevents another import.
     Skipped(&'static str),
@@ -51,583 +30,639 @@ pub enum MigrationOutcome {
     DeferredLegacyRunning,
 }
 
-fn legacy_dir() -> io::Result<Option<PathBuf>> {
-    if let Some(override_dir) = std::env::var_os(LEGACY_DIR_ENV) {
-        if override_dir.is_empty() {
+#[cfg(not(windows))]
+pub fn migrate(_data_dir: &Path) -> io::Result<MigrationOutcome> {
+    // Legacy Electron packages were Windows-only; no legacy import exists on Unix.
+    Ok(MigrationOutcome::NoLegacyData)
+}
+
+#[cfg(windows)]
+pub use windows_impl::migrate;
+
+#[cfg(windows)]
+mod windows_impl {
+    use super::{MigrationOutcome, DONE_MARKER, LEGACY_DIR_DEFAULT, LEGACY_DIR_ENV, STAGING_DIR};
+    use crate::session_store;
+    use std::fs::{self, File, Metadata, OpenOptions};
+    use std::io::{self, Write};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, InternalGetWindowText, HWND_MESSAGE,
+    };
+
+    pub(super) const FILE_WHITELIST: [&str; 5] = [
+        "renderer-session.json",
+        "web_config.json",
+        "cookies.txt",
+        "cache.json",
+        "config.ini",
+    ];
+    const DIR_WHITELIST: [&str; 1] = [".cookies"];
+    const INVALID_SESSION_NOTICE: &str =
+    "Legacy renderer-session.json is corrupt, exceeds 4096 bytes, or has an invalid schema; it was not imported.";
+
+    fn legacy_dir() -> io::Result<Option<PathBuf>> {
+        if let Some(override_dir) = std::env::var_os(LEGACY_DIR_ENV) {
+            if override_dir.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "empty legacy data directory",
+                ));
+            }
+            // Existence and permissions must be checked by the importer. Treating
+            // an inaccessible directory as missing would permanently mark it done.
+            return Ok(Some(PathBuf::from(override_dir)));
+        }
+        Ok(std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(|appdata| PathBuf::from(appdata).join(LEGACY_DIR_DEFAULT)))
+    }
+
+    fn reject_reparse(path: &Path, metadata: &Metadata) -> io::Result<()> {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "empty legacy data directory",
+                io::ErrorKind::PermissionDenied,
+                format!("migration refuses reparse point: {}", path.display()),
             ));
         }
-        // Existence and permissions must be checked by the importer. Treating
-        // an inaccessible directory as missing would permanently mark it done.
-        return Ok(Some(PathBuf::from(override_dir)));
+        Ok(())
     }
-    Ok(std::env::var_os("APPDATA")
-        .filter(|value| !value.is_empty())
-        .map(|appdata| PathBuf::from(appdata).join(LEGACY_DIR_DEFAULT)))
-}
 
-fn reject_reparse(path: &Path, metadata: &Metadata) -> io::Result<()> {
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("migration refuses reparse point: {}", path.display()),
-        ));
+    /// Check every ancestor before accessing a path, not just its final component.
+    fn checked_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+        let mut result = None;
+        for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let metadata = match fs::symlink_metadata(ancestor) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            reject_reparse(ancestor, &metadata)?;
+            if ancestor != path && !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "migration parent is not a directory",
+                ));
+            }
+            result = Some(metadata);
+        }
+        Ok(result)
     }
-    Ok(())
-}
 
-/// Check every ancestor before accessing a path, not just its final component.
-fn checked_metadata(path: &Path) -> io::Result<Option<Metadata>> {
-    let mut result = None;
-    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        let metadata = match fs::symlink_metadata(ancestor) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        reject_reparse(ancestor, &metadata)?;
-        if ancestor != path && !metadata.is_dir() {
+    fn require_directory(path: &Path, metadata: &Metadata) -> io::Result<()> {
+        reject_reparse(path, metadata)?;
+        if !metadata.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
-                "migration parent is not a directory",
+                "migration path is not a directory",
             ));
         }
-        result = Some(metadata);
+        Ok(())
     }
-    Ok(result)
-}
 
-fn require_directory(path: &Path, metadata: &Metadata) -> io::Result<()> {
-    reject_reparse(path, metadata)?;
-    if !metadata.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotADirectory,
-            "migration path is not a directory",
-        ));
+    /// A no-delete directory handle prevents an already-checked directory from
+    /// being replaced by a junction while descendants are copied or cleaned.
+    pub(super) fn lock_directory(path: &Path) -> io::Result<File> {
+        directory_handle(path, FILE_READ_ATTRIBUTES.0 | FILE_LIST_DIRECTORY.0)
     }
-    Ok(())
-}
 
-/// A no-delete directory handle prevents an already-checked directory from
-/// being replaced by a junction while descendants are copied or cleaned.
-fn lock_directory(path: &Path) -> io::Result<File> {
-    directory_handle(path, FILE_READ_ATTRIBUTES.0 | FILE_LIST_DIRECTORY.0)
-}
+    fn directory_handle(path: &Path, access: u32) -> io::Result<File> {
+        let handle = OpenOptions::new()
+            // FILE_READ_ATTRIBUTES alone is a metadata-only open; Windows does
+            // not enforce its sharing flags. LIST_DIRECTORY makes the lock real.
+            .access_mode(access)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        require_directory(path, &handle.metadata()?)?;
+        Ok(handle)
+    }
 
-fn directory_handle(path: &Path, access: u32) -> io::Result<File> {
-    let handle = OpenOptions::new()
-        // FILE_READ_ATTRIBUTES alone is a metadata-only open; Windows does
-        // not enforce its sharing flags. LIST_DIRECTORY makes the lock real.
-        .access_mode(access)
-        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)?;
-    require_directory(path, &handle.metadata()?)?;
-    Ok(handle)
-}
-
-fn lock_directory_chain(path: &Path, create: bool) -> io::Result<Vec<File>> {
-    let mut handles = Vec::new();
-    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        match fs::symlink_metadata(ancestor) {
-            Ok(metadata) => require_directory(ancestor, &metadata)?,
-            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(ancestor)?;
+    fn lock_directory_chain(path: &Path, create: bool) -> io::Result<Vec<File>> {
+        let mut handles = Vec::new();
+        for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            match fs::symlink_metadata(ancestor) {
+                Ok(metadata) => require_directory(ancestor, &metadata)?,
+                Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(ancestor)?;
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+            handles.push(lock_directory(ancestor)?);
         }
-        handles.push(lock_directory(ancestor)?);
+        Ok(handles)
     }
-    Ok(handles)
-}
 
-fn open_source_file(path: &Path) -> io::Result<Option<File>> {
-    let Some(metadata) = checked_metadata(path)? else {
-        return Ok(None);
-    };
-    if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "legacy whitelist file is not a regular file",
-        ));
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ.0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)?;
-    let opened = file.metadata()?;
-    reject_reparse(path, &opened)?;
-    if !opened.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "legacy file changed type",
-        ));
-    }
-    Ok(Some(file))
-}
-
-fn copy_open_file(source: &mut File, destination: &Path) -> io::Result<()> {
-    let mut target = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    io::copy(source, &mut target)?;
-    target.sync_all()
-}
-
-fn copy_directory(source: &Path, destination: &Path) -> io::Result<()> {
-    let _source_guard = lock_directory(source)?;
-    fs::create_dir(destination)?;
-    let _destination_guard = lock_directory(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let path = entry.path();
-        let metadata = checked_metadata(&path)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "legacy cookie disappeared"))?;
-        let target = destination.join(entry.file_name());
-        if metadata.is_dir() {
-            copy_directory(&path, &target)?;
-        } else if let Some(mut file) = open_source_file(&path)? {
-            copy_open_file(&mut file, &target)?;
-        } else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "legacy cookie disappeared",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Only used for our reserved staging directories. Do not follow a link even
-/// while cleaning a previous process's interrupted import.
-fn remove_staging(path: &Path) -> io::Result<()> {
-    let Some(metadata) = checked_metadata(path)? else {
-        return Ok(());
-    };
-    require_directory(path, &metadata)?;
-    let guard = lock_directory(path)?;
-    for entry in fs::read_dir(path)? {
-        let path = entry?.path();
-        let metadata = checked_metadata(&path)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "staging entry disappeared"))?;
-        if metadata.is_dir() {
-            remove_staging(&path)?;
-        } else if metadata.is_file() {
-            fs::remove_file(path)?;
-        } else {
+    fn open_source_file(path: &Path) -> io::Result<Option<File>> {
+        let Some(metadata) = checked_metadata(path)? else {
+            return Ok(None);
+        };
+        if !metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "invalid staging entry",
+                "legacy whitelist file is not a regular file",
             ));
         }
-    }
-    drop(guard);
-    fs::remove_dir(path)
-}
-
-fn write_marker(directory: &Path, reason: &[u8]) -> io::Result<()> {
-    let mut marker = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(directory.join(DONE_MARKER))?;
-    marker.write_all(reason)?;
-    marker.sync_all()
-}
-
-/// Rename the pinned staging directory itself. Reopening it by path after
-/// dropping the no-delete lock would allow a junction substitution at publish.
-fn publish_directory(staging: &File, destination: &Path) -> io::Result<()> {
-    let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
-    let name_bytes = name.len() * std::mem::size_of::<u16>();
-    let buffer_bytes = std::mem::size_of::<FILE_RENAME_INFO>() + name_bytes;
-    let length = u32::try_from(buffer_bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "migration path is too long"))?;
-    // A word-backed allocation supplies FILE_RENAME_INFO's pointer alignment
-    // and enough room for its trailing, variable-length UTF-16 file name.
-    let mut buffer = vec![0usize; buffer_bytes.div_ceil(std::mem::size_of::<usize>())];
-    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    unsafe {
-        info.write(FILE_RENAME_INFO::default());
-        (*info).Anonymous.ReplaceIfExists = false;
-        (*info).FileNameLength = name_bytes as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
-            name.len(),
-        );
-        SetFileInformationByHandle(
-            HANDLE(staging.as_raw_handle()),
-            FileRenameInfo,
-            info.cast(),
-            length,
-        )
-    }
-    .map_err(|error| {
-        let code = error.code().0 as u32;
-        if code & 0xffff_0000 == 0x8007_0000 {
-            io::Error::from_raw_os_error((code & 0xffff) as i32)
-        } else {
-            io::Error::other(error)
-        }
-    })
-}
-
-/// Chromium's Windows ProcessSingleton uses a Chrome_MessageWindow whose title
-/// is the userData path. canonicalize() adds a Win32 verbatim prefix; Electron's
-/// title normally does not contain it. Preserve UTF-16 while removing the prefix.
-fn window_title(path: &Path) -> Vec<u16> {
-    // UTF-16 spellings of the `\\?\` and `\\?\UNC\` verbatim prefixes.
-    const BACKSLASH: u16 = b'\\' as u16;
-    const SLASH: u16 = b'/' as u16;
-    const VERBATIM_PREFIX: [u16; 4] = [BACKSLASH, BACKSLASH, b'?' as u16, BACKSLASH];
-    const VERBATIM_UNC_PREFIX: [u16; 8] = [
-        BACKSLASH,
-        BACKSLASH,
-        b'?' as u16,
-        BACKSLASH,
-        b'U' as u16,
-        b'N' as u16,
-        b'C' as u16,
-        BACKSLASH,
-    ];
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    let mut title = if wide.starts_with(&VERBATIM_UNC_PREFIX) {
-        [vec![BACKSLASH, BACKSLASH], wide[8..].to_vec()].concat()
-    } else if wide.starts_with(&VERBATIM_PREFIX) {
-        wide[4..].to_vec()
-    } else {
-        wide
-    };
-    for character in &mut title {
-        if *character == SLASH {
-            *character = BACKSLASH;
-        }
-    }
-    title.push(0);
-    title
-}
-
-fn legacy_running(legacy: &Path) -> io::Result<bool> {
-    let resolved = fs::canonicalize(legacy)?;
-    for path in [std::path::absolute(legacy)?, resolved.clone()] {
-        let title = window_title(&path);
-        // Exact profile matching avoids deferring for unrelated Electron apps.
-        // Older Chromium versions may use a hidden top-level window instead.
-        for parent in [Some(HWND_MESSAGE), None] {
-            if unsafe {
-                FindWindowExW(
-                    parent,
-                    None,
-                    w!("Chrome_MessageWindow"),
-                    PCWSTR(title.as_ptr()),
-                )
-            }
-            .is_ok()
-            {
-                return Ok(true);
-            }
-        }
-    }
-    // A title can mix short and long components (for example RUNNER~1 with a
-    // long profile name). Neither the canonical nor the fully short spelling
-    // can reconstruct every such alias, so compare existing profile identities.
-    let expected = path_key(&resolved);
-    let mut title = vec![0u16; 32768];
-    for parent in [Some(HWND_MESSAGE), None] {
-        let mut previous = None;
-        for index in 0..1024 {
-            let Ok(window) = (unsafe {
-                FindWindowExW(parent, previous, w!("Chrome_MessageWindow"), PCWSTR::null())
-            }) else {
-                break;
-            };
-            if index == 1023 {
-                return Err(io::Error::other("too many Electron singleton windows"));
-            }
-            previous = Some(window);
-            // Read the stored caption without sending WM_GETTEXT to another
-            // thread, which may not be pumping messages during startup/exit.
-            let length = unsafe { InternalGetWindowText(window, &mut title) };
-            if length <= 0 || length as usize >= title.len() - 1 {
-                continue;
-            }
-            let candidate = PathBuf::from(std::ffi::OsString::from_wide(&title[..length as usize]));
-            if !candidate.is_absolute()
-                || path_key(&candidate).components().next() != expected.components().next()
-            {
-                // Do not inspect unrelated volumes or network shares.
-                continue;
-            }
-            if checked_metadata(&candidate).ok().flatten().is_none() {
-                continue;
-            }
-            if fs::canonicalize(&candidate).is_ok_and(|path| path_key(&path) == expected) {
-                return Ok(true);
-            }
-        }
-    }
-    // Some legacy wrappers also hold a lock file. Probe it read-only; Electron
-    // itself does not promise to create this sentinel, so it is only a fallback.
-    match open_source_file(&legacy.join("lockfile")) {
-        Ok(_) => Ok(false),
-        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => Ok(true),
-        Err(error) => Err(error),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Checkpoint {
-    StagingCreated,
-    SessionCopied,
-    BeforePublish,
-    Published,
-}
-
-fn path_key(path: &Path) -> PathBuf {
-    // Case folding is conservative on Windows: false positives safely refuse
-    // an import instead of allowing an override to change the old data tree.
-    let title = window_title(path);
-    let path = std::ffi::OsString::from_wide(&title[..title.len() - 1]);
-    PathBuf::from(path.to_string_lossy().to_lowercase())
-}
-
-fn resolved_path_key(path: &Path) -> io::Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
-    // The destination/staging may not exist yet. Resolve the nearest existing
-    // ancestor and append the absent suffix without creating anything. Check
-    // reparse points before canonicalizing so aliases cannot hide junctions.
-    for ancestor in absolute.ancestors() {
-        if checked_metadata(ancestor)?.is_some() {
-            let resolved = fs::canonicalize(ancestor)?
-                .join(absolute.strip_prefix(ancestor).expect("path ancestor"));
-            return Ok(path_key(&resolved));
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "migration path has no existing ancestor",
-    ))
-}
-
-fn paths_overlap(first: &Path, second: &Path) -> io::Result<bool> {
-    let first = resolved_path_key(first)?;
-    let second = resolved_path_key(second)?;
-    Ok(first.starts_with(&second) || second.starts_with(&first))
-}
-
-/// Run before starting the backend. Any Err or DeferredLegacyRunning must keep
-/// the backend stopped so a retry cannot mistake new backend files for user data.
-pub fn migrate(data_dir: &Path) -> io::Result<MigrationOutcome> {
-    migrate_from(data_dir, legacy_dir()?.as_deref())
-}
-
-fn migrate_from(data_dir: &Path, legacy: Option<&Path>) -> io::Result<MigrationOutcome> {
-    migrate_with_checkpoint(data_dir, legacy, |_| Ok(()))
-}
-
-fn migrate_with_checkpoint(
-    data_dir: &Path,
-    legacy: Option<&Path>,
-    mut checkpoint: impl FnMut(Checkpoint) -> io::Result<()>,
-) -> io::Result<MigrationOutcome> {
-    if data_dir.as_os_str().is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "empty migration destination",
-        ));
-    }
-    let data_dir = std::path::absolute(data_dir)?;
-    let parent = data_dir.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "migration destination has no parent",
-        )
-    })?;
-    let staging = parent.join(STAGING_DIR);
-    let legacy = legacy.map(std::path::absolute).transpose()?;
-    if paths_overlap(&data_dir, &staging)?
-        || match legacy.as_ref() {
-            Some(path) => paths_overlap(path, &data_dir)? || paths_overlap(path, &staging)?,
-            None => false,
-        }
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "legacy, new data, and staging paths must not overlap",
-        ));
-    }
-
-    let data_metadata = checked_metadata(&data_dir)?;
-    // Pin all existing destination ancestors before reading or writing markers.
-    // Missing parents are created only after the source has been checked.
-    let _existing_parent_guards = if checked_metadata(parent)?.is_some() {
-        Some(lock_directory_chain(parent, false)?)
-    } else {
-        None
-    };
-    let mut data_guard = match data_metadata {
-        Some(ref metadata) => {
-            require_directory(&data_dir, metadata)?;
-            Some(lock_directory(&data_dir)?)
-        }
-        None => None,
-    };
-    if let Some(marker) = checked_metadata(&data_dir.join(DONE_MARKER))? {
-        if !marker.is_file() {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        let opened = file.metadata()?;
+        reject_reparse(path, &opened)?;
+        if !opened.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "migration marker is not a regular file",
+                "legacy file changed type",
             ));
         }
-        return Ok(MigrationOutcome::Skipped("done marker present"));
+        Ok(Some(file))
     }
-    if data_metadata.is_some() {
-        for entry in fs::read_dir(&data_dir)? {
+
+    fn copy_open_file(source: &mut File, destination: &Path) -> io::Result<()> {
+        let mut target = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        io::copy(source, &mut target)?;
+        target.sync_all()
+    }
+
+    fn copy_directory(source: &Path, destination: &Path) -> io::Result<()> {
+        let _source_guard = lock_directory(source)?;
+        fs::create_dir(destination)?;
+        let _destination_guard = lock_directory(destination)?;
+        for entry in fs::read_dir(source)? {
             let entry = entry?;
-            let metadata = checked_metadata(&entry.path())?.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "new data changed while checking migration",
-                )
+            let path = entry.path();
+            let metadata = checked_metadata(&path)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "legacy cookie disappeared")
             })?;
-            if entry.file_name() == STAGING_DIR {
-                require_directory(&entry.path(), &metadata)?;
+            let target = destination.join(entry.file_name());
+            if metadata.is_dir() {
+                copy_directory(&path, &target)?;
+            } else if let Some(mut file) = open_source_file(&path)? {
+                copy_open_file(&mut file, &target)?;
             } else {
-                // Preserve every new business file, including a config-only or
-                // cookie-only install, unknown future files, and invalid sessions.
-                write_marker(&data_dir, b"existing-data")?;
-                return Ok(MigrationOutcome::Skipped("new business data exists"));
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "legacy cookie disappeared",
+                ));
             }
+        }
+        Ok(())
+    }
+
+    /// Only used for our reserved staging directories. Do not follow a link even
+    /// while cleaning a previous process's interrupted import.
+    fn remove_staging(path: &Path) -> io::Result<()> {
+        let Some(metadata) = checked_metadata(path)? else {
+            return Ok(());
+        };
+        require_directory(path, &metadata)?;
+        let guard = lock_directory(path)?;
+        for entry in fs::read_dir(path)? {
+            let path = entry?.path();
+            let metadata = checked_metadata(&path)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "staging entry disappeared")
+            })?;
+            if metadata.is_dir() {
+                remove_staging(&path)?;
+            } else if metadata.is_file() {
+                fs::remove_file(path)?;
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid staging entry",
+                ));
+            }
+        }
+        drop(guard);
+        fs::remove_dir(path)
+    }
+
+    fn write_marker(directory: &Path, reason: &[u8]) -> io::Result<()> {
+        let mut marker = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(DONE_MARKER))?;
+        marker.write_all(reason)?;
+        marker.sync_all()
+    }
+
+    /// Rename the pinned staging directory itself. Reopening it by path after
+    /// dropping the no-delete lock would allow a junction substitution at publish.
+    fn publish_directory(staging: &File, destination: &Path) -> io::Result<()> {
+        let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+        let name_bytes = name.len() * std::mem::size_of::<u16>();
+        let buffer_bytes = std::mem::size_of::<FILE_RENAME_INFO>() + name_bytes;
+        let length = u32::try_from(buffer_bytes).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "migration path is too long")
+        })?;
+        // A word-backed allocation supplies FILE_RENAME_INFO's pointer alignment
+        // and enough room for its trailing, variable-length UTF-16 file name.
+        let mut buffer = vec![0usize; buffer_bytes.div_ceil(std::mem::size_of::<usize>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        unsafe {
+            info.write(FILE_RENAME_INFO::default());
+            (*info).Anonymous.ReplaceIfExists = false;
+            (*info).FileNameLength = name_bytes as u32;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+                name.len(),
+            );
+            SetFileInformationByHandle(
+                HANDLE(staging.as_raw_handle()),
+                FileRenameInfo,
+                info.cast(),
+                length,
+            )
+        }
+        .map_err(|error| {
+            let code = error.code().0 as u32;
+            if code & 0xffff_0000 == 0x8007_0000 {
+                io::Error::from_raw_os_error((code & 0xffff) as i32)
+            } else {
+                io::Error::other(error)
+            }
+        })
+    }
+
+    /// Chromium's Windows ProcessSingleton uses a Chrome_MessageWindow whose title
+    /// is the userData path. canonicalize() adds a Win32 verbatim prefix; Electron's
+    /// title normally does not contain it. Preserve UTF-16 while removing the prefix.
+    fn window_title(path: &Path) -> Vec<u16> {
+        // UTF-16 spellings of the `\\?\` and `\\?\UNC\` verbatim prefixes.
+        const BACKSLASH: u16 = b'\\' as u16;
+        const SLASH: u16 = b'/' as u16;
+        const VERBATIM_PREFIX: [u16; 4] = [BACKSLASH, BACKSLASH, b'?' as u16, BACKSLASH];
+        const VERBATIM_UNC_PREFIX: [u16; 8] = [
+            BACKSLASH,
+            BACKSLASH,
+            b'?' as u16,
+            BACKSLASH,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            BACKSLASH,
+        ];
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let mut title = if wide.starts_with(&VERBATIM_UNC_PREFIX) {
+            [vec![BACKSLASH, BACKSLASH], wide[8..].to_vec()].concat()
+        } else if wide.starts_with(&VERBATIM_PREFIX) {
+            wide[4..].to_vec()
+        } else {
+            wide
+        };
+        for character in &mut title {
+            if *character == SLASH {
+                *character = BACKSLASH;
+            }
+        }
+        title.push(0);
+        title
+    }
+
+    fn legacy_running(legacy: &Path) -> io::Result<bool> {
+        let resolved = fs::canonicalize(legacy)?;
+        for path in [std::path::absolute(legacy)?, resolved.clone()] {
+            let title = window_title(&path);
+            // Exact profile matching avoids deferring for unrelated Electron apps.
+            // Older Chromium versions may use a hidden top-level window instead.
+            for parent in [Some(HWND_MESSAGE), None] {
+                if unsafe {
+                    FindWindowExW(
+                        parent,
+                        None,
+                        w!("Chrome_MessageWindow"),
+                        PCWSTR(title.as_ptr()),
+                    )
+                }
+                .is_ok()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        // A title can mix short and long components (for example RUNNER~1 with a
+        // long profile name). Neither the canonical nor the fully short spelling
+        // can reconstruct every such alias, so compare existing profile identities.
+        let expected = path_key(&resolved);
+        let mut title = vec![0u16; 32768];
+        for parent in [Some(HWND_MESSAGE), None] {
+            let mut previous = None;
+            for index in 0..1024 {
+                let Ok(window) = (unsafe {
+                    FindWindowExW(parent, previous, w!("Chrome_MessageWindow"), PCWSTR::null())
+                }) else {
+                    break;
+                };
+                if index == 1023 {
+                    return Err(io::Error::other("too many Electron singleton windows"));
+                }
+                previous = Some(window);
+                // Read the stored caption without sending WM_GETTEXT to another
+                // thread, which may not be pumping messages during startup/exit.
+                let length = unsafe { InternalGetWindowText(window, &mut title) };
+                if length <= 0 || length as usize >= title.len() - 1 {
+                    continue;
+                }
+                let candidate =
+                    PathBuf::from(std::ffi::OsString::from_wide(&title[..length as usize]));
+                if !candidate.is_absolute()
+                    || path_key(&candidate).components().next() != expected.components().next()
+                {
+                    // Do not inspect unrelated volumes or network shares.
+                    continue;
+                }
+                if checked_metadata(&candidate).ok().flatten().is_none() {
+                    continue;
+                }
+                if fs::canonicalize(&candidate).is_ok_and(|path| path_key(&path) == expected) {
+                    return Ok(true);
+                }
+            }
+        }
+        // Some legacy wrappers also hold a lock file. Probe it read-only; Electron
+        // itself does not promise to create this sentinel, so it is only a fallback.
+        match open_source_file(&legacy.join("lockfile")) {
+            Ok(_) => Ok(false),
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => Ok(true),
+            Err(error) => Err(error),
         }
     }
 
-    let legacy = match legacy {
-        Some(path) => match checked_metadata(&path)? {
-            Some(metadata) => {
-                require_directory(&path, &metadata)?;
-                Some(path)
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Checkpoint {
+        StagingCreated,
+        SessionCopied,
+        BeforePublish,
+        Published,
+    }
+
+    fn path_key(path: &Path) -> PathBuf {
+        // Case folding is conservative on Windows: false positives safely refuse
+        // an import instead of allowing an override to change the old data tree.
+        let title = window_title(path);
+        let path = std::ffi::OsString::from_wide(&title[..title.len() - 1]);
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    }
+
+    fn resolved_path_key(path: &Path) -> io::Result<PathBuf> {
+        let absolute = std::path::absolute(path)?;
+        // The destination/staging may not exist yet. Resolve the nearest existing
+        // ancestor and append the absent suffix without creating anything. Check
+        // reparse points before canonicalizing so aliases cannot hide junctions.
+        for ancestor in absolute.ancestors() {
+            if checked_metadata(ancestor)?.is_some() {
+                let resolved = fs::canonicalize(ancestor)?
+                    .join(absolute.strip_prefix(ancestor).expect("path ancestor"));
+                return Ok(path_key(&resolved));
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "migration path has no existing ancestor",
+        ))
+    }
+
+    fn paths_overlap(first: &Path, second: &Path) -> io::Result<bool> {
+        let first = resolved_path_key(first)?;
+        let second = resolved_path_key(second)?;
+        Ok(first.starts_with(&second) || second.starts_with(&first))
+    }
+
+    /// Run before starting the backend. Any Err or DeferredLegacyRunning must keep
+    /// the backend stopped so a retry cannot mistake new backend files for user data.
+    pub fn migrate(data_dir: &Path) -> io::Result<MigrationOutcome> {
+        migrate_from(data_dir, legacy_dir()?.as_deref())
+    }
+
+    pub(super) fn migrate_from(
+        data_dir: &Path,
+        legacy: Option<&Path>,
+    ) -> io::Result<MigrationOutcome> {
+        migrate_with_checkpoint(data_dir, legacy, |_| Ok(()))
+    }
+
+    pub(super) fn migrate_with_checkpoint(
+        data_dir: &Path,
+        legacy: Option<&Path>,
+        mut checkpoint: impl FnMut(Checkpoint) -> io::Result<()>,
+    ) -> io::Result<MigrationOutcome> {
+        if data_dir.as_os_str().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty migration destination",
+            ));
+        }
+        let data_dir = std::path::absolute(data_dir)?;
+        let parent = data_dir.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "migration destination has no parent",
+            )
+        })?;
+        let staging = parent.join(STAGING_DIR);
+        let legacy = legacy.map(std::path::absolute).transpose()?;
+        if paths_overlap(&data_dir, &staging)?
+            || match legacy.as_ref() {
+                Some(path) => paths_overlap(path, &data_dir)? || paths_overlap(path, &staging)?,
+                None => false,
+            }
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "legacy, new data, and staging paths must not overlap",
+            ));
+        }
+
+        let data_metadata = checked_metadata(&data_dir)?;
+        // Pin all existing destination ancestors before reading or writing markers.
+        // Missing parents are created only after the source has been checked.
+        let _existing_parent_guards = if checked_metadata(parent)?.is_some() {
+            Some(lock_directory_chain(parent, false)?)
+        } else {
+            None
+        };
+        let mut data_guard = match data_metadata {
+            Some(ref metadata) => {
+                require_directory(&data_dir, metadata)?;
+                Some(lock_directory(&data_dir)?)
             }
             None => None,
-        },
-        None => None,
-    };
-    let _source_guards = legacy
-        .as_ref()
-        .map(|path| lock_directory_chain(path, false))
-        .transpose()?;
-    if legacy
-        .as_ref()
-        .map(|path| legacy_running(path))
-        .transpose()?
-        .unwrap_or(false)
-    {
-        return Ok(MigrationOutcome::DeferredLegacyRunning);
-    }
-
-    let _parent_guards = lock_directory_chain(parent, true)?;
-    remove_staging(&staging)?;
-    // Compatibility with the old P1 layout; only its reserved staging is removed.
-    remove_staging(&data_dir.join(STAGING_DIR))?;
-    fs::create_dir(&staging)?;
-    let staging_guard = directory_handle(
-        &staging,
-        FILE_READ_ATTRIBUTES.0 | FILE_LIST_DIRECTORY.0 | DELETE.0,
-    )?;
-    checkpoint(Checkpoint::StagingCreated)?;
-
-    let mut copied = 0;
-    let mut invalid_session = false;
-    if let Some(legacy) = &legacy {
-        let session_path = legacy.join(FILE_WHITELIST[0]);
-        if let Some(mut source) = open_source_file(&session_path)? {
-            // The held read-only handle denies writes/deletion. The shared reader
-            // applies the same bounded, strict schema as normal session loading.
-            if session_store::read(&session_path)?.is_some() {
-                let staged_session = staging.join(FILE_WHITELIST[0]);
-                copy_open_file(&mut source, &staged_session)?;
-                if session_store::read(&staged_session)?.is_none() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "session changed during migration",
-                    ));
+        };
+        if let Some(marker) = checked_metadata(&data_dir.join(DONE_MARKER))? {
+            if !marker.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "migration marker is not a regular file",
+                ));
+            }
+            return Ok(MigrationOutcome::Skipped("done marker present"));
+        }
+        if data_metadata.is_some() {
+            for entry in fs::read_dir(&data_dir)? {
+                let entry = entry?;
+                let metadata = checked_metadata(&entry.path())?.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "new data changed while checking migration",
+                    )
+                })?;
+                if entry.file_name() == STAGING_DIR {
+                    require_directory(&entry.path(), &metadata)?;
+                } else {
+                    // Preserve every new business file, including a config-only or
+                    // cookie-only install, unknown future files, and invalid sessions.
+                    write_marker(&data_dir, b"existing-data")?;
+                    return Ok(MigrationOutcome::Skipped("new business data exists"));
                 }
-                copied += 1;
-                checkpoint(Checkpoint::SessionCopied)?;
-            } else {
-                invalid_session = true;
             }
         }
-        for name in FILE_WHITELIST.iter().skip(1) {
-            if let Some(mut source) = open_source_file(&legacy.join(name))? {
-                copy_open_file(&mut source, &staging.join(name))?;
-                copied += 1;
-            }
-        }
-        for name in DIR_WHITELIST {
-            let source = legacy.join(name);
-            if let Some(metadata) = checked_metadata(&source)? {
-                require_directory(&source, &metadata)?;
-                copy_directory(&source, &staging.join(name))?;
-                copied += 1;
-            }
-        }
-    }
 
-    let reason: &[u8] = if invalid_session {
-        b"invalid-session"
-    } else if copied == 0 {
-        b"no-legacy"
-    } else {
-        b"ok"
-    };
-    write_marker(&staging, reason)?;
-    checkpoint(Checkpoint::BeforePublish)?;
-    if legacy
-        .as_ref()
-        .map(|path| legacy_running(path))
-        .transpose()?
-        .unwrap_or(false)
-    {
-        return Ok(MigrationOutcome::DeferredLegacyRunning);
-    }
-    // Removing an empty placeholder never removes business data. A writer that
-    // wins this race causes an error; the directory rename never replaces a target.
-    if checked_metadata(&data_dir)?.is_some() {
-        if data_guard.is_none() {
-            data_guard = Some(lock_directory(&data_dir)?);
+        let legacy = match legacy {
+            Some(path) => match checked_metadata(&path)? {
+                Some(metadata) => {
+                    require_directory(&path, &metadata)?;
+                    Some(path)
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let _source_guards = legacy
+            .as_ref()
+            .map(|path| lock_directory_chain(path, false))
+            .transpose()?;
+        if legacy
+            .as_ref()
+            .map(|path| legacy_running(path))
+            .transpose()?
+            .unwrap_or(false)
+        {
+            return Ok(MigrationOutcome::DeferredLegacyRunning);
         }
-        if fs::read_dir(&data_dir)?.next().transpose()?.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "new business data appeared during migration",
-            ));
-        }
-        drop(data_guard.take());
-        fs::remove_dir(&data_dir)?;
-    }
-    publish_directory(&staging_guard, &data_dir)?;
-    checkpoint(Checkpoint::Published)?;
 
-    Ok(if invalid_session {
-        MigrationOutcome::ImportedButSessionInvalid(INVALID_SESSION_NOTICE.to_owned())
-    } else if copied == 0 {
-        MigrationOutcome::NoLegacyData
-    } else {
-        MigrationOutcome::Imported(copied)
-    })
+        let _parent_guards = lock_directory_chain(parent, true)?;
+        remove_staging(&staging)?;
+        // Compatibility with the old P1 layout; only its reserved staging is removed.
+        remove_staging(&data_dir.join(STAGING_DIR))?;
+        fs::create_dir(&staging)?;
+        let staging_guard = directory_handle(
+            &staging,
+            FILE_READ_ATTRIBUTES.0 | FILE_LIST_DIRECTORY.0 | DELETE.0,
+        )?;
+        checkpoint(Checkpoint::StagingCreated)?;
+
+        let mut copied = 0;
+        let mut invalid_session = false;
+        if let Some(legacy) = &legacy {
+            let session_path = legacy.join(FILE_WHITELIST[0]);
+            if let Some(mut source) = open_source_file(&session_path)? {
+                // The held read-only handle denies writes/deletion. The shared reader
+                // applies the same bounded, strict schema as normal session loading.
+                if session_store::read(&session_path)?.is_some() {
+                    let staged_session = staging.join(FILE_WHITELIST[0]);
+                    copy_open_file(&mut source, &staged_session)?;
+                    if session_store::read(&staged_session)?.is_none() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "session changed during migration",
+                        ));
+                    }
+                    copied += 1;
+                    checkpoint(Checkpoint::SessionCopied)?;
+                } else {
+                    invalid_session = true;
+                }
+            }
+            for name in FILE_WHITELIST.iter().skip(1) {
+                if let Some(mut source) = open_source_file(&legacy.join(name))? {
+                    copy_open_file(&mut source, &staging.join(name))?;
+                    copied += 1;
+                }
+            }
+            for name in DIR_WHITELIST {
+                let source = legacy.join(name);
+                if let Some(metadata) = checked_metadata(&source)? {
+                    require_directory(&source, &metadata)?;
+                    copy_directory(&source, &staging.join(name))?;
+                    copied += 1;
+                }
+            }
+        }
+
+        let reason: &[u8] = if invalid_session {
+            b"invalid-session"
+        } else if copied == 0 {
+            b"no-legacy"
+        } else {
+            b"ok"
+        };
+        write_marker(&staging, reason)?;
+        checkpoint(Checkpoint::BeforePublish)?;
+        if legacy
+            .as_ref()
+            .map(|path| legacy_running(path))
+            .transpose()?
+            .unwrap_or(false)
+        {
+            return Ok(MigrationOutcome::DeferredLegacyRunning);
+        }
+        // Removing an empty placeholder never removes business data. A writer that
+        // wins this race causes an error; the directory rename never replaces a target.
+        if checked_metadata(&data_dir)?.is_some() {
+            if data_guard.is_none() {
+                data_guard = Some(lock_directory(&data_dir)?);
+            }
+            if fs::read_dir(&data_dir)?.next().transpose()?.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "new business data appeared during migration",
+                ));
+            }
+            drop(data_guard.take());
+            fs::remove_dir(&data_dir)?;
+        }
+        publish_directory(&staging_guard, &data_dir)?;
+        checkpoint(Checkpoint::Published)?;
+
+        Ok(if invalid_session {
+            MigrationOutcome::ImportedButSessionInvalid(INVALID_SESSION_NOTICE.to_owned())
+        } else if copied == 0 {
+            MigrationOutcome::NoLegacyData
+        } else {
+            MigrationOutcome::Imported(copied)
+        })
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod p2_tests {
+    use super::windows_impl::{
+        lock_directory, migrate_from, migrate_with_checkpoint, Checkpoint, FILE_WHITELIST,
+    };
     use super::*;
+    use crate::session_store;
     use std::collections::BTreeMap;
+    use std::fs;
+    use std::io;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);

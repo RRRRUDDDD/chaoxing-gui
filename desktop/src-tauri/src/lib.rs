@@ -92,6 +92,11 @@ pub fn run() {
                     on_close_requested(&close_app, &close_window, api);
                 }
             });
+            #[cfg(target_os = "linux")]
+            if let Err(error) = build_tray(app) {
+                state.host_log(&format!("[host] tray icon unavailable: {error}"));
+            }
+            #[cfg(not(target_os = "linux"))]
             build_tray(app)?;
 
             let handle = app.handle().clone();
@@ -139,6 +144,14 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(|handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = event
+        {
+            show_main_window(handle);
+        }
         if let tauri::RunEvent::ExitRequested { .. } = event {
             if let Some(state) = handle.try_state::<Arc<BackendState>>() {
                 // Exit must never block the main thread on a stuck backend;
@@ -447,19 +460,45 @@ async fn pick_download_dir(
         .start_dir
         .map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.is_dir());
-    // The modal dialog pumps its own message loop, so it must not run on the
-    // main thread; rfd's sync API is the supported shape off-thread on Windows.
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new().set_title("选择下载目录");
-        if let Some(start) = start {
-            dialog = dialog.set_directory(start);
-        }
-        Ok(dialog
-            .pick_folder()
-            .map(|path| path.to_string_lossy().into_owned()))
-    })
-    .await
-    .map_err(|_| "文件夹选择器启动失败".to_string())?
+    #[cfg(windows)]
+    {
+        // The modal dialog pumps its own message loop, so it must not run on the
+        // main thread; rfd's sync API is the supported shape off-thread on Windows.
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("选择下载目录");
+            if let Some(start) = start {
+                dialog = dialog.set_directory(start);
+            }
+            Ok(dialog
+                .pick_folder()
+                .map(|path| path.to_string_lossy().into_owned()))
+        })
+        .await
+        .map_err(|_| "文件夹选择器启动失败".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        // AppKit (macOS) and GTK3 (Linux) require native file dialogs on the UI thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .app_handle()
+            .run_on_main_thread(move || {
+                let mut dialog = rfd::FileDialog::new().set_title("选择下载目录");
+                if let Some(start) = start {
+                    dialog = dialog.set_directory(start);
+                }
+                let picked = dialog
+                    .pick_folder()
+                    .map(|path| path.to_string_lossy().into_owned());
+                let _ = tx.send(picked);
+            })
+            .map_err(|_| "文件夹选择器启动失败".to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv().map_err(|_| "文件夹选择器启动失败".to_string())
+        })
+        .await
+        .map_err(|_| "文件夹选择器启动失败".to_string())?
+    }
 }
 
 fn open_browser(page: BrowserPage) -> Result<(), String> {
@@ -482,9 +521,29 @@ fn open_browser(page: BrowserPage) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = page;
-        Err("当前平台暂不支持打开系统浏览器".into())
+        let url = match page {
+            BrowserPage::Repository => "https://github.com/RRRRUDDDD/chaoxing-gui",
+            BrowserPage::OcsDocs => "https://docs.ocsjs.com/docs/work",
+        };
+        open_external_url_unix(url)
     }
+}
+
+#[cfg(not(windows))]
+fn open_external_url_unix(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let program = "/usr/bin/open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+
+    std::process::Command::new(program)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "无法打开系统默认浏览器".into())
 }
 
 fn open_verified_release_url(url: &str) -> Result<(), String> {
@@ -515,8 +574,7 @@ fn open_verified_release_url(url: &str) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
-        Err("当前平台暂不支持打开系统浏览器".into())
+        open_external_url_unix(url)
     }
 }
 

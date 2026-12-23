@@ -464,6 +464,7 @@ name = "chaoxing-desktop"
 version = "1.6.0"
 dependencies = [
  "getrandom 0.2.17",
+ "libc",
  "native-tls",
  "rfd",
  "serde",
@@ -2889,6 +2890,9 @@ checksum = "ef2bee61e6cffa4635c72d7d81a84294e28f0930db0ddcb0f66d10244674ebed"
 dependencies = [
  "block2",
  "dispatch2",
+ "glib-sys",
+ "gobject-sys",
+ "gtk-sys",
  "js-sys",
  "log",
  "objc2",

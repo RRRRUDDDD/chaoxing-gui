@@ -32,11 +32,19 @@ ureq = { version = "2", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"
 sha2 = "0.10"
 rfd = { version = "0.15", default-features = false }
+getrandom = "0.2"
+
+[target.'cfg(windows)'.dependencies]
 # Win32_Security and Win32_Graphics_Gdi stay: windows-rs gates every API on the
 # features of all types in its signature, and CreateJobObjectW (PSECURITY_ATTRIBUTES)
 # and WNDCLASSW (HBRUSH) resolve only with them enabled.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem"] }
-getrandom = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 
 [features]
 default = ["test-support"]

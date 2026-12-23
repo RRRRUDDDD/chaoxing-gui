@@ -3,8 +3,6 @@
 
 use std::ffi::OsString;
 use std::process::ExitCode;
-use windows::core::PCWSTR;
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
 
 const UNAVAILABLE: u8 = 3;
 const INSTALL_GUIDANCE: &str = "无法启动超星学习通：未找到可用的 Microsoft Edge WebView2 运行时，或无法完成检测。\n\n\
@@ -14,12 +12,25 @@ const INSTALL_GUIDANCE: &str = "无法启动超星学习通：未找到可用的
 微软官方下载与安装说明：\nhttps://developer.microsoft.com/microsoft-edge/webview2/";
 
 pub(crate) fn run(start_app: impl FnOnce()) -> ExitCode {
-    dispatch(
-        std::env::args_os().skip(1),
-        || tauri::webview_version().map_err(|error| error.to_string()),
-        show_native_notice,
-        start_app,
-    )
+    #[cfg(windows)]
+    {
+        dispatch(
+            std::env::args_os().skip(1),
+            || tauri::webview_version().map_err(|error| error.to_string()),
+            show_native_notice,
+            start_app,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        // macOS ships WKWebView with the OS and Linux links WebKitGTK directly.
+        dispatch(
+            std::env::args_os().skip(1),
+            || Ok("system".to_owned()),
+            show_native_notice,
+            start_app,
+        )
+    }
 }
 
 fn dispatch(
@@ -61,7 +72,13 @@ fn dispatch(
     ExitCode::from(UNAVAILABLE)
 }
 
+#[cfg(windows)]
 fn show_native_notice(message: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+    };
+
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
     let title: Vec<u16> = "超星学习通 — 需要 WebView2 运行时"
         .encode_utf16()
@@ -76,6 +93,11 @@ fn show_native_notice(message: &str) {
             MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         );
     }
+}
+
+#[cfg(not(windows))]
+fn show_native_notice(message: &str) {
+    eprintln!("{message}");
 }
 
 #[cfg(test)]

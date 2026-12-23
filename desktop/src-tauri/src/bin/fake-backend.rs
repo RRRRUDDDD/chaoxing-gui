@@ -57,15 +57,18 @@ fn main() {
 
     if matches!(mode.as_str(), "spawn-grandchild" | "exit-after-ready") {
         // Spawn a long-lived grandchild so tests can verify Job tree-kill.
-        use std::os::windows::process::CommandExt;
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .arg("--grandchild")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .unwrap();
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().unwrap();
         std::fs::write(data_dir.join("fake-grandchild.pid"), child.id().to_string()).unwrap();
         thread::spawn(move || {
             let _ = child.wait();

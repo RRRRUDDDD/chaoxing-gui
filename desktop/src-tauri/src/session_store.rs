@@ -669,6 +669,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn p2_failed_windows_replace_preserves_previous_file() {
         use std::os::windows::fs::OpenOptionsExt;

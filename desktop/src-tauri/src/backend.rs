@@ -14,14 +14,19 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const BACKEND_BINARY_RESOURCE: &str = if cfg!(windows) {
+    "backend/chaoxing-backend.exe"
+} else {
+    "backend/chaoxing-backend"
+};
 /// Whole start window (handshake + health) per plan.md §4.1.
 const START_DEADLINE: Duration = Duration::from_secs(120);
 /// Interval between consecutive health probe attempts.
@@ -592,7 +597,7 @@ pub fn detect_launch(app: &tauri::AppHandle) -> Result<BackendLaunch, String> {
     let resource = app
         .path()
         .resolve(
-            "backend/chaoxing-backend.exe",
+            BACKEND_BINARY_RESOURCE,
             tauri::path::BaseDirectory::Resource,
         )
         .map_err(|e| format!("resolve resource dir: {e}"))?;
@@ -614,7 +619,7 @@ pub fn detect_launch(app: &tauri::AppHandle) -> Result<BackendLaunch, String> {
             ));
         }
         Ok(BackendLaunch::Dev {
-            python: "python".into(),
+            python: if cfg!(windows) { "python" } else { "python3" }.into(),
             app_py,
         })
     } else {
@@ -676,8 +681,19 @@ pub fn start_backend(state: &Arc<BackendState>, launch: BackendLaunch) -> Result
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Put backend + any descendants into their own process group so Job::terminate
+        // can reap the entire tree with killpg.
+        cmd.process_group(0);
+    }
 
     // Fail fast with a clear message when the executable is missing (Windows
     // spawn errors are opaque); the launch resolver already checks the frozen

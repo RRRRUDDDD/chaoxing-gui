@@ -72,6 +72,7 @@ const PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
 pub enum InstallMode {
     Portable,
     Nsis,
+    Manual,
 }
 
 /// Lifecycle phase of an in-flight update installation.
@@ -488,10 +489,17 @@ pub fn detect_install_mode_in_dir(dir: &Path) -> InstallMode {
 
 /// Detect the current executable's install mode.
 pub fn detect_install_mode() -> InstallMode {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(detect_install_mode_in_dir))
-        .unwrap_or(InstallMode::Nsis)
+    #[cfg(windows)]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(detect_install_mode_in_dir))
+            .unwrap_or(InstallMode::Nsis)
+    }
+    #[cfg(not(windows))]
+    {
+        InstallMode::Manual
+    }
 }
 
 /// Check whether a URL is safe to open as a GitHub Releases page.
@@ -1015,6 +1023,16 @@ where
         .find(|asset| is_setup_installer_name(&asset.name));
 
     match (install_mode, installer) {
+        (InstallMode::Manual, _) => Ok(Some(UpdateInfo {
+            version: latest_version,
+            current_version: current_version.to_string(),
+            notes,
+            download_url: String::new(),
+            size: 0,
+            sha256: String::new(),
+            install_mode,
+            release_page_url,
+        })),
         (InstallMode::Portable, Some(asset)) => {
             let sha256 =
                 fetch_expected_sha256(agent, &release.assets, &asset.name).unwrap_or_default();
@@ -1691,6 +1709,16 @@ where
         fetch_installer_asset_from_web_release(agent, &download_base, &latest_version);
 
     match (install_mode, resolved_installer) {
+        (InstallMode::Manual, _) => Ok(Some(UpdateInfo {
+            version: latest_version,
+            current_version: current_version.to_string(),
+            notes,
+            download_url: String::new(),
+            size: 0,
+            sha256: String::new(),
+            install_mode,
+            release_page_url,
+        })),
         (InstallMode::Portable, Some((download_url, size, sha256))) => Ok(Some(UpdateInfo {
             version: latest_version,
             current_version: current_version.to_string(),
@@ -1835,8 +1863,16 @@ pub fn perform_install<P>(
 where
     P: FnMut(UpdateProgress),
 {
-    if detect_install_mode() == InstallMode::Portable {
-        return Err("当前为便携版，不支持自动覆盖安装，请前往发布页手动下载新版压缩包".to_string());
+    match detect_install_mode() {
+        InstallMode::Portable => {
+            return Err(
+                "当前为便携版，不支持自动覆盖安装，请前往发布页手动下载新版压缩包".to_string(),
+            );
+        }
+        InstallMode::Manual => {
+            return Err("当前平台不支持应用内自动覆盖安装，请前往发布页下载新版安装包".to_string());
+        }
+        InstallMode::Nsis => {}
     }
 
     let instance = state
@@ -2428,6 +2464,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&portable_dir);
         let _ = std::fs::remove_dir_all(&nsis_dir);
         let _ = std::fs::remove_dir_all(&plain_dir);
+    }
+
+    #[test]
+    fn manual_mode_returns_release_page_without_windows_installer() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/latest".to_string(),
+            MockResponse::json(
+                serde_json::json!({
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v9.9.9",
+                    "body": "cross-platform release",
+                    "assets": []
+                })
+                .to_string(),
+            ),
+        );
+        let server = MockServer::start(routes);
+        let info = fetch_latest_from_endpoint(
+            &server.url("/latest"),
+            "1.0.0",
+            InstallMode::Manual,
+            |_| {},
+        )
+        .expect("manual mode should not require a Windows NSIS asset")
+        .expect("newer release should be reported");
+        assert_eq!(info.version, "9.9.9");
+        assert_eq!(info.install_mode, InstallMode::Manual);
+        assert!(info.download_url.is_empty());
+        assert_eq!(info.size, 0);
+        assert_eq!(
+            info.release_page_url,
+            "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v9.9.9"
+        );
     }
 
     #[test]

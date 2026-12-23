@@ -390,4 +390,26 @@ describe('desktop startup', () => {
     expect(desktopBridge.openReleasePage).toHaveBeenCalledOnce();
     expect(desktopBridge.installUpdate).not.toHaveBeenCalled();
   });
+
+  it('opens the release page without a portable badge for Linux/macOS manual builds', async () => {
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.6.1',
+      notes: 'linux and macos release',
+      downloadUrl: '',
+      size: 0,
+      sha256: '',
+      installMode: 'manual',
+      releasePageUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v1.6.1',
+    });
+    show();
+    await tick();
+    await tick(10);
+
+    expect(screen.queryByText('便携版')).toBeNull();
+    expect(screen.getByText(/下载适用于当前系统的新版安装包/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.openReleasePage }));
+    expect(desktopBridge.openReleasePage).toHaveBeenCalledOnce();
+    expect(desktopBridge.installUpdate).not.toHaveBeenCalled();
+  });
 });

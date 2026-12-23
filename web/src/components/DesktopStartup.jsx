@@ -168,7 +168,7 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
     setInstallError('');
     setCancelNotice('');
 
-    if (updateInfo.installMode === 'portable') {
+    if (updateInfo.installMode === 'portable' || updateInfo.installMode === 'manual') {
       try {
         Promise.resolve(desktopBridge.openReleasePage()).catch((error) => {
           if (!mountedRef.current) return;
@@ -244,6 +244,7 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
 
   if (phase === 'ready') {
     const isPortable = updateInfo?.installMode === 'portable';
+    const isManualUpdate = isPortable || updateInfo?.installMode === 'manual';
     const hasNotes = typeof updateInfo?.notes === 'string' && updateInfo.notes.trim() !== '';
     const cancelLocked = downloadProgress.phase !== 'downloading';
     const progressHeadline = downloadProgress.phase === 'verifying'
@@ -329,7 +330,9 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
               <p className="mb-2.5 text-xs text-body">
                 {isPortable
                   ? '当前为便携版，不支持覆盖安装；点击下方按钮在浏览器中打开发布页面手动下载新版压缩包。'
-                  : '点击下载并安装新版本，通过 SHA256 完整性校验后自动重启。'}
+                  : isManualUpdate
+                    ? '点击下方按钮在浏览器中打开发布页面，下载适用于当前系统的新版安装包。'
+                    : '点击下载并安装新版本，通过 SHA256 完整性校验后自动重启。'}
               </p>
               {hasNotes && (
                 <div className="mb-2.5">
@@ -360,10 +363,10 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
                 </p>
               )}
               <Button type="button" size="sm" onClick={handleInstallUpdate}>
-                {isPortable
+                {isManualUpdate
                   ? <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
-                {isPortable ? updateLabels.openReleasePage : (installError ? '重试更新' : updateLabels.action)}
+                {isManualUpdate ? updateLabels.openReleasePage : (installError ? '重试更新' : updateLabels.action)}
               </Button>
             </div>
           )}
