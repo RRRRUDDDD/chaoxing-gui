@@ -43,3 +43,35 @@ class FsPolicyTests(unittest.TestCase):
         with patch.object(Path, "lstat", side_effect=PermissionError("denied")):
             with self.assertRaises(PermissionError):
                 reject_links("downloads")
+
+    def test_not_a_directory_error_is_ignored_during_link_walk(self):
+        with tempfile.TemporaryDirectory() as root:
+            blocked = Path(root) / "file.txt"
+            blocked.write_text("x", encoding="utf-8")
+            child = blocked / "sub"
+            original = Path.lstat
+
+            def posix_lstat(path):
+                if path == child:
+                    raise NotADirectoryError(20, "Not a directory", str(path))
+                return original(path)
+
+            with patch.object(Path, "lstat", posix_lstat):
+                self.assertEqual(reject_links(child), child.absolute())
+
+    def test_macos_system_root_symlink_is_allowed_while_user_symlinks_are_rejected(self):
+        fake_link = SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0)
+        fake_dir = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0)
+
+        with patch("api.fs_policy.sys.platform", "darwin"), \
+                patch("api.fs_policy._MACOS_SYSTEM_ROOT_SYMLINKS", {str(Path("/var").absolute()): "private/var"}), \
+                patch("api.fs_policy.os.readlink", return_value="private/var"), \
+                patch.object(Path, "lstat", lambda p: fake_link if p == Path("/var").absolute() else fake_dir):
+            target = Path("/var/folders/demo/task")
+            self.assertEqual(reject_links(target), target.absolute())
+
+        with patch("api.fs_policy.sys.platform", "darwin"), \
+                patch("api.fs_policy.os.readlink", return_value="/elsewhere"), \
+                patch.object(Path, "lstat", lambda p: fake_link if p == Path("/var/folders/demo/link").absolute() else fake_dir):
+            with self.assertRaisesRegex(ValueError, "符号链接"):
+                reject_links(Path("/var/folders/demo/link"))

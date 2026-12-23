@@ -1,5 +1,6 @@
 """Course tool HTTP contracts and restart behavior with isolated fixtures."""
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -100,11 +101,17 @@ class CourseToolApiTests(unittest.TestCase):
     def test_download_start_passes_custom_directory_and_rejects_invalid_paths(self):
         source = self.catalog()
         self.launch.reset_mock()
+        custom_dir = "D:\\CourseFiles" if os.name == "nt" else "/tmp/CourseFiles"
+        invalid_paths = (
+            ["Download", "D:\\a\\..\\b", "D:\\Down<load", 3]
+            if os.name == "nt"
+            else ["Download", "/", "/a/../b", "/a/./b", "/Down<load", 3]
+        )
         response = self.start("download", {
-            "source_task_id": source, "resource_ids": ["video1"], "download_dir": " D:\\CourseFiles "})
+            "source_task_id": source, "resource_ids": ["video1"], "download_dir": f" {custom_dir} "})
         self.assertEqual(response.status_code, 200, response.get_json())
-        self.assertEqual(self.launch.call_args.args[2]["tool_options"]["download_dir"], "D:\\CourseFiles")
-        for invalid in ["Download", "D:\\a\\..\\b", "D:\\Down<load", 3]:
+        self.assertEqual(self.launch.call_args.args[2]["tool_options"]["download_dir"], custom_dir)
+        for invalid in invalid_paths:
             response = self.start("download", {
                 "source_task_id": source, "resource_ids": ["video1"], "download_dir": invalid})
             self.assertEqual(response.status_code, 400, response.get_json())
@@ -112,12 +119,13 @@ class CourseToolApiTests(unittest.TestCase):
 
     def test_download_restart_keeps_the_custom_directory(self):
         source = self.catalog()
+        custom_dir = "D:\\CourseFiles" if os.name == "nt" else "/tmp/CourseFiles"
         response = self.start("download", {
-            "source_task_id": source, "resource_ids": ["video1"], "download_dir": "D:\\CourseFiles"})
+            "source_task_id": source, "resource_ids": ["video1"], "download_dir": custom_dir})
         task_id = response.get_json()["data"]["task_id"]
         self.restart()
         self.assertEqual(self.resume(task_id).status_code, 200)
-        self.assertEqual(self.launch.call_args.args[2]["tool_options"]["download_dir"], "D:\\CourseFiles")
+        self.assertEqual(self.launch.call_args.args[2]["tool_options"]["download_dir"], custom_dir)
 
     def test_other_account_expired_source_unknown_ids_and_wrong_function_are_rejected(self):
         source = self.catalog()

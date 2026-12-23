@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 import math
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 import subprocess
@@ -111,12 +111,19 @@ def _parse_download_dir(value):
         raise ValueError("下载目录路径过长，请选择更浅的目录")
     if any(ord(char) < 32 or char in '<>"|?*' for char in text):
         raise ValueError("下载目录包含无效字符")
-    pure = PureWindowsPath(text)
+    if sys.platform == "win32":
+        pure = PureWindowsPath(text)
+        if not pure.is_absolute() or len(pure.parts) < 2:
+            raise ValueError("下载目录必须是形如 D:\\Download 的绝对路径")
+        for part in pure.parts[1:]:
+            if part in {".", ".."} or part.upper() in WINDOWS_RESERVED_NAMES or part != part.rstrip(" ."):
+                raise ValueError("下载目录包含无效的路径片段")
+        return text
+    pure = PurePosixPath(text)
     if not pure.is_absolute() or len(pure.parts) < 2:
-        raise ValueError("下载目录必须是形如 D:\\Download 的绝对路径")
-    for part in pure.parts[1:]:
-        if part in {".", ".."} or part.upper() in WINDOWS_RESERVED_NAMES or part != part.rstrip(" ."):
-            raise ValueError("下载目录包含无效的路径片段")
+        raise ValueError("下载目录必须是形如 /home/user/Downloads 的绝对路径")
+    if any(segment in {".", ".."} for segment in text.split("/")):
+        raise ValueError("下载目录包含无效的路径片段")
     return text
 
 

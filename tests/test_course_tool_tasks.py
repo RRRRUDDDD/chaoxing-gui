@@ -607,9 +607,17 @@ class ToolOptionTests(unittest.TestCase):
         base = {"source_task_id": "t", "resource_ids": ["r"]}
         self.assertIsNone(tasks.parse_options("download", dict(base))["download_dir"])
         self.assertIsNone(tasks.parse_options("download", {**base, "download_dir": "   "})["download_dir"])
+        sample = "D:\\Download" if os.name == "nt" else "/tmp/Download"
         self.assertEqual(
-            tasks.parse_options("download", {**base, "download_dir": " D:\\Download "})["download_dir"],
-            "D:\\Download")
+            tasks.parse_options("download", {**base, "download_dir": f" {sample} "})["download_dir"],
+            sample)
+        with patch("api.course_tool_tasks.sys.platform", "linux"):
+            self.assertEqual(
+                tasks.parse_options("download", {**base, "download_dir": " /home/user/Downloads "})["download_dir"],
+                "/home/user/Downloads")
+            for bad in ("/", "Download", "/a/../b", "/a/./b", "D:\\Download"):
+                with self.subTest(posix_bad=bad), self.assertRaises(ValueError):
+                    tasks.parse_options("download", {**base, "download_dir": bad})
         self.assertNotIn("download_dir", tasks.parse_options("visits", {"count": 1, "interval": 1}))
 
     def test_custom_download_directory_is_created_outside_the_data_dir(self):
