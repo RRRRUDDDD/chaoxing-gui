@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform as py_platform
+import plistlib
 import queue
 import re
 import secrets
@@ -429,6 +430,202 @@ def verify_macos_app(app_bundle: Path) -> None:
     verify_bundle_entries(app_bundle.name, entries)
 
 
+def verify_macos_dmg(dmg_path: Path) -> None:
+    if not dmg_path.is_file() or dmg_path.stat().st_size == 0:
+        raise RuntimeError(f"macOS DMG is missing or empty: {dmg_path}")
+    if sys.platform == "darwin":
+        run_cmd(["hdiutil", "verify", str(dmg_path)], capture=True)
+
+
+def is_macos_signed(env: dict[str, str]) -> bool:
+    return bool(env.get("APPLE_SIGNING_IDENTITY") or env.get("APPLE_CERTIFICATE"))
+
+
+def parse_hdiutil_attached_devices(plist_bytes: bytes, root: Path) -> list[str]:
+    if not plist_bytes.strip():
+        return []
+    data = plistlib.loads(plist_bytes)
+    root_resolved = root.resolve()
+    devices: list[str] = []
+    for image in data.get("images", []):
+        image_path = image.get("image-path")
+        if not isinstance(image_path, str) or not image_path:
+            continue
+        try:
+            resolved = Path(image_path).resolve()
+        except OSError:
+            continue
+        if resolved != root_resolved and root_resolved not in resolved.parents:
+            continue
+        for entity in image.get("system-entities", []):
+            dev_entry = entity.get("dev-entry")
+            if isinstance(dev_entry, str) and dev_entry:
+                if dev_entry not in devices:
+                    devices.append(dev_entry)
+                break
+    return devices
+
+
+def cleanup_macos_dmg_artifacts(bundle_root: Path) -> None:
+    if sys.platform == "darwin" and bundle_root.exists():
+        info = subprocess.run(
+            ["hdiutil", "info", "-plist"],
+            capture_output=True,
+            check=False,
+        )
+        if info.returncode == 0:
+            for dev_entry in parse_hdiutil_attached_devices(info.stdout, bundle_root):
+                detach = subprocess.run(
+                    ["hdiutil", "detach", dev_entry, "-force"],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                if detach.returncode != 0:
+                    print(
+                        f"Warning: failed to detach {dev_entry}: {detach.stderr.strip()}",
+                        file=sys.stderr,
+                    )
+
+    for subdir in (bundle_root / "macos", bundle_root / "dmg"):
+        if not subdir.is_dir():
+            continue
+        for stale in subdir.glob("rw.*.dmg"):
+            if stale.is_file():
+                stale.unlink(missing_ok=True)
+
+
+def create_macos_dmg_direct(
+    app_bundle: Path,
+    output_dmg: Path,
+    *,
+    volname: str,
+    attempts: int = 3,
+    retry_delay: float = 3.0,
+) -> Path:
+    output_dmg.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="chaoxing-dmg-stage-") as tmp:
+        staging_dir = Path(tmp)
+        staged_app = staging_dir / app_bundle.name
+        if sys.platform == "darwin" and shutil.which("ditto"):
+            run_cmd(["ditto", str(app_bundle), str(staged_app)])
+        else:
+            shutil.copytree(app_bundle, staged_app, symlinks=True)
+        os.symlink("/Applications", staging_dir / "Applications")
+        (staging_dir / ".metadata_never_index").write_bytes(b"")
+
+        last_error: RuntimeError | None = None
+        for attempt in range(1, attempts + 1):
+            output_dmg.unlink(missing_ok=True)
+            try:
+                run_cmd(
+                    [
+                        "hdiutil",
+                        "create",
+                        "-volname",
+                        volname,
+                        "-srcfolder",
+                        str(staging_dir),
+                        "-fs",
+                        "HFS+",
+                        "-ov",
+                        "-format",
+                        "UDZO",
+                        "-imagekey",
+                        "zlib-level=9",
+                        str(output_dmg),
+                    ]
+                )
+                return output_dmg
+            except RuntimeError as exc:
+                last_error = exc
+                cleanup_macos_dmg_artifacts(output_dmg.parent)
+                if attempt < attempts:
+                    print(
+                        f"Direct hdiutil create attempt {attempt}/{attempts} failed; retrying...",
+                        file=sys.stderr,
+                    )
+                    time.sleep(retry_delay * attempt)
+        assert last_error is not None
+        raise last_error
+
+
+def run_macos_tauri_build(
+    *,
+    target: str,
+    bundles: str,
+    jobs: str,
+    tauri_env: dict[str, str],
+    bundle_root: Path,
+    version: str,
+    dmg_attempts: int = 2,
+    retry_delay: float = 3.0,
+) -> None:
+    requested = [item.strip() for item in bundles.split(",") if item.strip()]
+    tauri_base = [
+        "npm",
+        "--prefix",
+        "desktop",
+        "run",
+        "tauri",
+        "--",
+        "build",
+        "--ci",
+        "--target",
+        target,
+    ]
+    cargo_tail = ["--", "--locked", "-j", jobs, "--no-default-features"]
+
+    if "dmg" not in requested:
+        run_cmd([*tauri_base, "--bundles", bundles, *cargo_tail], env=tauri_env)
+        return
+
+    # Build and verify .app first so Rust compilation stays concise and a transient
+    # bundle_dmg.sh failure does not force recompilation or obscure the .app state.
+    run_cmd([*tauri_base, "--bundles", "app", *cargo_tail], env=tauri_env)
+    app_bundle = single_match(bundle_root / "macos", "*.app", "macOS .app bundle")
+    verify_macos_app(app_bundle)
+
+    last_error: RuntimeError | None = None
+    for attempt in range(1, dmg_attempts + 1):
+        cleanup_macos_dmg_artifacts(bundle_root)
+        try:
+            run_cmd(
+                [*tauri_base, "--verbose", "--bundles", "dmg,app", *cargo_tail],
+                env=tauri_env,
+            )
+            return
+        except RuntimeError as exc:
+            last_error = exc
+            cleanup_macos_dmg_artifacts(bundle_root)
+            if attempt < dmg_attempts:
+                print(
+                    f"macOS Tauri DMG bundling attempt {attempt}/{dmg_attempts} failed; "
+                    "cleaned stale mounts and retrying...",
+                    file=sys.stderr,
+                )
+                time.sleep(retry_delay * attempt)
+
+    if is_macos_signed(tauri_env):
+        assert last_error is not None
+        raise last_error
+
+    print(
+        "Tauri bundle_dmg.sh failed after retries; falling back to direct hdiutil create "
+        f"from verified .app bundle ({last_error})",
+        file=sys.stderr,
+    )
+    app_bundle = single_match(bundle_root / "macos", "*.app", "macOS .app bundle")
+    verify_macos_app(app_bundle)
+    dmg_dir = bundle_root / "dmg"
+    if dmg_dir.exists():
+        shutil.rmtree(dmg_dir)
+    dmg_dir.mkdir(parents=True, exist_ok=True)
+    arch_label = "aarch64" if target.startswith("aarch64-") else "x64"
+    dmg_output = dmg_dir / f"{app_bundle.stem}_{version}_{arch_label}.dmg"
+    create_macos_dmg_direct(app_bundle, dmg_output, volname=app_bundle.stem)
+
+
 def verify_linux_deb(deb_path: Path) -> None:
     proc = run_cmd(["dpkg-deb", "-c", str(deb_path)], capture=True)
     entries = []
@@ -521,18 +718,30 @@ def build_tauri_unix(
 
     bundle_root = CRATE_DIR / "target" / target / "release" / "bundle"
     if bundle_root.exists():
+        if plat.startswith("macos-"):
+            cleanup_macos_dmg_artifacts(bundle_root)
         shutil.rmtree(bundle_root)
 
     tauri_env = prepare_tauri_env(cargo_env, plat)
 
-    run_cmd(
-        [
-            "npm", "--prefix", "desktop", "run", "tauri", "--",
-            "build", "--ci", "--target", target, "--bundles", bundles,
-            "--", "--locked", "-j", jobs, "--no-default-features",
-        ],
-        env=tauri_env,
-    )
+    if plat.startswith("macos-"):
+        run_macos_tauri_build(
+            target=target,
+            bundles=bundles,
+            jobs=jobs,
+            tauri_env=tauri_env,
+            bundle_root=bundle_root,
+            version=version,
+        )
+    else:
+        run_cmd(
+            [
+                "npm", "--prefix", "desktop", "run", "tauri", "--",
+                "build", "--ci", "--target", target, "--bundles", bundles,
+                "--", "--locked", "-j", jobs, "--no-default-features",
+            ],
+            env=tauri_env,
+        )
 
     host_bin = CRATE_DIR / "target" / target / "release" / "chaoxing-gui-tauri"
     if not host_bin.is_file():
@@ -570,6 +779,7 @@ def build_tauri_unix(
         verify_macos_app(app_bundle)
 
         dmg_src = single_match(bundle_root / "dmg", "*.dmg", "macOS DMG")
+        verify_macos_dmg(dmg_src)
         dmg_dst = RELEASE_DIR / f"chaoxing-gui-{version}-{plat}.dmg"
         shutil.copy2(dmg_src, dmg_dst)
         write_sha256_sidecar(dmg_dst)
@@ -601,9 +811,7 @@ def build_tauri_unix(
         "target": target,
         "rust": rust_version,
         "tauriFramework": tauri_framework,
-        "signed": bool(
-            tauri_env.get("APPLE_SIGNING_IDENTITY") or tauri_env.get("APPLE_CERTIFICATE")
-        ) if plat.startswith("macos-") else False,
+        "signed": is_macos_signed(tauri_env) if plat.startswith("macos-") else False,
         "builtAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "artifacts": manifest_entries,
     }

@@ -641,6 +641,9 @@ jobs:
       - name: Smoke test frozen desktop backend
         run: python desktop/scripts/build-unix.py smoke-python --executable dist/chaoxing-backend/chaoxing-backend --mode backend --evidence-dir desktop/release/verification/python-backend
 
+      - name: Disable Spotlight indexing before DMG packaging
+        run: sudo mdutil -i off -a || true
+
       - name: Rust fmt/check/clippy/test and Tauri release build/package
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}

@@ -3,9 +3,11 @@
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,6 +137,174 @@ class UnixPackagingTests(unittest.TestCase):
         self.assertEqual(linux_env["CI"], "true")
         self.assertEqual(linux_env["NO_STRIP"], "true")
         self.assertEqual(linux_env["APPIMAGE_EXTRACT_AND_RUN"], "1")
+
+    def test_parse_hdiutil_attached_devices_filters_to_bundle_root(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-hdiutil-") as tmp:
+            root = Path(tmp) / "bundle"
+            matched_image = root / "macos" / "rw.123.Chaoxing GUI_1.6.0_aarch64.dmg"
+            other_image = Path(tmp) / "other" / "unrelated.dmg"
+            payload = plistlib.dumps({
+                "images": [
+                    {
+                        "image-path": str(matched_image),
+                        "system-entities": [
+                            {"dev-entry": "/dev/disk4"},
+                            {"dev-entry": "/dev/disk4s1", "mount-point": "/Volumes/dmg.123"},
+                        ],
+                    },
+                    {
+                        "image-path": str(other_image),
+                        "system-entities": [{"dev-entry": "/dev/disk5"}],
+                    },
+                ]
+            })
+            self.assertEqual(self.mod.parse_hdiutil_attached_devices(payload, root), ["/dev/disk4"])
+            self.assertEqual(self.mod.parse_hdiutil_attached_devices(b"", root), [])
+
+    def test_cleanup_macos_dmg_artifacts_removes_only_rw_temp_images(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-dmg-clean-") as tmp:
+            bundle_root = Path(tmp) / "bundle"
+            macos_dir = bundle_root / "macos"
+            dmg_dir = bundle_root / "dmg"
+            (macos_dir / "Chaoxing GUI.app").mkdir(parents=True)
+            dmg_dir.mkdir(parents=True)
+            stale_macos = macos_dir / "rw.20148.Chaoxing GUI_1.6.0_aarch64.dmg"
+            stale_dmg = dmg_dir / "rw.20149.Chaoxing GUI_1.6.0_aarch64.dmg"
+            final_dmg = dmg_dir / "Chaoxing GUI_1.6.0_aarch64.dmg"
+            stale_macos.write_bytes(b"tmp")
+            stale_dmg.write_bytes(b"tmp")
+            final_dmg.write_bytes(b"real")
+
+            self.mod.cleanup_macos_dmg_artifacts(bundle_root)
+
+            self.assertFalse(stale_macos.exists())
+            self.assertFalse(stale_dmg.exists())
+            self.assertTrue(final_dmg.is_file())
+            self.assertTrue((macos_dir / "Chaoxing GUI.app").is_dir())
+
+    def test_run_macos_tauri_build_retries_and_falls_back_when_unsigned(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-macos-build-") as tmp:
+            bundle_root = Path(tmp) / "bundle"
+            app_bundle = bundle_root / "macos" / "Chaoxing GUI.app"
+            app_bundle.mkdir(parents=True)
+
+            calls: list[list[str]] = []
+
+            def fake_run_cmd(args, **kwargs):
+                calls.append(args)
+                if "dmg,app" in args:
+                    raise RuntimeError("bundle_dmg.sh failed")
+                return mock.Mock(returncode=0)
+
+            fallback_calls: list[tuple[Path, Path, str]] = []
+
+            def fake_direct(src_app, out_dmg, *, volname):
+                fallback_calls.append((src_app, out_dmg, volname))
+                out_dmg.parent.mkdir(parents=True, exist_ok=True)
+                out_dmg.write_bytes(b"dmg")
+                return out_dmg
+
+            with (
+                mock.patch.object(self.mod, "run_cmd", side_effect=fake_run_cmd),
+                mock.patch.object(self.mod, "verify_macos_app"),
+                mock.patch.object(self.mod, "cleanup_macos_dmg_artifacts") as mock_cleanup,
+                mock.patch.object(self.mod, "create_macos_dmg_direct", side_effect=fake_direct),
+                mock.patch.object(self.mod.time, "sleep"),
+            ):
+                self.mod.run_macos_tauri_build(
+                    target="aarch64-apple-darwin",
+                    bundles="dmg,app",
+                    jobs="2",
+                    tauri_env={"CI": "true"},
+                    bundle_root=bundle_root,
+                    version="1.6.0",
+                    dmg_attempts=2,
+                    retry_delay=0.0,
+                )
+
+            self.assertEqual(len(calls), 3)
+            self.assertIn("app", calls[0])
+            self.assertIn("--verbose", calls[1])
+            self.assertIn("--verbose", calls[2])
+            self.assertGreaterEqual(mock_cleanup.call_count, 2)
+            self.assertEqual(len(fallback_calls), 1)
+            self.assertEqual(fallback_calls[0][1].name, "Chaoxing GUI_1.6.0_aarch64.dmg")
+            self.assertEqual(fallback_calls[0][2], "Chaoxing GUI")
+
+    def test_run_macos_tauri_build_raises_when_signed_and_dmg_fails(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-macos-signed-") as tmp:
+            bundle_root = Path(tmp) / "bundle"
+            (bundle_root / "macos" / "Chaoxing GUI.app").mkdir(parents=True)
+
+            def fake_run_cmd(args, **kwargs):
+                if "dmg,app" in args:
+                    raise RuntimeError("bundle_dmg.sh failed")
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(self.mod, "run_cmd", side_effect=fake_run_cmd),
+                mock.patch.object(self.mod, "verify_macos_app"),
+                mock.patch.object(self.mod, "cleanup_macos_dmg_artifacts"),
+                mock.patch.object(self.mod, "create_macos_dmg_direct") as mock_direct,
+                mock.patch.object(self.mod.time, "sleep"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "bundle_dmg.sh failed"):
+                    self.mod.run_macos_tauri_build(
+                        target="aarch64-apple-darwin",
+                        bundles="dmg,app",
+                        jobs="2",
+                        tauri_env={"CI": "true", "APPLE_SIGNING_IDENTITY": "Developer ID Application: Test"},
+                        bundle_root=bundle_root,
+                        version="1.6.0",
+                        dmg_attempts=2,
+                        retry_delay=0.0,
+                    )
+            mock_direct.assert_not_called()
+
+    def test_create_macos_dmg_direct_stages_app_symlink_and_retries(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-direct-dmg-") as tmp:
+            root = Path(tmp)
+            app_bundle = root / "Chaoxing GUI.app"
+            (app_bundle / "Contents" / "MacOS").mkdir(parents=True)
+            (app_bundle / "Contents" / "MacOS" / "chaoxing-gui-tauri").write_bytes(b"bin")
+            output_dmg = root / "out" / "Chaoxing GUI_1.6.0_aarch64.dmg"
+
+            hdiutil_calls: list[list[str]] = []
+            seen_staging: dict[str, bool] = {}
+
+            def fake_run_cmd(args, **kwargs):
+                hdiutil_calls.append(args)
+                src_idx = args.index("-srcfolder") + 1
+                staging = Path(args[src_idx])
+                seen_staging["app"] = (staging / "Chaoxing GUI.app" / "Contents" / "MacOS" / "chaoxing-gui-tauri").is_file()
+                seen_staging["noindex"] = (staging / ".metadata_never_index").is_file()
+                if len(hdiutil_calls) == 1:
+                    raise RuntimeError("hdiutil: create failed - Resource busy")
+                output_dmg.write_bytes(b"fake-dmg")
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(self.mod.os, "symlink") as mock_symlink,
+                mock.patch.object(self.mod, "run_cmd", side_effect=fake_run_cmd),
+                mock.patch.object(self.mod, "cleanup_macos_dmg_artifacts"),
+                mock.patch.object(self.mod.time, "sleep"),
+            ):
+                result = self.mod.create_macos_dmg_direct(
+                    app_bundle,
+                    output_dmg,
+                    volname="Chaoxing GUI",
+                    attempts=2,
+                    retry_delay=0.0,
+                )
+
+            self.assertEqual(result, output_dmg)
+            self.assertTrue(output_dmg.is_file())
+            self.assertEqual(len(hdiutil_calls), 2)
+            self.assertTrue(seen_staging.get("app"))
+            self.assertTrue(seen_staging.get("noindex"))
+            mock_symlink.assert_called_once()
+            self.assertEqual(mock_symlink.call_args.args[0], "/Applications")
+            self.assertEqual(mock_symlink.call_args.args[1].name, "Applications")
 
 
 if __name__ == "__main__":
