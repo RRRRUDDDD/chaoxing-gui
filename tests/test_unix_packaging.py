@@ -4,8 +4,11 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import shutil
+import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -262,49 +265,69 @@ class UnixPackagingTests(unittest.TestCase):
             mock_direct.assert_not_called()
 
     def test_create_macos_dmg_direct_stages_app_symlink_and_retries(self):
-        with tempfile.TemporaryDirectory(prefix="chaoxing-direct-dmg-") as tmp:
-            root = Path(tmp)
-            app_bundle = root / "Chaoxing GUI.app"
-            (app_bundle / "Contents" / "MacOS").mkdir(parents=True)
-            (app_bundle / "Contents" / "MacOS" / "chaoxing-gui-tauri").write_bytes(b"bin")
-            output_dmg = root / "out" / "Chaoxing GUI_1.6.0_aarch64.dmg"
+        for mode in ("darwin-ditto", "copytree"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(prefix="chaoxing-direct-dmg-") as tmp:
+                root = Path(tmp)
+                app_bundle = root / "Chaoxing GUI.app"
+                (app_bundle / "Contents" / "MacOS").mkdir(parents=True)
+                (app_bundle / "Contents" / "MacOS" / "chaoxing-gui-tauri").write_bytes(b"bin")
+                output_dmg = root / "out" / "Chaoxing GUI_1.6.0_aarch64.dmg"
 
-            hdiutil_calls: list[list[str]] = []
-            seen_staging: dict[str, bool] = {}
+                ditto_calls: list[list[str]] = []
+                hdiutil_calls: list[list[str]] = []
+                seen_staging: dict[str, bool] = {}
 
-            def fake_run_cmd(args, **kwargs):
-                hdiutil_calls.append(args)
-                src_idx = args.index("-srcfolder") + 1
-                staging = Path(args[src_idx])
-                seen_staging["app"] = (staging / "Chaoxing GUI.app" / "Contents" / "MacOS" / "chaoxing-gui-tauri").is_file()
-                seen_staging["noindex"] = (staging / ".metadata_never_index").is_file()
-                if len(hdiutil_calls) == 1:
-                    raise RuntimeError("hdiutil: create failed - Resource busy")
-                output_dmg.write_bytes(b"fake-dmg")
-                return mock.Mock(returncode=0)
+                def fake_run_cmd(args, **kwargs):
+                    if args[0] == "ditto":
+                        ditto_calls.append(args)
+                        shutil.copytree(Path(args[1]), Path(args[2]), symlinks=True)
+                        return mock.Mock(returncode=0)
+                    hdiutil_calls.append(args)
+                    src_idx = args.index("-srcfolder") + 1
+                    staging = Path(args[src_idx])
+                    seen_staging["app"] = (
+                        staging / "Chaoxing GUI.app" / "Contents" / "MacOS" / "chaoxing-gui-tauri"
+                    ).is_file()
+                    seen_staging["noindex"] = (staging / ".metadata_never_index").is_file()
+                    if len(hdiutil_calls) == 1:
+                        raise RuntimeError("hdiutil: create failed - Resource busy")
+                    output_dmg.write_bytes(b"fake-dmg")
+                    return mock.Mock(returncode=0)
 
-            with (
-                mock.patch.object(self.mod.os, "symlink") as mock_symlink,
-                mock.patch.object(self.mod, "run_cmd", side_effect=fake_run_cmd),
-                mock.patch.object(self.mod, "cleanup_macos_dmg_artifacts"),
-                mock.patch.object(self.mod.time, "sleep"),
-            ):
-                result = self.mod.create_macos_dmg_direct(
-                    app_bundle,
-                    output_dmg,
-                    volname="Chaoxing GUI",
-                    attempts=2,
-                    retry_delay=0.0,
+                fake_sys = types.SimpleNamespace(
+                    platform="darwin" if mode == "darwin-ditto" else "linux",
+                    stderr=sys.stderr,
                 )
+                which_result = "/usr/bin/ditto" if mode == "darwin-ditto" else None
 
-            self.assertEqual(result, output_dmg)
-            self.assertTrue(output_dmg.is_file())
-            self.assertEqual(len(hdiutil_calls), 2)
-            self.assertTrue(seen_staging.get("app"))
-            self.assertTrue(seen_staging.get("noindex"))
-            mock_symlink.assert_called_once()
-            self.assertEqual(mock_symlink.call_args.args[0], "/Applications")
-            self.assertEqual(mock_symlink.call_args.args[1].name, "Applications")
+                with (
+                    mock.patch.object(self.mod, "sys", fake_sys),
+                    mock.patch.object(self.mod.shutil, "which", return_value=which_result),
+                    mock.patch.object(self.mod.os, "symlink") as mock_symlink,
+                    mock.patch.object(self.mod, "run_cmd", side_effect=fake_run_cmd),
+                    mock.patch.object(self.mod, "cleanup_macos_dmg_artifacts"),
+                    mock.patch.object(self.mod.time, "sleep"),
+                ):
+                    result = self.mod.create_macos_dmg_direct(
+                        app_bundle,
+                        output_dmg,
+                        volname="Chaoxing GUI",
+                        attempts=2,
+                        retry_delay=0.0,
+                    )
+
+                self.assertEqual(result, output_dmg)
+                self.assertTrue(output_dmg.is_file())
+                self.assertEqual(len(ditto_calls), 1 if mode == "darwin-ditto" else 0)
+                if ditto_calls:
+                    self.assertEqual(ditto_calls[0][1], str(app_bundle))
+                    self.assertTrue(ditto_calls[0][2].endswith("Chaoxing GUI.app"))
+                self.assertEqual(len(hdiutil_calls), 2)
+                self.assertTrue(seen_staging.get("app"))
+                self.assertTrue(seen_staging.get("noindex"))
+                mock_symlink.assert_called_once()
+                self.assertEqual(mock_symlink.call_args.args[0], "/Applications")
+                self.assertEqual(mock_symlink.call_args.args[1].name, "Applications")
 
 
 if __name__ == "__main__":
