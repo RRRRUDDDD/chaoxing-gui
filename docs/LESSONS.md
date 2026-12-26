@@ -82,5 +82,21 @@
   2. `cancel_update_download` 仅在 `UpdatePhase::Downloading` 阶段生效；进入 `Verifying` / `Launching` 后锁定取消以消除安装器启动竞态。
   3. `detect_install_mode_in_dir` 以 `uninstall.exe` 存在作为 NSIS 安装版优先判据（因为 NSIS 安装包也会附带 `Start-Chaoxing.cmd`），无 `uninstall.exe` 且存在 `Start-Chaoxing.cmd` / `package-manifest.json` / `.portable` 时判定为 `InstallMode::Portable`；便携版仅允许在系统浏览器打开受信任的 GitHub Releases 页面，禁止执行 NSIS 覆盖安装。
 - **首屏底色对齐与防白闪**：
-  1. `desktop/src-tauri/tauri.conf.json` 的主窗口 `backgroundColor` 必须与浅色页面画布 `#F7F8FA` 对齐，避免桌面启动瞬间出现与页面不协调的深色/纯白闪烁。
-  2. `web/index.html` 在 React 挂载前通过首屏内联脚本读取 `localStorage` 中的 `chaoxing_theme_preference` 并结合 `prefers-color-scheme` 同步写入 `document.documentElement.dataset.theme` 与 `colorScheme`（Tauri 2 构建会自动为 `index.html` 内联脚本注入 CSP SHA-256 哈希，无需放宽 `script-src 'self'` 为 `'unsafe-inline'`）。
+  1. `desktop/src-tauri/tauri.conf.json` 的主窗口 `backgroundColor` 必须与 MD3 浅色外层画布 `#F0F4F9` 对齐（暗色为 `#131314`），并与 `web/index.html` 防闪白样式及 `<meta name="theme-color">` 同步，避免桌面与移动端启动瞬间闪烁。
+  2. `web/index.html` 在 React 挂载前通过首屏内联脚本读取 `localStorage` 中的 `chaoxing_theme_preference` 并结合 `prefers-color-scheme` 同步写入 `document.documentElement.dataset.theme`、`colorScheme` 与 `theme-color`（Tauri 2 构建会自动为 `index.html` 内联脚本注入 CSP SHA-256 哈希，无需放宽 `script-src 'self'` 为 `'unsafe-inline'`）。
+
+---
+
+## 7. MD3 前端架构、Tauri 2 CSP 资源防线与全端交互边界
+
+- **相关源码**：`web/vite.config.js`、`web/src/index.css`、`web/src/main.jsx`、`web/src/shell/TaskInterruptHost.jsx`、`web/src/components/ui/ResponsiveSheet.jsx`
+- **Tauri 2 严格 CSP 与静态资源约束**：
+  1. **禁止 `.woff2` 字体内联**：`tauri.conf.json` 的 CSP 不包含 `font-src data:`，`web/vite.config.js` 必须通过 `build.assetsInlineLimit` 排除 `.woff2`，确保 `@fontsource-variable/inter` 与 `@fontsource-variable/jetbrains-mono` 始终作为独立本地静态文件输出到 `dist/assets/*.woff2`，不得被内联为 `data:` URL。
+  2. **本地图片预览严守 `data:` URL**：CSP 限定 `img-src 'self' data:`，AI 多模态截图与二维码预览必须使用 `data:` URL，禁止改为 `URL.createObjectURL(blob)` 赋值给 `<img src>`。
+- **CSS 级联与移动端触控红线**：
+  1. `.md-state-layer`（MD3 8%/10%/12% 交互叠层）必须定义在 `@layer components` 而非 `@layer utilities`，否则其默认的 `position: relative` 会覆盖 Tailwind 的 `absolute`/`fixed` 定位工具类（导致输入框内嵌图标错位）。
+  2. 登录与人脸验证二维码在浅/暗双主题下强制 `#FFFFFF` 纯白静区，且必须保留 `.qr-safe-img`（严禁 `-webkit-touch-callout: none` 或 `pointer-events: none`），确保 iOS Safari 与微信内置浏览器可长按保存。
+  3. 移动端全高页面（`/tutor`、`/graph`）必须为固定底部 `MobileBottomNav` 预留底部占位（并配合 `useVisualViewport` 兜底 iOS 虚拟键盘），常规列表页保持自然流滚动不锁死 `overflow: hidden`。
+- **壳层生命周期与双保存边界**：
+  1. `web/src/main.jsx` 外层顺序 `ThemeProvider → ErrorBoundary → CloseChoice → DesktopStartup → App` 不得破坏，保证启动期点击关闭窗口仍可弹窗询问。
+  2. `/courses` 仅保留任务级决策并维持 500ms 防抖自动保存；`/settings/*` 全页统一采用底部 `UnsavedChangesBar` 显式保存并经 `Promise.allSettled` 并发提交 `/api/config` 与 `/api/ai/rpc`（局部失败保留失败侧脏态重试），杜绝同页半自动半手动割裂。

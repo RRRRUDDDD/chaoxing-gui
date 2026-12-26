@@ -1,6 +1,6 @@
 # 超星学习通 - Web 前端
 
-基于 React + Vite + Tailwind CSS 的 Web / Tauri 桌面共用前端界面。普通用户的使用说明见 [主 README](../README.md)，完整环境搭建见 [开发指南](../docs/DEVELOPMENT.md)。
+基于 **React 18 + Vite 5 + Tailwind CSS 3 + Google Material Design 3（MD3）× NotebookLM** 设计语言构建的 Web / Tauri 2 桌面 / 移动端共用前端界面（结合 Radix UI 无头原语、Vaul 移动抽屉、Zustand、TanStack Query / Virtual、React Router HashRouter、cmdk 与 Sonner）。普通用户的使用说明见 [主 README](../README.md)，完整环境搭建见 [开发指南](../docs/DEVELOPMENT.md)。
 
 ## 开发与校验命令
 
@@ -19,15 +19,23 @@ npm --prefix web test
 npm --prefix web run build
 ```
 
+> 无需启动 Python 后端即可通过 `http://localhost:3000/?preview=courses` 或 `http://localhost:3000/?preview=progress` 预览选课与进度界面。
+
+## 目录分层
+
+- `src/app/`：`HashRouter` 懒加载路由表（9 大业务域独立分包）、`QueryClient` 与 `applyAgentEffects` 联动层
+- `src/shell/`：MD3 四档自适应 `AppShell`（256px 侧栏 / 80px Rail / 移动 5-Tab 底栏）、全局悬浮运行胶囊、全站穿透 `TaskInterruptHost`、`Ctrl/Cmd+K` 命令面板
+- `src/components/ui/`：基于 Radix UI + Vaul 的 MD3 无头原语库（含 `<ResponsiveSheet>`、`Progress`、`SegmentedButton`、`Chip` 等）
+- `src/stores/` & `src/hooks/`：Zustand 三大核心引擎（`useSessionStore` / `useTaskStore` / `useUiStore`）与响应式/视口/快捷键 Hooks
+- `src/features/`：9 个按业务域拆分的高内聚模块（`auth`、`courses`、`monitor`、`ai-hub`、`question-bank`、`practice`、`study-graph`、`tutor`、`settings`）
+
 ## 界面概览
 
-1. **登录**：支持“密码登录”与学习通 APP“扫码登录”，成功后复用本机登录会话，不将密码写入本地存储。
-2. **选课与功能切换**：勾选需要处理的课程（**至少选择一门课程**，仅“阅读时长 → 按章节链接”除外），在顶部切换自动学习、学习次数、视频时长、阅读时长或资源下载。
-3. **参数与高级设置**：
-   - 自动学习支持播放倍速（`1.0–2.0`）、并发章节数（`1–10`，默认 `1`，建议不超过 `4`）、未开放章节处理（`重试` / `跳过`）及可选“强制刷满音视频观看时长”开关。
-   - “答题设置”支持外部 OCS 题库与内置 AI 题库协同、提交模式（仅保存 / 人工核验后提交 / 达到覆盖率后自动提交）、同步处理独立作业及测验未及格自动重做。
-   - “应用设置”提供 AI 题库与工作台入口、任务通知、完成后自动关机及桌面与更新设置；右上角支持快捷 AI 助教抽屉，全站（含 AI 工作台）支持浅色 / 暗色 / 跟随系统主题切换。
-4. **进度监控**：实时查看执行状态、统计摘要、可检索日志、视频人脸识别验证弹窗与人工核验抽屉，支持二次确认停止任务。
+1. **登录（`/login`）**：MD3 居中卡片支持“密码登录”与学习通 APP“扫码登录”（移动端支持保存二维码到相册与长按保存双兜底），成功后复用本机登录会话，不将密码写入本地存储。
+2. **课程与启动台（`/courses`）**：支持 6 大任务模式（自动学习、独立作业、学习次数、视频时长、阅读时长、资源下载；除「阅读时长 → 按章节链接」与「独立作业 → 按作业链接」外至少选一门课）、3 档场景预设（稳妥 / 均衡 / 极速）、倍速（`1.0–2.0`）、并发章节（`1–10`）、未开放章节处理与任务级提交策略，500ms 防抖自动保存；移动端采用单槽吸底操作栏（运行态原位融合变形不叠双条）与 Bottom Sheet 调参。
+3. **实时监控与全局穿透中断（`/monitor`）**：MD3 线性进度条、活跃视频心跳、两阶段 3 步工具条、虚拟滚动深色日志终端（支持报错一键问 AI）及两步防误触停止；**视频人脸识别验证、测验人工核验（多空拆框自动 `###` 拼接、仅看随机题、单题 AI 重答）与 60 秒关机倒计时全站穿透托管**，停留在任意页面均不会漏接。
+4. **NotebookLM AI 伴学与知识中枢**：主导航平权直达在线查题与概览（`/ai/hub`）、题库管理（`/bank`，含目录移动/清空、难度/重要度与待修正逐题核对）、刷题练习（`/practice`，判错联动图谱）、知识图谱（`/graph`，Pointer Events 双指缩放与艾宾浩斯遗忘曲线复习）及 AI 对话（`/tutor`）；全站支持 `Ctrl/Cmd+J` 唤起全局单例 AI 助手（桌面宽屏支持右侧分屏停靠，移动端为 Bottom Sheet）。
+5. **统一设置中心（`/settings/*`）**：4 大规范分区——AI 模型（`/settings/models`，含 30 秒首配、4 角色路由与 `customHeaders`）、题库与引擎（`/settings/engine`，双题库协同唯一真相源、外部 OCS、联网搜题与本地 OCS HTTP `/query` 服务）、偏好设置（`/settings/preferences`，通知、关机、下载目录、浅/暗/跟随系统主题）及桌面与诊断（`/settings/desktop`，仅 Tauri 桌面端），全页采用底部浮动保存条统一并发保存。
 
 ## 许可证
 

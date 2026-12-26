@@ -36,7 +36,9 @@ npm --prefix web ci
 npm --prefix web run dev
 ```
 
-访问 `http://localhost:3000`。前端开发服务器将 `/api` 请求代理到 `http://localhost:5000`，使用期间保持两个终端运行。
+访问 `http://localhost:3000`。前端开发服务器将 `/api` 请求代理到 `http://localhost:5000`，使用期间保持两个终端运行。如需零后端调试 UI，可直接访问 `http://localhost:3000/?preview=courses` 或 `http://localhost:3000/?preview=progress`。
+
+前端采用 MD3 × NotebookLM 分层架构（`web/src/app/` 懒加载路由、`shell/` 四档自适应外壳、`components/ui/` Radix/Vaul 原语、`stores/` Zustand 全局引擎、`features/` 9 大业务域）；字体离线打包并通过 `web/vite.config.js` 禁止 `.woff2` 内联以满足 Tauri 2 严格 CSP（详见 [web/README.md](../web/README.md) 与 [LESSONS.md](LESSONS.md)）。
 
 也可以在已准备好 Python、Node.js 和 npm 的 Windows 环境中运行 `start.bat`。该脚本会检查并安装依赖，包括 PaddlePaddle / PaddleOCR；它不是无需开发环境的桌面发行包。
 
