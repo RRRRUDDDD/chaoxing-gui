@@ -275,6 +275,8 @@ class AIEngine:
         retry_count = int(engine_cfg.get("modelRetryCount", 2))
 
         # 3. Vision direct answering if images exist and a vision model is available
+        vision_failure_reason = ""
+        vision_failed_model_key: Optional[Tuple[str, str]] = None
         if images:
             vision_pair = self.config_store.resolve_vision_model(cfg)
             if vision_pair:
@@ -283,11 +285,13 @@ class AIEngine:
                     search_context=search_context, images=images,
                     material=material_text, constraint_hint=constraint_hint,
                 )
+                vision_failure: Dict[str, Any] = {}
                 vision_out = run_vision_model(
                     vision_pair, v_msgs,
                     q_info=q_info, validator=answer_validator,
                     timeout=timeout, retry_count=retry_count,
                     max_correction_retries=max_correction_retries, llm_caller=call_model,
+                    failure_info=vision_failure,
                 )
                 if vision_out is not None:
                     answer, display_name, v_reasoning, model_resp = vision_out
@@ -310,6 +314,10 @@ class AIEngine:
                         "reasoning": v_reasoning, "modelResponses": model_resp,
                         "searchTraces": search_traces, "durationMs": elapsed,
                     }
+                vision_failure_reason = str(vision_failure.get("reason") or "")
+                raw_model_key = vision_failure.get("model_key")
+                if isinstance(raw_model_key, tuple) and len(raw_model_key) == 2:
+                    vision_failed_model_key = raw_model_key
 
         # 4. Concurrent base text models
         base_models = self.config_store.resolve_text_models(cfg)
@@ -328,6 +336,27 @@ class AIEngine:
                 model_responses=[], search_traces=search_traces, duration_ms=elapsed,
             )
 
+        base_correction_retries = max_correction_retries
+        if vision_failure_reason == "validation_failed" and vision_failed_model_key is not None:
+            other_models = [
+                pair for pair in base_models
+                if (pair[0]["id"], pair[1]["id"]) != vision_failed_model_key
+            ]
+            if other_models:
+                if len(other_models) < len(base_models):
+                    logger.info(
+                        "AI 视觉模型 {} 校验失败，文本回退排除同模型，改用其余 {} 个模型",
+                        vision_failed_model_key[1],
+                        len(other_models),
+                    )
+                base_models = other_models
+            else:
+                logger.info(
+                    "AI 视觉模型 {} 校验失败且无其他文本模型，同模型无图降级仅尝试 1 次",
+                    vision_failed_model_key[1],
+                )
+                base_correction_retries = 0
+
         base_messages = build_answer_messages(
             title, options_text, qtype,
             search_context=search_context, material=material_text, constraint_hint=constraint_hint,
@@ -336,7 +365,7 @@ class AIEngine:
             base_models, base_messages,
             q_info=q_info, validator=answer_validator,
             timeout=timeout, retry_count=retry_count,
-            max_correction_retries=max_correction_retries, llm_caller=call_model,
+            max_correction_retries=base_correction_retries, llm_caller=call_model,
         )
 
         successful = [m for m in model_responses if m["success"] and m["answer"]]

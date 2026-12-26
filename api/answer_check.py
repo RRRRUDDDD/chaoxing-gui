@@ -237,24 +237,87 @@ def parse_matching_options(options):
     return group1, group2
 
 
+_MATCHING_CHUNK_SPLIT_RE = re.compile(r'###|[;；\r\n,，、|]+')
+_MATCHING_STRONG_CONN_PATTERN = r'(?:[:：]|={1,2}[>＞]?|-{2,3}[>＞]?|-[>＞]|[—–―－]{1,2}[>＞]?|[→⇒⟶➔➜➞➝])'
+_MATCHING_ANY_CONN_PATTERN = r'(?:[:：]|={1,2}[>＞]?|-{1,3}[>＞]?|[—–―－]{1,2}[>＞]?|[→⇒⟶➔➜➞➝])'
+_MATCHING_STRONG_CONN_RE = re.compile(r'\s*' + _MATCHING_STRONG_CONN_PATTERN + r'\s*')
+_MATCHING_ANY_CONN_RE = re.compile(r'\s*' + _MATCHING_ANY_CONN_PATTERN + r'\s*')
+_MATCHING_PAIR_TOKEN = r'[^\s:：=\-—–―－→⇒⟶➔➜➞➝>＞]+'
+_MATCHING_TOKEN_PAIR_PATTERN = (
+    r'(' + _MATCHING_PAIR_TOKEN + r')\s*' + _MATCHING_ANY_CONN_PATTERN + r'\s*(' + _MATCHING_PAIR_TOKEN + r')'
+)
+_MATCHING_TOKEN_PAIR_RE = re.compile(_MATCHING_TOKEN_PAIR_PATTERN)
+_MATCHING_MULTI_PAIR_RE = re.compile(
+    _MATCHING_TOKEN_PAIR_PATTERN + r'(?:\s+' + _MATCHING_TOKEN_PAIR_PATTERN + r')+'
+)
+
+
+def _clean_matching_side(value, *, is_right=False):
+    cleaned = str(value or '').strip()
+    if cleaned.startswith(('>', '＞')) or cleaned.endswith(('>', '＞')):
+        return ''
+    cleaned = cleaned.rstrip('.．、。' if is_right else '.．、')
+    return cleaned.strip()
+
+
 def _parse_matching_pairs(answer):
-    """Parse matching pairs such as '1:G;2:A' into ordered (left, right) tuples."""
+    """Parse matching pairs such as '1:G;2:A', '1->B\\n2->A', or '1—B；2—A' into ordered (left, right) tuples."""
     text = str(answer or '').strip()
     if not text:
         return []
     text = re.sub(r'^(?:答案|正确答案)\s*[:：]\s*', '', text).strip()
-    chunks = [chunk.strip() for chunk in re.split(r'[;；\r\n,，]+', text) if chunk.strip()]
+    chunks = [chunk.strip() for chunk in _MATCHING_CHUNK_SPLIT_RE.split(text) if chunk.strip()]
     pairs = []
-    for chunk in chunks:
-        m = re.fullmatch(r'([^\s:：=\-—→>]+)\s*(?:[:：=]|->|-->|—>|→|-)\s*([^\s:：=\-—→>]+)', chunk)
-        if not m:
-            return []
-        left = m.group(1).strip().rstrip('.．、')
-        right = m.group(2).strip().rstrip('.．、')
-        if not left or not right:
-            return []
-        pairs.append((left, right))
+    for raw_chunk in chunks:
+        chunk = re.sub(r'^(?:[-*•·]\s+)', '', raw_chunk).strip()
+        if not chunk:
+            continue
+        strong_hits = _MATCHING_STRONG_CONN_RE.findall(chunk)
+        if len(strong_hits) == 1:
+            parts = _MATCHING_STRONG_CONN_RE.split(chunk, maxsplit=1)
+            left = _clean_matching_side(parts[0], is_right=False)
+            right = _clean_matching_side(parts[1], is_right=True)
+            if not left or not right:
+                return []
+            pairs.append((left, right))
+            continue
+
+        any_hits = _MATCHING_ANY_CONN_RE.findall(chunk)
+        if len(any_hits) == 1:
+            parts = _MATCHING_ANY_CONN_RE.split(chunk, maxsplit=1)
+            left = _clean_matching_side(parts[0], is_right=False)
+            right = _clean_matching_side(parts[1], is_right=True)
+            if not left or not right:
+                return []
+            pairs.append((left, right))
+            continue
+
+        if len(any_hits) > 1 and _MATCHING_MULTI_PAIR_RE.fullmatch(chunk):
+            for m in _MATCHING_TOKEN_PAIR_RE.finditer(chunk):
+                left = _clean_matching_side(m.group(1), is_right=False)
+                right = _clean_matching_side(m.group(2), is_right=True)
+                if not left or not right:
+                    return []
+                pairs.append((left, right))
+            continue
+
+        return []
     return pairs
+
+
+def _lookup_matching_item(raw_token, by_label, by_text):
+    item = by_label.get(raw_token.upper()) or by_text.get(_normalized(raw_token))
+    if item is not None:
+        return item
+    nfkc = unicodedata.normalize('NFKC', raw_token).strip()
+    item = by_label.get(nfkc.upper()) or by_text.get(_normalized(nfkc))
+    if item is not None:
+        return item
+    unwrapped = re.fullmatch(r'[\(（\[【]\s*(.+?)\s*[\)）\]】]', nfkc)
+    if unwrapped:
+        inner = unwrapped.group(1).strip()
+        return by_label.get(inner.upper()) or by_text.get(_normalized(inner))
+    return None
 
 
 def _match_matching(text, question):
@@ -282,8 +345,8 @@ def _match_matching(text, question):
 
     resolved = {}  # left display label -> (left_item, right_item)
     for raw_left, raw_right in pairs:
-        left_item = g1_by_label.get(raw_left.upper()) or g1_by_text.get(_normalized(raw_left))
-        right_item = g2_by_label.get(raw_right.upper()) or g2_by_text.get(_normalized(raw_right))
+        left_item = _lookup_matching_item(raw_left, g1_by_label, g1_by_text)
+        right_item = _lookup_matching_item(raw_right, g2_by_label, g2_by_text)
         if left_item is None or right_item is None:
             return AnswerMatch(reason='matching_item_not_found')
         left_label = str(left_item['label'])

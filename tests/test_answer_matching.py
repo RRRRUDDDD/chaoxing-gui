@@ -182,5 +182,69 @@ class MultipleChoiceSplitAndRandomTests(unittest.TestCase):
             self.assertTrue(set(picked) <= {'A', 'B', 'C'}, f'unexpected fallback random answer: {picked!r}')
 
 
+class MatchingQuestionFormatTests(unittest.TestCase):
+    def setUp(self):
+        self.question = {
+            'id': '901',
+            'type': 'matching',
+            'options': '第1组 1 苹果\n第1组 2 书\n第2组 A book\n第2组 B apple',
+        }
+        self.tiku = SimpleNamespace(true_list=['正确'], false_list=['错误'])
+
+    def test_matching_accepts_common_separator_and_arrow_variants(self):
+        variants = [
+            '1:B;2:A',
+            '1：B；2：A',
+            '1->B\n2->A',
+            '1 -> B\r\n2 -> A',
+            '1-B; 2-A',
+            '1—B; 2—A',
+            '1——B；2——A',
+            '1–B；2–A',
+            '1－B；2－A',
+            '1=>B, 2=>A',
+            '1→B | 2→A',
+            '1:B###2:A',
+            '1:B 2:A',
+            '- 1->B\n- 2->A',
+            '答案：1：B；2：A。',
+            '（1）-> B；（2）-> A',
+            '１：Ｂ；２：Ａ',
+        ]
+        for raw in variants:
+            with self.subTest(raw=raw):
+                self.assertTrue(check_answer(raw, 'matching', self.tiku))
+                matched = match_answer(raw, self.question)
+                self.assertEqual(matched.answer, '1:B;2:A')
+                self.assertEqual(matched.reason, 'matching')
+                self.assertEqual(
+                    matched.fields.get('answer901'),
+                    '[{"name":1,"content":"B"},{"name":2,"content":"A"}]',
+                )
+
+    def test_matching_preserves_hyphenated_option_text_with_strong_connector(self):
+        q = {
+            'id': '902',
+            'type': 'matching',
+            'options': '第1组 1 编码\n第1组 2 协议\n第2组 A HTTP/2\n第2组 B UTF-8',
+        }
+        matched = match_answer('1:UTF-8; 2:HTTP/2', q)
+        self.assertEqual(matched.answer, '1:B;2:A')
+
+    def test_matching_rejects_malformed_incomplete_or_unknown_pairs(self):
+        for bad in (
+            '',
+            '1:B:C',
+            '1->',
+            '1 B; 2 A',
+            '1:B',
+            '1:B;1:A',
+            '1:Z;2:A',
+            '1:B; invalid',
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(match_answer(bad, self.question).answer)
+
+
 if __name__ == "__main__":
     unittest.main()

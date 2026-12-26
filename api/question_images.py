@@ -1,9 +1,11 @@
 """Bounded image transport and OCS dev image-suggestion environment."""
 import base64
+from collections.abc import Mapping
 import io
 import json
 import re
-from urllib.parse import unquote, urlsplit, urlunsplit
+import time
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import Comment, Declaration, Doctype, NavigableString, ProcessingInstruction
@@ -16,6 +18,11 @@ MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_IMAGES = 20
 MAX_PIXELS = 16_000_000
 MIN_DIMENSION = 14
+MAX_IMAGE_REDIRECTS = 2
+MAX_IMAGE_TRANSIENT_RETRIES = 1
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_TRANSIENT_HTTP_STATUS_CODES = frozenset({502, 503, 504})
+_TRANSIENT_RETRY_DELAY_S = 0.3
 IMAGE_HOSTS = frozenset({'p.ananas.chaoxing.com', 'p.cldisk.com', 'photo.chaoxing.com'})
 
 
@@ -43,28 +50,94 @@ def checked_image_url(url):
     return urlunsplit(('https', host, parts.path, parts.query, ''))
 
 
+def _get_redirect_location(response):
+    headers = getattr(response, 'headers', None)
+    if not isinstance(headers, Mapping):
+        return None
+    for key in ('Location', 'location'):
+        value = headers.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == 'location' and isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _is_transient_connection_error(exc):
+    if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, requests.exceptions.ChunkedEncodingError)):
+        return True
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return not isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError))
+    return False
+
+
 def download_image(url, session=None):
-    url = checked_image_url(url)
+    current_url = checked_image_url(url)
     owned = session is None
     if owned:
         session = requests.Session()
         session.headers.update(gc.HEADERS)
-    response = None
+    redirects = 0
+    transient_retries = 0
     try:
-        response = session.get(url, headers={'Referer': 'https://mooc1.chaoxing.com/'},
-                               timeout=8, stream=True, allow_redirects=False)
-        if response.status_code != 200:
-            raise ValueError('image_http_error')
-        chunks, size = [], 0
-        for chunk in response.iter_content(64 * 1024):
-            size += len(chunk)
-            if size > MAX_IMAGE_BYTES:
-                raise ValueError('image_too_large')
-            chunks.append(chunk)
-        return b''.join(chunks)
+        while True:
+            response = None
+            try:
+                response = session.get(
+                    current_url,
+                    headers={'Referer': 'https://mooc1.chaoxing.com/'},
+                    timeout=8,
+                    stream=True,
+                    allow_redirects=False,
+                )
+                status = response.status_code
+                if status in _REDIRECT_STATUS_CODES:
+                    location = _get_redirect_location(response)
+                    if not location:
+                        raise ValueError(f'image_http_error:{status}')
+                    if redirects >= MAX_IMAGE_REDIRECTS:
+                        raise ValueError('too_many_image_redirects')
+                    if any(ord(c) <= 32 or ord(c) == 127 or c == chr(92) for c in location):
+                        raise ValueError('untrusted_image_redirect')
+                    next_url = urljoin(current_url, location)
+                    try:
+                        current_url = checked_image_url(next_url)
+                    except ValueError:
+                        raise ValueError('untrusted_image_redirect') from None
+                    redirects += 1
+                    continue
+
+                if status in _TRANSIENT_HTTP_STATUS_CODES and transient_retries < MAX_IMAGE_TRANSIENT_RETRIES:
+                    transient_retries += 1
+                    response.close()
+                    response = None
+                    time.sleep(_TRANSIENT_RETRY_DELAY_S)
+                    continue
+
+                if status != 200:
+                    raise ValueError(f'image_http_error:{status}')
+
+                chunks, size = [], 0
+                for chunk in response.iter_content(64 * 1024):
+                    size += len(chunk)
+                    if size > MAX_IMAGE_BYTES:
+                        raise ValueError('image_too_large')
+                    chunks.append(chunk)
+                return b''.join(chunks)
+            except Exception as exc:
+                if _is_transient_connection_error(exc) and transient_retries < MAX_IMAGE_TRANSIENT_RETRIES:
+                    transient_retries += 1
+                    if response is not None:
+                        response.close()
+                        response = None
+                    time.sleep(_TRANSIENT_RETRY_DELAY_S)
+                    continue
+                raise
+            finally:
+                if response is not None:
+                    response.close()
     finally:
-        if response is not None:
-            response.close()
         if owned:
             session.close()
 

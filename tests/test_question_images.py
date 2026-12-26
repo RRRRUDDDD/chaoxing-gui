@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from bs4 import BeautifulSoup
 from PIL import Image
+import requests
 
 from api import question_images as images
 from api.answer import CacheDAO
@@ -172,6 +173,125 @@ class ImageParsingBoundaryTests(unittest.TestCase):
         self.assertIn('A. ' + URL, q['options'])
         self.assertIn('answer12_0', q['answerField'])
         self.assertIn('answer12_1', q['answerField'])
+
+
+class DownloadImageRobustnessTests(unittest.TestCase):
+    def test_whitelisted_redirects_succeed_up_to_two_hops(self):
+        session = Mock()
+        hop1 = Mock(status_code=302, headers={'Location': 'https://photo.chaoxing.com/p/mid.png'})
+        hop2 = Mock(status_code=301, headers={'location': '/p/final.png?v=1'})
+        final = Mock(status_code=200, headers={})
+        final.iter_content.return_value = [b'png-bytes']
+        session.get.side_effect = [hop1, hop2, final]
+
+        data = images.download_image(URL, session)
+        self.assertEqual(data, b'png-bytes')
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(
+            [call.args[0] for call in session.get.call_args_list],
+            [URL, 'https://photo.chaoxing.com/p/mid.png', 'https://photo.chaoxing.com/p/final.png?v=1'],
+        )
+        for call in session.get.call_args_list:
+            self.assertFalse(call.kwargs['allow_redirects'])
+        hop1.close.assert_called_once()
+        hop2.close.assert_called_once()
+        final.close.assert_called_once()
+
+    def test_redirect_to_untrusted_host_is_rejected_without_following(self):
+        for bad_location in (
+            'https://127.0.0.1/secret.png',
+            'http://127.0.0.1/secret.png',
+            'https://evil.example/a.png',
+            '//evil.example/a.png',
+            'https://photo.chaoxing.com:8443/a.png',
+            'https://user:pw@photo.chaoxing.com/a.png',
+            'https://photo.chaoxing.com/a.png#frag',
+        ):
+            with self.subTest(location=bad_location):
+                session = Mock()
+                resp = Mock(status_code=302, headers={'Location': bad_location})
+                session.get.return_value = resp
+                with self.assertRaisesRegex(ValueError, 'untrusted_image_redirect'):
+                    images.download_image(URL, session)
+                self.assertEqual(session.get.call_count, 1)
+                self.assertFalse(session.get.call_args.kwargs['allow_redirects'])
+                resp.close.assert_called_once()
+
+    def test_more_than_two_redirects_is_rejected(self):
+        session = Mock()
+        r1 = Mock(status_code=302, headers={'Location': 'https://photo.chaoxing.com/1.png'})
+        r2 = Mock(status_code=302, headers={'Location': 'https://p.cldisk.com/2.png'})
+        r3 = Mock(status_code=302, headers={'Location': 'https://p.ananas.chaoxing.com/3.png'})
+        session.get.side_effect = [r1, r2, r3]
+
+        with self.assertRaisesRegex(ValueError, 'too_many_image_redirects'):
+            images.download_image(URL, session)
+        self.assertEqual(session.get.call_count, 3)
+        r1.close.assert_called_once()
+        r2.close.assert_called_once()
+        r3.close.assert_called_once()
+
+    def test_http_403_and_404_include_status_code_and_do_not_retry(self):
+        for status in (403, 404):
+            with self.subTest(status=status):
+                session = Mock()
+                resp = Mock(status_code=status, headers={})
+                session.get.return_value = resp
+                with patch.object(images.time, 'sleep') as sleep_mock:
+                    with self.assertRaisesRegex(ValueError, f'image_http_error:{status}'):
+                        images.download_image(URL, session)
+                self.assertEqual(session.get.call_count, 1)
+                sleep_mock.assert_not_called()
+                resp.close.assert_called_once()
+
+    def test_transient_503_retries_once_and_succeeds(self):
+        session = Mock()
+        r_503 = Mock(status_code=503, headers={})
+        r_200 = Mock(status_code=200, headers={})
+        r_200.iter_content.return_value = [b'recovered']
+        session.get.side_effect = [r_503, r_200]
+
+        with patch.object(images.time, 'sleep') as sleep_mock:
+            data = images.download_image(URL, session)
+        self.assertEqual(data, b'recovered')
+        self.assertEqual(session.get.call_count, 2)
+        sleep_mock.assert_called_once()
+        r_503.close.assert_called_once()
+        r_200.close.assert_called_once()
+
+    def test_transient_503_exhausted_reports_status_code(self):
+        session = Mock()
+        r1 = Mock(status_code=503, headers={})
+        r2 = Mock(status_code=503, headers={})
+        session.get.side_effect = [r1, r2]
+
+        with patch.object(images.time, 'sleep') as sleep_mock:
+            with self.assertRaisesRegex(ValueError, 'image_http_error:503'):
+                images.download_image(URL, session)
+        self.assertEqual(session.get.call_count, 2)
+        sleep_mock.assert_called_once()
+        r1.close.assert_called_once()
+        r2.close.assert_called_once()
+
+    def test_connection_reset_retries_once_but_ssl_error_does_not(self):
+        session = Mock()
+        r_ok = Mock(status_code=200, headers={})
+        r_ok.iter_content.return_value = [b'ok-after-reset']
+        session.get.side_effect = [ConnectionResetError('reset by peer'), r_ok]
+
+        with patch.object(images.time, 'sleep') as sleep_mock:
+            self.assertEqual(images.download_image(URL, session), b'ok-after-reset')
+        self.assertEqual(session.get.call_count, 2)
+        sleep_mock.assert_called_once()
+        r_ok.close.assert_called_once()
+
+        ssl_session = Mock()
+        ssl_session.get.side_effect = requests.exceptions.SSLError('bad cert')
+        with patch.object(images.time, 'sleep') as sleep_mock:
+            with self.assertRaises(requests.exceptions.SSLError):
+                images.download_image(URL, ssl_session)
+        self.assertEqual(ssl_session.get.call_count, 1)
+        sleep_mock.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

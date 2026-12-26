@@ -245,6 +245,131 @@ class TestAnswerValidationAndCorrectionRetry(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn("正确", msg2)
 
+        matching_q = {
+            "id": "m1",
+            "type": "matching",
+            "options": "第1组 1 苹果\n第1组 2 书\n第2组 A book\n第2组 B apple",
+        }
+        for variant in ("1:B;2:A", "1：B；2：A", "1->B\n2->A", "1-B; 2-A", "1—B；2—A"):
+            with self.subTest(variant=variant):
+                ok_m, _ = validate_question_answer(variant, matching_q)
+                self.assertTrue(ok_m)
+
+
+class TestVisionFallbackDeduplication(unittest.TestCase):
+    SAMPLE_PNG = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+    )
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db = AIDB(os.path.join(self.tmpdir.name, "ai.db"))
+        self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-deepseek"
+        cfg["platforms"][1]["apiKey"] = "sk-openai"
+        cfg["selectedVisionModel"] = "openai/gpt-6.2-sol"
+        cfg["selectedTextModels"] = ["openai/gpt-6.2-sol"]
+        cfg["engine"]["enabled"] = True
+        cfg["engine"]["enableVisionForImages"] = True
+        cfg["engine"]["autoSaveToBank"] = False
+        self.cfg.save(cfg)
+        self.engine = AIEngine(self.db, self.cfg)
+
+    def tearDown(self):
+        self.db.close()
+        self.tmpdir.cleanup()
+
+    def test_vision_validation_failure_with_same_single_model_limits_text_fallback_to_one_call(self):
+        calls = []
+
+        def fake_call(platform, model, messages, **kwargs):
+            has_images = any(isinstance(m, dict) and m.get("images") for m in messages)
+            calls.append((platform["id"], model["id"], has_images))
+            return ModelCallResult(content='{"answer":"无效答案"}', model_name=model["displayName"])
+
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            res = self.engine.answer_question(
+                {
+                    "title": "看图判断",
+                    "type": "judgement",
+                    "images": [self.SAMPLE_PNG],
+                },
+                allow_local=False,
+            )
+
+        self.assertFalse(res["ok"])
+        vision_calls = [c for c in calls if c[2]]
+        text_calls = [c for c in calls if not c[2]]
+        self.assertEqual(len(vision_calls), 3)  # 1 initial + 2 correction retries
+        self.assertEqual(len(text_calls), 1)    # capped to 1 text-only downgrade (max_correction_retries=0)
+        self.assertEqual(res["modelResponses"][0]["correctionRetries"], 0)
+
+    def test_vision_api_error_allows_full_same_model_text_fallback_with_correction_retries(self):
+        calls = []
+        text_outputs = iter([
+            ModelCallResult(content='{"answer":"先答错一次"}', model_name="GPT-6.2 Sol"),
+            ModelCallResult(content='{"answer":"正确"}', model_name="GPT-6.2 Sol"),
+        ])
+
+        def fake_call(platform, model, messages, **kwargs):
+            has_images = any(isinstance(m, dict) and m.get("images") for m in messages)
+            calls.append((platform["id"], model["id"], has_images))
+            if has_images:
+                raise ModelCallError("model does not support image input", status_code=400, retryable=False)
+            return next(text_outputs)
+
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            res = self.engine.answer_question(
+                {
+                    "title": "看图判断",
+                    "type": "judgement",
+                    "images": [self.SAMPLE_PNG],
+                },
+                allow_local=False,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["answer"], "正确")
+        self.assertEqual(res["source"], "ai")
+        vision_calls = [c for c in calls if c[2]]
+        text_calls = [c for c in calls if not c[2]]
+        self.assertEqual(len(vision_calls), 1)
+        self.assertEqual(len(text_calls), 2)  # full correction retries still active on API/capability error
+
+    def test_vision_validation_failure_excludes_failed_model_when_other_base_models_exist(self):
+        cfg = self.cfg.load()
+        cfg["selectedTextModels"] = ["openai/gpt-6.2-sol", "deepseek/deepseek-flash"]
+        self.cfg.save(cfg)
+
+        calls = []
+
+        def fake_call(platform, model, messages, **kwargs):
+            has_images = any(isinstance(m, dict) and m.get("images") for m in messages)
+            calls.append((platform["id"], model["id"], has_images))
+            if model["id"] == "openai/gpt-6.2-sol":
+                return ModelCallResult(content='{"answer":"无效答案"}', model_name=model["displayName"])
+            return ModelCallResult(content='{"answer":"正确"}', model_name=model["displayName"])
+
+        with patch("api.ai.engine.call_model", side_effect=fake_call):
+            res = self.engine.answer_question(
+                {
+                    "title": "看图判断",
+                    "type": "judgement",
+                    "images": [self.SAMPLE_PNG],
+                },
+                allow_local=False,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["answer"], "正确")
+        self.assertEqual(res["source"], "ai")
+        vision_calls = [c for c in calls if c[2]]
+        text_calls = [c for c in calls if not c[2]]
+        self.assertEqual(len(vision_calls), 3)
+        self.assertEqual(text_calls, [("deepseek", "deepseek/deepseek-flash", False)])
+
 
 class TestBatchAnsweringAndDynamicPrompt(unittest.TestCase):
     def setUp(self):

@@ -48,7 +48,7 @@ def collect_question_images(q_info: Dict[str, Any]) -> List[str]:
         try:
             images.extend(validate_images([x for x in raw_images if isinstance(x, str) and x.startswith("data:image/")]))
         except ValueError as exc:
-            logger.debug("AI 忽略无效图片列表: {}", exc)
+            logger.debug("AI 忽略无效图片列表: {}", redact(exc))
 
     urls: List[str] = []
     ctx = q_info.get("_image_context")
@@ -69,7 +69,7 @@ def collect_question_images(q_info: Dict[str, Any]) -> List[str]:
             raw_bytes = download_image(u)
             images.append(png_data_url(raw_bytes))
         except Exception as exc:
-            logger.debug("AI 下载题目图片跳过 ({}): {}", redact(u), exc)
+            logger.debug("AI 下载题目图片跳过 ({}): {}", redact(u), redact(exc))
     return images
 
 

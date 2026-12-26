@@ -106,12 +106,16 @@ def run_vision_model(
     retry_count: int,
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
     llm_caller: Callable[..., ModelCallResult] = call_model,
+    failure_info: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[str, str, str, List[Dict[str, Any]]]]:
     """Try answering an image question with the configured vision model.
 
     Returns (answer, display_model_name, reasoning, model_responses) on success, else None.
+    When `failure_info` is provided, populates failure `reason` ('validation_failed' or
+    'api_error'), `model_key` ((platform_id, model_id)), and `error` on failure.
     """
     v_plat, v_model = vision_pair
+    model_key = (v_plat["id"], v_model["id"])
     try:
         vres, answer, valid_ok, valid_err, corr_retries = call_model_with_correction(
             v_plat,
@@ -140,9 +144,22 @@ def run_vision_model(
                 }
             ]
             return answer, display_name, vres.reasoning, model_resp
+        if failure_info is not None:
+            failure_info.update({
+                "reason": "validation_failed",
+                "model_key": model_key,
+                "error": valid_err or "答案校验失败",
+            })
         logger.warning("AI 视觉模型回答未通过校验，回退文本模型: {}", valid_err)
     except Exception as exc:
-        logger.warning("AI 视觉模型直答失败，回退文本模型: {}", redact(exc))
+        err_text = redact(exc)
+        if failure_info is not None:
+            failure_info.update({
+                "reason": "api_error",
+                "model_key": model_key,
+                "error": err_text,
+            })
+        logger.warning("AI 视觉模型直答失败，回退文本模型: {}", err_text)
     return None
 
 
