@@ -262,10 +262,17 @@ function CoursesPageContent({
       navRef.current?.('/monitor');
       return;
     }
-    const result = await useTaskStore.getState().startTask(taskPayload, userInfo);
+    const willNavigate = Boolean(navRef.current);
+    const result = await useTaskStore.getState().startTask(taskPayload, userInfo, {
+      waitForDetailSubscription: willNavigate,
+    });
     if (result?.ok && result.taskId) {
       setSheetOpen(false);
-      navRef.current?.(`/monitor/${encodeURIComponent(result.taskId)}`);
+      if (navRef.current) {
+        navRef.current(`/monitor/${encodeURIComponent(result.taskId)}`);
+      } else if (willNavigate) {
+        useTaskStore.getState().ensurePolling();
+      }
     }
   };
 

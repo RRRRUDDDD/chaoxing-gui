@@ -159,6 +159,7 @@ const runtime = {
   pollInFlight: false,
   pollController: null,
   resyncDetailsAfterRound: false,
+  detailSeenForGeneration: false,
   listenersAttached: false,
   recoveryController: null,
   recoveryPromise: null,
@@ -490,7 +491,14 @@ export const useTaskStore = create((set, get) => {
   return {
     ...createInitialTaskState(),
 
-    attachTask(taskId, { username, taskType = null, persist = true, startPolling = true, initialStatus = 'running' } = {}) {
+    attachTask(taskId, {
+      username,
+      taskType = null,
+      persist = true,
+      startPolling = true,
+      waitForDetailSubscription = false,
+      initialStatus = 'running',
+    } = {}) {
       if (!validTaskId(taskId)) {
         throw new Error('服务返回的任务 ID 无效');
       }
@@ -501,6 +509,7 @@ export const useTaskStore = create((set, get) => {
 
       if (!isSameTask) {
         runtime.generation += 1;
+        runtime.detailSeenForGeneration = get().detailSubscribed;
         stopPollingLoop();
         abortController(runtime.recoveryController);
         runtime.recoveryController = null;
@@ -568,15 +577,32 @@ export const useTaskStore = create((set, get) => {
         });
       }
 
-      if (startPolling && !runtime.pollInFlight && needsPolling(get())) {
+      const shouldStartNow = startPolling
+        && (!waitForDetailSubscription || get().detailSubscribed || runtime.detailSeenForGeneration);
+      if (shouldStartNow && !runtime.pollInFlight && needsPolling(get())) {
         void runPollRound(gen);
+      }
+    },
+
+    ensurePolling() {
+      const state = get();
+      if (!runtime.pollInFlight && runtime.pollTimer === null && needsPolling(state)) {
+        void runPollRound(runtime.generation);
       }
     },
 
     setDetailSubscription(subscribed) {
       const next = Boolean(subscribed);
+      if (next) {
+        runtime.detailSeenForGeneration = true;
+      }
       const prev = get();
-      if (prev.detailSubscribed === next) return;
+      if (prev.detailSubscribed === next) {
+        if (next && !runtime.pollInFlight && runtime.pollTimer === null && needsPolling(prev)) {
+          void runPollRound(runtime.generation);
+        }
+        return;
+      }
 
       patchState({ detailSubscribed: next });
       const state = get();
@@ -605,7 +631,12 @@ export const useTaskStore = create((set, get) => {
       }
     },
 
-    async recoverActiveTask(usernameOrUser, { signal, taskId: explicitTaskId, credentials } = {}) {
+    async recoverActiveTask(usernameOrUser, {
+      signal,
+      taskId: explicitTaskId,
+      credentials,
+      waitForDetailSubscription = false,
+    } = {}) {
       const creds = normalizeUserCredentials(usernameOrUser, credentials);
       const username = creds.username;
       if (!username) {
@@ -654,6 +685,7 @@ export const useTaskStore = create((set, get) => {
         const isSameTask = get().taskId === targetTaskId && get().username === username;
         if (!isSameTask) {
           runtime.generation += 1;
+          runtime.detailSeenForGeneration = get().detailSubscribed;
         }
         const generation = runtime.generation;
         const isCurrent = () => generation === runtime.generation
@@ -719,7 +751,10 @@ export const useTaskStore = create((set, get) => {
             }),
           }));
 
-          if (needsPolling(get())) {
+          const shouldStartNow = !waitForDetailSubscription
+            || get().detailSubscribed
+            || runtime.detailSeenForGeneration;
+          if (shouldStartNow && needsPolling(get())) {
             void runPollRound(generation);
           }
 
@@ -785,7 +820,13 @@ export const useTaskStore = create((set, get) => {
       return run;
     },
 
-    async adoptExistingTask(existingTaskId, usernameOrUser, { resume = true, persist = true, signal, credentials } = {}) {
+    async adoptExistingTask(existingTaskId, usernameOrUser, {
+      resume = true,
+      persist = true,
+      signal,
+      credentials,
+      waitForDetailSubscription = false,
+    } = {}) {
       if (!validTaskId(existingTaskId)) {
         throw new Error('服务返回的任务 ID 无效');
       }
@@ -796,11 +837,16 @@ export const useTaskStore = create((set, get) => {
         username,
         persist,
         startPolling: !resume,
+        waitForDetailSubscription,
         initialStatus: resume ? 'checking' : 'running',
       });
 
       if (resume && username) {
-        return get().recoverActiveTask(creds, { taskId: existingTaskId, signal });
+        return get().recoverActiveTask(creds, {
+          taskId: existingTaskId,
+          signal,
+          waitForDetailSubscription,
+        });
       }
       return { recovered: true, taskId: existingTaskId, status: get().status };
     },
@@ -1076,7 +1122,7 @@ export const useTaskStore = create((set, get) => {
       patchState({ taskNotice: typeof message === 'string' ? message : '' });
     },
 
-    async startTask(settings, userInfo) {
+    async startTask(settings, userInfo, { waitForDetailSubscription = false } = {}) {
       const hasDirectUrls = (settings?.task_type === 'read_time'
         || settings?.task_type === 'homework'
         || settings?.task_type === 'homework_list')
@@ -1130,6 +1176,7 @@ export const useTaskStore = create((set, get) => {
           taskType: settings.task_type || 'study',
           persist: true,
           startPolling: true,
+          waitForDetailSubscription,
         });
         return { ok: true, taskId: nextTaskId };
       } catch (error) {
@@ -1144,6 +1191,7 @@ export const useTaskStore = create((set, get) => {
           await get().adoptExistingTask(existingTaskId, userInfo, {
             resume: true,
             persist: true,
+            waitForDetailSubscription,
           });
           return { ok: true, taskId: existingTaskId, adopted: true };
         }
@@ -1163,6 +1211,7 @@ export const useTaskStore = create((set, get) => {
 
     abortInFlightForLogout() {
       runtime.generation += 1;
+      runtime.detailSeenForGeneration = get().detailSubscribed;
       runtime.starting = false;
       stopPollingLoop();
       abortController(runtime.recoveryController);
@@ -1182,6 +1231,7 @@ export const useTaskStore = create((set, get) => {
 
     resetForLogout() {
       runtime.generation += 1;
+      runtime.detailSeenForGeneration = false;
       runtime.starting = false;
       stopPollingLoop();
       abortController(runtime.recoveryController);

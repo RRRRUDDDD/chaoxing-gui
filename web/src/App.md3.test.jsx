@@ -144,8 +144,16 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
       }
       if (url === '/config') return ok({});
       if (url === '/start') return ok({ task_id: 'md3-task-1' });
-      if (url === '/task/md3-task-1/face-verify') return ok({ state: 'skipped' });
-      if (url === '/task/md3-task-1/cancel-shutdown') return ok({ state: 'cancelled' });
+      if (url === '/task/md3-task-1/face-verify') {
+        const next = { ...taskPayload };
+        delete next.pending_face_verify;
+        taskPayload = next;
+        return ok({ state: 'skipped' });
+      }
+      if (url === '/task/md3-task-1/cancel-shutdown') {
+        taskPayload = { ...taskPayload, shutdown_on_complete: false, shutdown: { state: 'cancelled' } };
+        return ok({ state: 'cancelled' });
+      }
       throw new Error(`Unexpected POST ${url}`);
     });
 
@@ -258,9 +266,9 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
   it('satisfies every selector and lifecycle contract required by desktop/scripts/p3-smoke.mjs at 1200x800', async () => {
     mockDesktopViewport(1200);
     let missingTask = false;
-    let configWrites = 0;
+    const counts = { start: 0, status: 0, logs: 0, after: [], configWrites: 0 };
 
-    api.get.mockImplementation(async (url) => {
+    api.get.mockImplementation(async (url, options) => {
       if (url === '/config') {
         return ok({
           selectedCoursesByAccount: { 'p2-fixture': ['p2-c1'] },
@@ -271,16 +279,37 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
         throw { response: { status: 404, data: { status: false, msg: '任务不存在' } } };
       }
       if (url === '/task/p2-existing-task') {
-        return ok({ status: 'completed', progress: 1, total: 1 });
+        counts.status += 1;
+        const terminal = counts.status > 1;
+        return ok({
+          status: terminal ? 'completed' : 'running',
+          progress: terminal ? 1 : 0,
+          total: 1,
+          stats: { completed_chapters: terminal ? 1 : 0, total_chapters: 1 },
+          start_time: 1700000000,
+        });
       }
       if (url === '/task/p2-existing-task/details') {
-        return ok({ courses: [] });
+        return ok({
+          courses: [{
+            id: 'p2-c1',
+            title: 'P2 测试课程一',
+            status: 'completed',
+            chapters: [{ id: 'chapter-1', title: '测试章节', status: 'completed' }],
+          }],
+        });
       }
       if (url === '/logs/p2-existing-task') {
-        return logPage([
-          { seq: 1, timestamp: 1, level: 'info', message: 'P2 唯一日志一' },
-          { seq: 2, timestamp: 2, level: 'info', message: 'P2 终态日志二' },
-        ], 2);
+        counts.logs += 1;
+        counts.after.push(Number(options?.params?.after ?? 0));
+        if (counts.logs === 2) {
+          throw { response: { status: 500, data: { status: false, msg: 'P2 final logs retry' } } };
+        }
+        const logs = [{ seq: 1, timestamp: 1700000000, level: 'info', message: 'P2 唯一日志一' }];
+        if (counts.logs >= 3) {
+          logs.push({ seq: 2, timestamp: 1700000001, level: 'success', message: 'P2 终态日志二' });
+        }
+        return logPage(logs, logs[logs.length - 1].seq);
       }
       throw new Error(`Unexpected GET ${url}`);
     });
@@ -294,15 +323,16 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
         ]);
       }
       if (url === '/config') {
-        configWrites += 1;
+        counts.configWrites += 1;
         return ok({});
       }
       if (url === '/start') {
+        counts.start += 1;
         throw { response: { status: 409, data: { status: false, data: { task_id: 'p2-existing-task' } } } };
       }
       if (url === '/task/p2-existing-task/resume') {
         if (missingTask) throw { response: { status: 404, data: { status: false, msg: '任务不存在' } } };
-        return ok({ task_id: 'p2-existing-task', status: 'completed' });
+        return ok({ task_id: 'p2-existing-task', status: counts.status > 1 ? 'completed' : 'running' });
       }
       throw new Error(`Unexpected POST ${url}`);
     });
@@ -321,22 +351,26 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
 
     fireEvent.change(screen.getByLabelText('未开放章节处理'), { target: { value: 'continue' } });
     await screen.findByText(configSavedMessage);
-    expect(configWrites).toBe(1);
+    expect(counts.configWrites).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
 
-    // 3. 409 adoption -> visible taskId + role="log" containing exact log lines
+    // 3. 409 adoption -> visible taskId + role="log" retries terminal 500 and receives exact log lines
     await screen.findByText('p2-existing-task');
     const logContainer = await screen.findByRole(logRole);
-    await within(logContainer).findByText('P2 终态日志二');
+    await within(logContainer).findByText('P2 终态日志二', {}, { timeout: 8000 });
     expect(within(logContainer).getAllByText('P2 唯一日志一')).toHaveLength(1);
+    expect(counts.start).toBe(1);
+    expect(counts.configWrites).toBe(1);
+    expect(counts.after.slice(0, 3)).toEqual([0, 1, 1]);
     expect((await sessionStore.read()).activeTask?.taskId).toBe('p2-existing-task');
 
     // 4. Reload restores activeTask
     view.unmount();
     const restoredView = render(<App />);
     await screen.findByText('p2-existing-task');
-    await within(await screen.findByRole(logRole)).findByText('P2 终态日志二');
+    await within(await screen.findByRole(logRole)).findByText('P2 终态日志二', {}, { timeout: 5000 });
+    expect(counts.start).toBe(1);
 
     // 5. Reload with 404 clears activeTask and surfaces expiredTaskMessage
     restoredView.unmount();
@@ -347,5 +381,5 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
       expect((await sessionStore.read()).activeTask).toBeNull();
     });
     expect((await sessionStore.read()).login?.username).toBe('p2-fixture');
-  }, 15000);
+  }, 20000);
 });

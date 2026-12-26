@@ -48,9 +48,16 @@ export function LoginPage({ onLoginSuccess }) {
     }
     const result = await useSessionStore.getState().setAuthenticatedUser(nextUser, { persist: false });
     if (!result) return;
-    const recovered = await useTaskStore.getState().recoverActiveTask(nextUser);
+    const willNavigate = Boolean(navRef.current);
+    const recovered = await useTaskStore.getState().recoverActiveTask(nextUser, {
+      waitForDetailSubscription: willNavigate,
+    });
     if (recovered?.recovered && recovered.taskId) {
-      navRef.current?.(`/monitor/${encodeURIComponent(recovered.taskId)}`, { replace: true });
+      if (navRef.current) {
+        navRef.current(`/monitor/${encodeURIComponent(recovered.taskId)}`, { replace: true });
+      } else if (willNavigate) {
+        useTaskStore.getState().ensurePolling();
+      }
     } else {
       navRef.current?.('/courses', { replace: true });
     }

@@ -41,7 +41,10 @@ function AppRouterContent({ queryClient, initialSearch }) {
       : null;
 
     if (validTaskId(restoredTaskId)) {
-      const recoveryPromise = taskStore.recoverActiveTask(nextUser, { taskId: restoredTaskId });
+      const recoveryPromise = taskStore.recoverActiveTask(nextUser, {
+        taskId: restoredTaskId,
+        waitForDetailSubscription: true,
+      });
       navigateRef.current(`/monitor/${encodeURIComponent(restoredTaskId)}`, { replace: true });
       const outcome = await recoveryPromise;
       if (

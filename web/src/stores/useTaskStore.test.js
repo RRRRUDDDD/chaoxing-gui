@@ -356,6 +356,76 @@ describe('useTaskStore (singleton TaskEngine)', () => {
     expect(api.get).toHaveBeenCalledWith('/task/existing-409', expect.any(Object));
   });
 
+  it('waits for monitor detail subscription before round 1 when waitForDetailSubscription is set, and falls back via ensurePolling', async () => {
+    let statusCalls = 0;
+    let logCalls = 0;
+    const afterCursors = [];
+
+    api.post.mockResolvedValue(ok({ task_id: 'p2-existing-task', status: 'running', task_type: 'study' }));
+    api.get.mockImplementation((url, options) => {
+      if (url === '/task/p2-existing-task') {
+        statusCalls += 1;
+        return Promise.resolve(ok({ status: statusCalls > 1 ? 'completed' : 'running', progress: statusCalls > 1 ? 1 : 0, total: 1 }));
+      }
+      if (url === '/task/p2-existing-task/details') {
+        return Promise.resolve(ok({ courses: [] }));
+      }
+      if (url === '/logs/p2-existing-task') {
+        logCalls += 1;
+        afterCursors.push(options?.params?.after ?? 0);
+        if (logCalls === 2) {
+          return Promise.reject({ response: { status: 500, data: { msg: 'P2 final logs retry' } } });
+        }
+        const rows = [{ seq: 1, message: 'P2 唯一日志一' }];
+        if (logCalls >= 3) rows.push({ seq: 2, message: 'P2 终态日志二' });
+        return Promise.resolve(logPage(rows, rows[rows.length - 1].seq));
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    // Adopt while still on /courses (detailSubscribed === false) -> must not burn status round 1 prematurely
+    await useTaskStore.getState().adoptExistingTask('p2-existing-task', 'alice', {
+      waitForDetailSubscription: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.get).not.toHaveBeenCalled();
+
+    // Monitor mounts and subscribes -> round 1 includes status + details + logs(after=0)
+    useTaskStore.getState().setDetailSubscription(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls).toBe(1);
+    expect(logCalls).toBe(1);
+    expect(useTaskStore.getState().logs.map((l) => l.message)).toEqual(['P2 唯一日志一']);
+
+    // Round 2 (2s): status becomes completed, logs(after=1) returns 500 -> stays open for retry
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(statusCalls).toBe(2);
+    expect(logCalls).toBe(2);
+    expect(useTaskStore.getState().finalLogsReady).toBe(false);
+
+    // Round 3 (2s backoff): logs(after=1) succeeds with seq 2 and stops cleanly
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(logCalls).toBe(3);
+    expect(afterCursors).toEqual([0, 1, 1]);
+    expect(useTaskStore.getState().finalLogsReady).toBe(true);
+    expect(useTaskStore.getState().logs.map((l) => l.message)).toEqual(['P2 唯一日志一', 'P2 终态日志二']);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Fallback: if caller navigated away before monitor mounted, ensurePolling kicks off cruise polling
+    useTaskStore.getState().setDetailSubscription(false);
+    api.get.mockClear();
+    api.get.mockResolvedValue(ok({ status: 'running', progress: 0, total: 1 }));
+    useTaskStore.getState().attachTask('fallback-task', {
+      username: 'alice',
+      waitForDetailSubscription: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.get).not.toHaveBeenCalled();
+    useTaskStore.getState().ensurePolling();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.get).toHaveBeenCalledWith('/task/fallback-task', expect.any(Object));
+  });
+
   it('recovers stored activeTask single-flight and cleans up storage on 404 with expiredTaskMessage', async () => {
     sessionStore.read.mockResolvedValue({
       version: 1,
