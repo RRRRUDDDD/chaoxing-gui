@@ -29,7 +29,15 @@ pub const DEFAULT_RELEASE_PAGE_URL: &str =
 /// Minimum and maximum backoff window when GitHub API reports rate limiting.
 const MIN_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(60);
 const DEFAULT_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(600);
-const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(3600);
+/// Escalating persisted backoff ladder for consecutive 403/429 hits:
+/// 1st hit -> 1h, 2nd consecutive hit -> 12h (exceeds 6h startup cooldown),
+/// 3rd+ consecutive hit -> 24h (spans multiple startup cooldown cycles).
+const RATE_LIMIT_BACKOFF_STEPS_SECS: [u64; 3] = [
+    60 * 60,      // 1 hour
+    12 * 60 * 60, // 12 hours
+    24 * 60 * 60, // 24 hours
+];
+const MAX_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Persistent disk cache filename stored in the preferences directory (sibling
 /// of `data/`, never inside `data/` so legacy migration stays unaffected).
@@ -125,6 +133,8 @@ struct PersistedUpdateCache {
     #[serde(default)]
     rate_limited_until_unix: Option<u64>,
     #[serde(default)]
+    rate_limit_streak: u32,
+    #[serde(default)]
     latest_release: Option<GitHubRelease>,
     #[serde(default)]
     latest_version: Option<String>,
@@ -143,6 +153,7 @@ struct ApiCache {
     checked_at_unix: Option<u64>,
     rate_limited_until: Option<Instant>,
     rate_limited_until_unix: Option<u64>,
+    rate_limit_streak: u32,
     latest_version: Option<String>,
     latest_info: Option<UpdateInfo>,
     last_check_monotonic: Option<Instant>,
@@ -161,11 +172,17 @@ impl ApiCache {
                 let remaining = (until_unix - now_unix).min(MAX_RATE_LIMIT_BACKOFF.as_secs());
                 (
                     Some(Instant::now() + Duration::from_secs(remaining)),
-                    Some(until_unix),
+                    Some(now_unix.saturating_add(remaining)),
                 )
             }
             _ => (None, None),
         };
+        // Legacy caches created before `rate_limit_streak` existed only stored
+        // `rate_limited_until_unix`; preserve a streak of at least 1 so the next
+        // consecutive 403 escalates past the 6h startup cooldown immediately.
+        let rate_limit_streak = persisted
+            .rate_limit_streak
+            .max(u32::from(persisted.rate_limited_until_unix.is_some()));
         Self {
             endpoint: persisted.endpoint,
             etag: persisted.etag,
@@ -173,6 +190,7 @@ impl ApiCache {
             checked_at_unix: persisted.checked_at_unix,
             rate_limited_until,
             rate_limited_until_unix,
+            rate_limit_streak,
             latest_version: persisted.latest_version,
             latest_info: persisted.latest_info,
             ..Self::default()
@@ -186,6 +204,7 @@ impl ApiCache {
             etag: self.etag.clone(),
             checked_at_unix: self.checked_at_unix,
             rate_limited_until_unix: self.rate_limited_until_unix,
+            rate_limit_streak: self.rate_limit_streak,
             latest_release: self.release.clone(),
             latest_version: self.latest_version.clone(),
             latest_info: self.latest_info.clone(),
@@ -267,7 +286,7 @@ impl UpdaterState {
 
     fn cached_api_entry(&self, endpoint: &str) -> (Option<String>, Option<GitHubRelease>) {
         let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.endpoint.is_empty() && guard.endpoint != endpoint {
+        if guard.endpoint != endpoint {
             return (None, None);
         }
         (guard.etag.clone(), guard.release.clone())
@@ -276,18 +295,50 @@ impl UpdaterState {
     fn store_api_release(&self, endpoint: &str, etag: Option<String>, release: GitHubRelease) {
         let snapshot = {
             let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.endpoint.is_empty() && guard.endpoint != endpoint {
+                guard.latest_version = None;
+                guard.latest_info = None;
+                guard.checked_at_unix = None;
+            }
             guard.endpoint = endpoint.to_string();
             guard.etag = etag;
             guard.release = Some(release);
             guard.rate_limited_until = None;
             guard.rate_limited_until_unix = None;
+            guard.rate_limit_streak = 0;
             guard.to_persisted()
         };
         self.persist_snapshot(&snapshot);
     }
 
-    fn mark_api_rate_limited(&self, endpoint: &str, backoff: Duration) {
+    fn record_api_not_modified(&self, endpoint: &str, etag: Option<String>) {
         let snapshot = {
+            let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.endpoint != endpoint {
+                return;
+            }
+            let mut changed = guard.rate_limited_until.is_some()
+                || guard.rate_limited_until_unix.is_some()
+                || guard.rate_limit_streak > 0;
+            if let Some(new_etag) = etag {
+                if guard.etag.as_deref() != Some(new_etag.as_str()) {
+                    guard.etag = Some(new_etag);
+                    changed = true;
+                }
+            }
+            guard.rate_limited_until = None;
+            guard.rate_limited_until_unix = None;
+            guard.rate_limit_streak = 0;
+            if !changed {
+                return;
+            }
+            guard.to_persisted()
+        };
+        self.persist_snapshot(&snapshot);
+    }
+
+    fn mark_api_rate_limited(&self, endpoint: &str, server_hint: Duration) -> (u32, Duration) {
+        let (streak, backoff, snapshot) = {
             let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
             if guard.endpoint.is_empty() || guard.endpoint == endpoint {
                 guard.endpoint = endpoint.to_string();
@@ -298,22 +349,29 @@ impl UpdaterState {
                 guard.latest_version = None;
                 guard.latest_info = None;
                 guard.checked_at_unix = None;
+                guard.rate_limit_streak = 0;
             }
+            let streak = guard.rate_limit_streak.saturating_add(1);
+            let backoff = escalated_rate_limit_backoff(server_hint, streak);
+            guard.rate_limit_streak = streak;
             guard.rate_limited_until = Some(Instant::now() + backoff);
             guard.rate_limited_until_unix = Some(now_unix_secs().saturating_add(backoff.as_secs()));
-            guard.to_persisted()
+            (streak, backoff, guard.to_persisted())
         };
         self.persist_snapshot(&snapshot);
+        (streak, backoff)
     }
 
-    fn is_api_rate_limited(&self, endpoint: &str) -> bool {
+    fn api_rate_limit_remaining_secs(&self, endpoint: &str) -> Option<u64> {
         let guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.endpoint.is_empty() && guard.endpoint != endpoint {
-            return false;
+        if guard.endpoint != endpoint {
+            return None;
         }
         guard
             .rate_limited_until
-            .is_some_and(|until| Instant::now() < until)
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .filter(|remaining| !remaining.is_zero())
+            .map(|remaining| remaining.as_secs().max(1))
     }
 
     fn record_check_success(
@@ -326,6 +384,13 @@ impl UpdaterState {
     ) {
         let snapshot = {
             let mut guard = self.api_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.endpoint.is_empty() && guard.endpoint != endpoint {
+                guard.etag = None;
+                guard.release = None;
+                guard.rate_limited_until = None;
+                guard.rate_limited_until_unix = None;
+                guard.rate_limit_streak = 0;
+            }
             guard.endpoint = endpoint.to_string();
             guard.checked_at_unix = Some(now_unix_secs());
             guard.latest_version = Some(latest_version);
@@ -791,6 +856,10 @@ pub fn fetch_latest(
     fetch_latest_with_force(state, updater_state, false)
 }
 
+fn resolve_web_releases_base(endpoint: &str) -> Option<&'static str> {
+    (endpoint == GITHUB_API_LATEST).then_some(GITHUB_WEB_RELEASES_BASE)
+}
+
 /// Fetch the latest release info with optional `force` bypass of the startup
 /// cooldown. Even when `force == true`, persisted `ETag` (`If-None-Match`) and
 /// rate-limit backoff deadlines are honored.
@@ -800,7 +869,7 @@ pub fn fetch_latest_with_force(
     force: bool,
 ) -> Result<Option<UpdateInfo>, String> {
     let endpoint = resolve_update_endpoint();
-    let fallback_base = (endpoint == GITHUB_API_LATEST).then_some(GITHUB_WEB_RELEASES_BASE);
+    let fallback_base = resolve_web_releases_base(&endpoint);
     let install_mode = detect_install_mode();
     let result = fetch_latest_checked(
         &endpoint,
@@ -880,6 +949,16 @@ enum ApiFetchError {
     Fatal(String),
 }
 
+fn escalated_rate_limit_backoff(server_hint: Duration, consecutive_hits: u32) -> Duration {
+    let idx = consecutive_hits
+        .saturating_sub(1)
+        .min((RATE_LIMIT_BACKOFF_STEPS_SECS.len() - 1) as u32) as usize;
+    let step = Duration::from_secs(RATE_LIMIT_BACKOFF_STEPS_SECS[idx]);
+    server_hint
+        .max(step)
+        .clamp(MIN_RATE_LIMIT_BACKOFF, MAX_RATE_LIMIT_BACKOFF)
+}
+
 fn parse_rate_limit_backoff(response: &ureq::Response) -> Duration {
     if let Some(retry_after) = response
         .header("retry-after")
@@ -925,7 +1004,15 @@ where
     match request.call() {
         Ok(response) => {
             if response.status() == 304 {
+                let response_etag = response
+                    .header("etag")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string);
                 if let Some((_, Some(release))) = cached {
+                    if let Some(state) = updater_state {
+                        state.record_api_not_modified(endpoint, response_etag);
+                    }
                     log("[updater] GitHub API returned 304 Not Modified; reusing cached metadata");
                     return Ok(release);
                 }
@@ -959,9 +1046,13 @@ where
                     .header("x-ratelimit-remaining")
                     .map(str::trim)
                     .is_some_and(|v| v == "0");
-                let backoff = parse_rate_limit_backoff(&response);
+                let server_hint = parse_rate_limit_backoff(&response);
                 if let Some(state) = updater_state {
-                    state.mark_api_rate_limited(endpoint, backoff);
+                    let (streak, backoff) = state.mark_api_rate_limited(endpoint, server_hint);
+                    log(&format!(
+                        "[updater] GitHub API rate-limited (HTTP {status}; streak={streak}, backoff={}s)",
+                        backoff.as_secs()
+                    ));
                 }
                 let message = if remaining_zero || status == 429 {
                     format!("GitHub API 触发频率限制 (HTTP {status})")
@@ -1769,8 +1860,12 @@ where
     let agent = updater_agent()?;
 
     if let Some(base) = web_releases_base {
-        if updater_state.is_some_and(|s| s.is_api_rate_limited(endpoint)) {
-            log("[updater] GitHub API is rate-limited in this session; using web release fallback");
+        if let Some(remaining_secs) =
+            updater_state.and_then(|s| s.api_rate_limit_remaining_secs(endpoint))
+        {
+            log(&format!(
+                "[updater] GitHub API is in persisted rate-limit backoff ({remaining_secs}s remaining); using web release fallback"
+            ));
             let result = fetch_latest_from_web_releases(
                 &agent,
                 base,
@@ -3376,5 +3471,523 @@ mod tests {
             1,
             "concurrent/rapid duplicate checks must coalesce into a single API call"
         );
+    }
+
+    fn read_persisted_cache_file(cache_dir: &Path) -> PersistedUpdateCache {
+        let raw = std::fs::read(cache_dir.join(UPDATE_CACHE_FILE)).expect("read update-cache.json");
+        serde_json::from_slice(&raw).expect("parse update-cache.json")
+    }
+
+    fn write_persisted_cache_file(cache_dir: &Path, snapshot: &PersistedUpdateCache) {
+        crate::session_store::write_atomic(&cache_dir.join(UPDATE_CACHE_FILE), snapshot)
+            .expect("write update-cache.json");
+    }
+
+    #[test]
+    fn escalated_rate_limit_backoff_steps_and_clamping() {
+        let hint_short = Duration::from_secs(300);
+        let hint_two_hours = Duration::from_secs(2 * 3600);
+        let hint_huge = Duration::from_secs(48 * 3600);
+
+        // 1st hit: 1h floor, or larger server hint if present
+        assert_eq!(
+            escalated_rate_limit_backoff(hint_short, 1),
+            Duration::from_secs(3600)
+        );
+        assert_eq!(
+            escalated_rate_limit_backoff(hint_two_hours, 1),
+            Duration::from_secs(2 * 3600)
+        );
+
+        // 2nd consecutive hit: 12h (exceeds 6h startup cooldown)
+        let second = escalated_rate_limit_backoff(hint_short, 2);
+        assert_eq!(second, Duration::from_secs(12 * 3600));
+        assert!(second.as_secs() > AUTO_CHECK_COOLDOWN_SECS);
+
+        // 3rd+ consecutive hits: 24h cap
+        assert_eq!(
+            escalated_rate_limit_backoff(hint_short, 3),
+            Duration::from_secs(24 * 3600)
+        );
+        assert_eq!(
+            escalated_rate_limit_backoff(hint_short, 10),
+            MAX_RATE_LIMIT_BACKOFF
+        );
+        assert_eq!(
+            escalated_rate_limit_backoff(hint_huge, 1),
+            MAX_RATE_LIMIT_BACKOFF
+        );
+    }
+
+    #[test]
+    fn consecutive_403_escalates_persisted_backoff_across_restarts_and_skips_api_past_cooldown() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "2".repeat(64);
+        let cache_dir = unique_temp_dir("escalating-403");
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::status(403, "rate limited")
+                .with_header("X-RateLimit-Remaining", "0")
+                .with_header("Retry-After", "300"),
+        );
+        let api_server = MockServer::start(api_routes);
+        let endpoint = api_server.url("/releases/latest");
+
+        let mut web_routes = HashMap::new();
+        web_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::redirect("/releases/tag/v9.9.0"),
+        );
+        web_routes.insert(
+            "/releases/tag/v9.9.0".to_string(),
+            MockResponse::html(
+                r#"<html><body><div class="markdown-body"><p>Escalated fallback</p></div></body></html>"#,
+            ),
+        );
+        web_routes.insert(
+            "/releases/download/v9.9.0/SHA256SUMS.txt".to_string(),
+            MockResponse::text(format!("{expected_hash}  {installer_name}\n")),
+        );
+        let web_server = MockServer::start(web_routes);
+        let web_base = web_server.url("/releases");
+
+        // Hit 1: cold start hits 403 -> streak=1, ~1h persisted backoff, recovers via Web.
+        let now_before_1 = now_unix_secs();
+        let state1 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let res1 = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "1.5.1",
+            InstallMode::Nsis,
+            &state1,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("hit 1 falls back to web")
+        .expect("update available");
+        assert_eq!(res1.version, "9.9.0");
+        assert_eq!(api_server.request_count(), 1);
+
+        let mut snap1 = read_persisted_cache_file(&cache_dir);
+        assert_eq!(snap1.rate_limit_streak, 1);
+        let backoff1 = snap1
+            .rate_limited_until_unix
+            .expect("backoff deadline persisted")
+            .saturating_sub(now_before_1);
+        assert!(
+            (3590..=3660).contains(&backoff1),
+            "1st 403 should back off ~1h, got {backoff1}s"
+        );
+
+        // Simulate 1h backoff & 6h cooldown expiring before next restart.
+        snap1.rate_limited_until_unix = Some(now_unix_secs().saturating_sub(10));
+        snap1.checked_at_unix = Some(now_unix_secs().saturating_sub(AUTO_CHECK_COOLDOWN_SECS + 60));
+        write_persisted_cache_file(&cache_dir, &snap1);
+
+        // Hit 2: restart probes API again, hits 403 -> escalates to streak=2, ~12h backoff.
+        let now_before_2 = now_unix_secs();
+        let state2 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let res2 = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "1.5.1",
+            InstallMode::Nsis,
+            &state2,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("hit 2 falls back to web")
+        .expect("update available");
+        assert_eq!(res2.version, "9.9.0");
+        assert_eq!(api_server.request_count(), 2);
+
+        let mut snap2 = read_persisted_cache_file(&cache_dir);
+        assert_eq!(snap2.rate_limit_streak, 2);
+        let backoff2 = snap2
+            .rate_limited_until_unix
+            .expect("2nd backoff deadline persisted")
+            .saturating_sub(now_before_2);
+        assert!(
+            (12 * 3600 - 10..=12 * 3600 + 60).contains(&backoff2),
+            "2nd consecutive 403 should back off ~12h, got {backoff2}s"
+        );
+
+        // Simulate 6h startup cooldown elapsing while ~6h of the 12h backoff still remain.
+        let now_mid = now_unix_secs();
+        snap2.checked_at_unix = Some(now_mid.saturating_sub(AUTO_CHECK_COOLDOWN_SECS + 60));
+        snap2.rate_limited_until_unix = Some(now_mid + 6 * 3600);
+        write_persisted_cache_file(&cache_dir, &snap2);
+
+        // Restart past 6h cooldown must skip API directly and go straight to Web!
+        let state_mid = UpdaterState::new_with_cache_dir(&cache_dir);
+        let mut logs_mid = Vec::new();
+        let res_mid = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "9.9.0",
+            InstallMode::Nsis,
+            &state_mid,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |line| logs_mid.push(line.to_string()),
+        )
+        .expect("check during 12h backoff succeeds via web");
+        assert!(res_mid.is_none(), "current version 9.9.0 is up-to-date");
+        assert_eq!(
+            api_server.request_count(),
+            2,
+            "API must be skipped while inside persisted 12h backoff window"
+        );
+        assert!(
+            logs_mid
+                .iter()
+                .any(|l| l.contains("persisted rate-limit backoff")),
+            "expected persisted backoff log, got {logs_mid:?}"
+        );
+
+        // Simulate 12h backoff expiring -> Hit 3 escalates to streak=3, ~24h backoff.
+        let mut snap_mid = read_persisted_cache_file(&cache_dir);
+        assert_eq!(
+            snap_mid.rate_limit_streak, 2,
+            "web fallback must preserve rate_limit_streak"
+        );
+        snap_mid.rate_limited_until_unix = Some(now_unix_secs().saturating_sub(10));
+        snap_mid.checked_at_unix =
+            Some(now_unix_secs().saturating_sub(AUTO_CHECK_COOLDOWN_SECS + 60));
+        write_persisted_cache_file(&cache_dir, &snap_mid);
+
+        let now_before_3 = now_unix_secs();
+        let state3 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let _ = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "9.9.0",
+            InstallMode::Nsis,
+            &state3,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("hit 3 falls back to web");
+        assert_eq!(api_server.request_count(), 3);
+
+        let mut snap3 = read_persisted_cache_file(&cache_dir);
+        assert_eq!(snap3.rate_limit_streak, 3);
+        let backoff3 = snap3
+            .rate_limited_until_unix
+            .expect("3rd backoff deadline persisted")
+            .saturating_sub(now_before_3);
+        assert!(
+            (24 * 3600 - 10..=24 * 3600 + 60).contains(&backoff3),
+            "3rd consecutive 403 should back off ~24h, got {backoff3}s"
+        );
+
+        // Hit 4 after expiry stays capped at 24h.
+        snap3.rate_limited_until_unix = Some(now_unix_secs().saturating_sub(10));
+        snap3.checked_at_unix = Some(now_unix_secs().saturating_sub(AUTO_CHECK_COOLDOWN_SECS + 60));
+        write_persisted_cache_file(&cache_dir, &snap3);
+
+        let now_before_4 = now_unix_secs();
+        let state4 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let _ = fetch_latest_checked(
+            &endpoint,
+            Some(&web_base),
+            "9.9.0",
+            InstallMode::Nsis,
+            &state4,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("hit 4 falls back to web");
+        assert_eq!(api_server.request_count(), 4);
+
+        let snap4 = read_persisted_cache_file(&cache_dir);
+        assert_eq!(snap4.rate_limit_streak, 4);
+        let backoff4 = snap4
+            .rate_limited_until_unix
+            .expect("4th backoff deadline persisted")
+            .saturating_sub(now_before_4);
+        assert!(
+            (24 * 3600 - 10..=24 * 3600 + 60).contains(&backoff4),
+            "4th consecutive 403 must stay capped at ~24h, got {backoff4}s"
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn api_recovery_resets_rate_limit_streak_on_200_and_304() {
+        let installer_name = "chaoxing-gui-setup-9.9.0-windows-x64.exe";
+        let expected_hash = "3".repeat(64);
+        let cache_dir = unique_temp_dir("api-recovery-reset");
+
+        let mut asset_routes = HashMap::new();
+        asset_routes.insert(
+            "/SHA256SUMS.txt".to_string(),
+            MockResponse::text(format!("{expected_hash}  {installer_name}\n")),
+        );
+        let asset_server = MockServer::start(asset_routes);
+
+        let release_json = serde_json::json!({
+            "tag_name": "v9.9.0",
+            "html_url": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v9.9.0",
+            "body": "## Recovered Release",
+            "assets": [
+                {
+                    "name": installer_name,
+                    "browser_download_url": asset_server.url(&format!("/{installer_name}")),
+                    "size": 12345
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": asset_server.url("/SHA256SUMS.txt"),
+                    "size": 128
+                }
+            ]
+        })
+        .to_string();
+
+        let mut api_routes = HashMap::new();
+        api_routes.insert(
+            "/releases/latest".to_string(),
+            MockResponse::json(release_json).with_header("ETag", "\"v9.9.0-recover\""),
+        );
+        let api_server = MockServer::start(api_routes);
+        let endpoint = api_server.url("/releases/latest");
+
+        // Path A: 200 OK after an expired streak=2 resets streak to 0.
+        let seeded_200 = PersistedUpdateCache {
+            version: 1,
+            endpoint: endpoint.clone(),
+            rate_limited_until_unix: Some(now_unix_secs().saturating_sub(30)),
+            rate_limit_streak: 2,
+            ..PersistedUpdateCache::default()
+        };
+        write_persisted_cache_file(&cache_dir, &seeded_200);
+
+        let state_200 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let ok_200 = fetch_latest_checked(
+            &endpoint,
+            None,
+            "1.5.1",
+            InstallMode::Nsis,
+            &state_200,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("200 recovery succeeds")
+        .expect("update available");
+        assert_eq!(ok_200.version, "9.9.0");
+
+        let mut after_200 = read_persisted_cache_file(&cache_dir);
+        assert_eq!(after_200.rate_limit_streak, 0);
+        assert!(after_200.rate_limited_until_unix.is_none());
+        assert_eq!(after_200.etag.as_deref(), Some("\"v9.9.0-recover\""));
+
+        // Confirm a fresh 403 after reset starts back at streak=1 (1h), not 24h.
+        let (streak_after_reset, backoff_after_reset) =
+            state_200.mark_api_rate_limited(&endpoint, Duration::from_secs(300));
+        assert_eq!(streak_after_reset, 1);
+        assert_eq!(backoff_after_reset, Duration::from_secs(3600));
+
+        // Path B: 304 Not Modified with persisted ETag after an expired streak=2 also resets streak to 0.
+        after_200.rate_limit_streak = 2;
+        after_200.rate_limited_until_unix = Some(now_unix_secs().saturating_sub(30));
+        write_persisted_cache_file(&cache_dir, &after_200);
+
+        let state_304 = UpdaterState::new_with_cache_dir(&cache_dir);
+        let mut logs_304 = Vec::new();
+        let ok_304 = fetch_latest_checked(
+            &endpoint,
+            None,
+            "1.5.1",
+            InstallMode::Nsis,
+            &state_304,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |line| logs_304.push(line.to_string()),
+        )
+        .expect("304 recovery succeeds")
+        .expect("cached update returned");
+        assert_eq!(ok_304.version, "9.9.0");
+        assert!(
+            logs_304.iter().any(|l| l.contains("304 Not Modified")),
+            "expected 304 Not Modified log, got {logs_304:?}"
+        );
+
+        let after_304 = read_persisted_cache_file(&cache_dir);
+        assert_eq!(
+            after_304.rate_limit_streak, 0,
+            "304 Not Modified must reset consecutive rate-limit streak"
+        );
+        assert!(after_304.rate_limited_until_unix.is_none());
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn legacy_cache_without_streak_upgrades_and_clamps_clock_skew() {
+        let cache_dir = unique_temp_dir("legacy-cache-upgrade");
+        let now = now_unix_secs();
+
+        // 1. Legacy v1 cache without `rate_limit_streak` preserves streak >= 1.
+        let legacy_json = serde_json::json!({
+            "version": 1,
+            "endpoint": GITHUB_API_LATEST,
+            "rate_limited_until_unix": now.saturating_sub(120)
+        });
+        std::fs::write(
+            cache_dir.join(UPDATE_CACHE_FILE),
+            serde_json::to_vec(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let state_legacy = UpdaterState::new_with_cache_dir(&cache_dir);
+        assert!(
+            state_legacy
+                .api_rate_limit_remaining_secs(GITHUB_API_LATEST)
+                .is_none(),
+            "expired legacy deadline should allow a fresh probe"
+        );
+        let (next_streak, next_backoff) =
+            state_legacy.mark_api_rate_limited(GITHUB_API_LATEST, Duration::from_secs(300));
+        assert_eq!(next_streak, 2);
+        assert_eq!(next_backoff, Duration::from_secs(12 * 3600));
+
+        // 2. Clock-skewed future timestamp is clamped to MAX_RATE_LIMIT_BACKOFF (24h).
+        let skewed_json = serde_json::json!({
+            "version": 1,
+            "endpoint": GITHUB_API_LATEST,
+            "rate_limited_until_unix": now + 10 * 24 * 3600,
+            "rate_limit_streak": 3
+        });
+        std::fs::write(
+            cache_dir.join(UPDATE_CACHE_FILE),
+            serde_json::to_vec(&skewed_json).unwrap(),
+        )
+        .unwrap();
+
+        let state_skew = UpdaterState::new_with_cache_dir(&cache_dir);
+        let remaining = state_skew
+            .api_rate_limit_remaining_secs(GITHUB_API_LATEST)
+            .expect("future deadline should be active");
+        assert!(
+            remaining <= MAX_RATE_LIMIT_BACKOFF.as_secs(),
+            "clock-skewed backoff must clamp to 24h, got {remaining}s"
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn custom_endpoint_is_unaffected_by_github_rate_limit_and_never_falls_back_to_web() {
+        assert_eq!(
+            resolve_web_releases_base(GITHUB_API_LATEST),
+            Some(GITHUB_WEB_RELEASES_BASE)
+        );
+        assert_eq!(
+            resolve_web_releases_base("http://127.0.0.1:18080/releases/latest"),
+            None
+        );
+
+        let cache_dir = unique_temp_dir("custom-endpoint-isolation");
+        let now = now_unix_secs();
+
+        // Seed persisted cache with active 24h backoff and cached release for official GitHub API.
+        let github_backed_off = PersistedUpdateCache {
+            version: 1,
+            endpoint: GITHUB_API_LATEST.to_string(),
+            checked_at_unix: Some(now),
+            rate_limited_until_unix: Some(now + 24 * 3600),
+            rate_limit_streak: 3,
+            latest_version: Some("1.5.1".to_string()),
+            ..PersistedUpdateCache::default()
+        };
+        write_persisted_cache_file(&cache_dir, &github_backed_off);
+
+        let mut custom_routes = HashMap::new();
+        custom_routes.insert(
+            "/ok".to_string(),
+            MockResponse::json(
+                serde_json::json!({
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v9.9.9",
+                    "body": "custom endpoint ok",
+                    "assets": []
+                })
+                .to_string(),
+            ),
+        );
+        custom_routes.insert(
+            "/forbidden".to_string(),
+            MockResponse::status(403, "custom 403").with_header("X-RateLimit-Remaining", "0"),
+        );
+        let custom_server = MockServer::start(custom_routes);
+
+        let state = UpdaterState::new_with_cache_dir(&cache_dir);
+        assert!(
+            state
+                .api_rate_limit_remaining_secs(GITHUB_API_LATEST)
+                .is_some(),
+            "GitHub endpoint backoff should be active"
+        );
+
+        // 1. Custom 200 endpoint is queried directly (not short-circuited by GitHub cooldown/backoff).
+        let ok_url = custom_server.url("/ok");
+        let ok_info = fetch_latest_checked(
+            &ok_url,
+            resolve_web_releases_base(&ok_url),
+            "1.5.1",
+            InstallMode::Manual,
+            &state,
+            false,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect("custom endpoint should succeed")
+        .expect("custom release should be reported");
+        assert_eq!(ok_info.version, "9.9.9");
+        assert_eq!(custom_server.request_count(), 1);
+
+        // 2. Custom 403 endpoint returns error directly (no Web fallback) and is still hit on retry.
+        let forbidden_url = custom_server.url("/forbidden");
+        let err1 = fetch_latest_checked(
+            &forbidden_url,
+            resolve_web_releases_base(&forbidden_url),
+            "1.5.1",
+            InstallMode::Manual,
+            &state,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect_err("custom endpoint 403 must not fall back to official GitHub web");
+        assert!(err1.contains("HTTP 403"), "{err1}");
+
+        let err2 = fetch_latest_checked(
+            &forbidden_url,
+            resolve_web_releases_base(&forbidden_url),
+            "1.5.1",
+            InstallMode::Manual,
+            &state,
+            true,
+            AUTO_CHECK_COOLDOWN_SECS,
+            |_| {},
+        )
+        .expect_err("custom endpoint retry must still query custom endpoint");
+        assert!(err2.contains("HTTP 403"), "{err2}");
+        assert_eq!(
+            custom_server.request_count(),
+            3,
+            "custom endpoint must never be skipped via web fallback"
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
     }
 }
