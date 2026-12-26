@@ -1,0 +1,274 @@
+import { useNavigate } from 'react-router-dom';
+import { Command } from 'cmdk';
+import {
+  Activity,
+  ClipboardCheck,
+  MessageSquare,
+  Monitor,
+  Moon,
+  PanelLeft,
+  Power,
+  ScanFace,
+  Search,
+  Square,
+  Sun,
+} from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../components/ui/Dialog';
+import { useKeyboardShortcut } from '../hooks/useKeyboardShortcut';
+import { useTheme } from '../lib/themeContext';
+import { isTauriDesktop } from '../lib/desktopBridge';
+import { useUiStore } from '../stores/useUiStore';
+import { useTaskStore } from '../stores/useTaskStore';
+import { ALL_NAV_ITEMS, SETTINGS_SUB_ROUTES } from './navConfig';
+import { cn } from '../lib/utils';
+
+const ITEM_CLASS = cn(
+  'flex cursor-pointer select-none items-center gap-3 rounded-[12px] px-3 py-2.5 text-[13.5px] text-on-surface outline-none',
+  'data-[selected=true]:bg-secondary-container data-[selected=true]:text-on-secondary-container',
+  'aria-selected:bg-secondary-container aria-selected:text-on-secondary-container',
+);
+
+/**
+ * Global MD3 Command Palette (`z-[65]`) powered by `cmdk` + Radix Dialog.
+ * Registers `Ctrl/Cmd+K` (toggle palette), `Ctrl/Cmd+J` (toggle AI Copilot),
+ * and `Ctrl/Cmd+B` (toggle sidebar collapse).
+ */
+export function CommandPalette() {
+  const navigate = useNavigate();
+  const { setPreference } = useTheme();
+
+  const open = useUiStore((s) => s.commandPaletteOpen);
+  const setOpen = useUiStore((s) => s.setCommandPaletteOpen);
+  const toggleCommandPalette = useUiStore((s) => s.toggleCommandPalette);
+  const toggleCopilot = useUiStore((s) => s.toggleCopilot);
+  const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+
+  const taskId = useTaskStore((s) => s.taskId);
+  const isRunning = useTaskStore((s) => s.isRunning);
+  const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
+  const pendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
+  const stopTask = useTaskStore((s) => s.stopTask);
+  const cancelShutdown = useTaskStore((s) => s.cancelShutdown);
+  const restoreFaceVerify = useTaskStore((s) => s.restoreFaceVerify);
+  const restoreQuizReview = useTaskStore((s) => s.restoreQuizReview);
+
+  useKeyboardShortcut('mod+k', () => {
+    toggleCommandPalette();
+  }, { allowInInput: true });
+
+  useKeyboardShortcut('mod+j', () => {
+    toggleCopilot();
+  }, { allowInInput: true });
+
+  useKeyboardShortcut('mod+b', () => {
+    toggleSidebar();
+  }, { allowInInput: false });
+
+  const runAction = (fn) => {
+    setOpen(false);
+    fn();
+  };
+
+  const showDesktopSettings = isTauriDesktop();
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent
+        data-testid="command-palette"
+        hideCloseButton
+        overlayClassName="z-[65]"
+        className="z-[65] max-w-xl gap-0 overflow-hidden p-0"
+      >
+        <DialogTitle className="sr-only">全局命令面板</DialogTitle>
+        <DialogDescription className="sr-only">
+          输入关键词快速跳转页面、切换主题或控制学习任务
+        </DialogDescription>
+
+        <Command
+          label="全局命令搜索"
+          className="flex max-h-[min(520px,80dvh)] flex-col bg-surface-container-high text-on-surface"
+        >
+          <div className="flex items-center gap-2.5 border-b border-outline-variant/60 px-4">
+            <Search className="h-4.5 w-4.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
+            <Command.Input
+              placeholder="搜索页面、设置或快捷操作…"
+              className="h-12 w-full bg-transparent text-base text-on-surface placeholder:text-on-surface-variant focus:outline-none sm:text-sm"
+            />
+            <kbd className="kbd-chip shrink-0">ESC</kbd>
+          </div>
+
+          <Command.List className="flex-1 overflow-y-auto overscroll-contain p-2">
+            <Command.Empty className="py-8 text-center text-sm text-on-surface-variant">
+              未找到匹配的页面或命令
+            </Command.Empty>
+
+            {/* Active Task & Interrupt Controls */}
+            {(isRunning || scheduledShutdown || pendingFaceVerify || pendingQuizReview) && (
+              <Command.Group
+                heading="当前任务控制"
+                className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
+              >
+                {scheduledShutdown && (
+                  <Command.Item
+                    value="立即取消自动关机 cancel shutdown"
+                    onSelect={() => runAction(() => { void cancelShutdown(); })}
+                    className={ITEM_CLASS}
+                  >
+                    <Power className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
+                    <span className="flex-1 truncate font-medium">立即取消自动关机</span>
+                  </Command.Item>
+                )}
+                {pendingFaceVerify && (
+                  <Command.Item
+                    value="打开人脸识别验证 face verify"
+                    onSelect={() => runAction(() => restoreFaceVerify())}
+                    className={ITEM_CLASS}
+                  >
+                    <ScanFace className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
+                    <span className="flex-1 truncate font-medium">打开人脸识别验证弹窗</span>
+                  </Command.Item>
+                )}
+                {pendingQuizReview && (
+                  <Command.Item
+                    value="打开测验人工核验 quiz review"
+                    onSelect={() => runAction(() => restoreQuizReview())}
+                    className={ITEM_CLASS}
+                  >
+                    <ClipboardCheck className="h-4 w-4 shrink-0 text-[var(--md-sys-color-warning)]" aria-hidden="true" />
+                    <span className="flex-1 truncate font-medium">打开测验人工核验抽屉</span>
+                  </Command.Item>
+                )}
+                {isRunning && (
+                  <>
+                    <Command.Item
+                      value="查看当前运行任务进度 monitor active task"
+                      onSelect={() => runAction(() => navigate(taskId ? `/monitor/${encodeURIComponent(taskId)}` : '/monitor'))}
+                      className={ITEM_CLASS}
+                    >
+                      <Activity className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                      <span className="flex-1 truncate">查看当前运行任务</span>
+                    </Command.Item>
+                    <Command.Item
+                      value="停止当前运行任务 stop task"
+                      onSelect={() => runAction(() => { void stopTask(); })}
+                      className={ITEM_CLASS}
+                    >
+                      <Square className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
+                      <span className="flex-1 truncate">停止当前任务</span>
+                    </Command.Item>
+                  </>
+                )}
+              </Command.Group>
+            )}
+
+            {/* 8 Primary Routes */}
+            <Command.Group
+              heading="功能页面"
+              className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
+            >
+              {ALL_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Command.Item
+                    key={item.id}
+                    value={`${item.label} ${item.description} ${item.keywords.join(' ')}`}
+                    onSelect={() => runAction(() => navigate(item.path))}
+                    className={ITEM_CLASS}
+                  >
+                    <Icon className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    <span className="hidden text-xs opacity-70 sm:inline">{item.path}</span>
+                  </Command.Item>
+                );
+              })}
+            </Command.Group>
+
+            {/* 4 Canonical Settings Sub-routes */}
+            <Command.Group
+              heading="设置子页"
+              className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
+            >
+              {SETTINGS_SUB_ROUTES.map((sub) => {
+                const Icon = sub.icon;
+                return (
+                  <Command.Item
+                    key={sub.id}
+                    value={`设置 ${sub.label} ${sub.description} ${sub.keywords.join(' ')} ${sub.path}`}
+                    onSelect={() => runAction(() => navigate(sub.path))}
+                    className={ITEM_CLASS}
+                  >
+                    <Icon className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">
+                      设置 · {sub.label}
+                      {sub.desktopOnly && !showDesktopSettings && (
+                        <span className="ml-1.5 text-[11px] opacity-70">（仅桌面端）</span>
+                      )}
+                    </span>
+                    <span className="hidden text-xs opacity-70 sm:inline">{sub.path}</span>
+                  </Command.Item>
+                );
+              })}
+            </Command.Group>
+
+            {/* Quick Actions & Theme */}
+            <Command.Group
+              heading="快捷操作与外观"
+              className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
+            >
+              <Command.Item
+                value="切换 AI 助手 copilot assistant"
+                onSelect={() => runAction(() => toggleCopilot())}
+                className={ITEM_CLASS}
+              >
+                <MessageSquare className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                <span className="flex-1 truncate">切换 AI 助手面板</span>
+                <kbd className="kbd-chip">Ctrl+J</kbd>
+              </Command.Item>
+              <Command.Item
+                value="折叠 展开 侧边栏 toggle sidebar drawer rail"
+                onSelect={() => runAction(() => toggleSidebar())}
+                className={ITEM_CLASS}
+              >
+                <PanelLeft className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                <span className="flex-1 truncate">折叠 / 展开侧边导航栏</span>
+                <kbd className="kbd-chip">Ctrl+B</kbd>
+              </Command.Item>
+              <Command.Item
+                value="切换 浅色 主题 light theme"
+                onSelect={() => runAction(() => setPreference('light'))}
+                className={ITEM_CLASS}
+              >
+                <Sun className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                <span className="flex-1 truncate">切换到浅色主题</span>
+              </Command.Item>
+              <Command.Item
+                value="切换 暗色 深色 主题 dark theme"
+                onSelect={() => runAction(() => setPreference('dark'))}
+                className={ITEM_CLASS}
+              >
+                <Moon className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                <span className="flex-1 truncate">切换到暗色主题</span>
+              </Command.Item>
+              <Command.Item
+                value="跟随系统 主题 system theme"
+                onSelect={() => runAction(() => setPreference('system'))}
+                className={ITEM_CLASS}
+              >
+                <Monitor className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                <span className="flex-1 truncate">外观跟随系统设置</span>
+              </Command.Item>
+            </Command.Group>
+          </Command.List>
+        </Command>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default CommandPalette;

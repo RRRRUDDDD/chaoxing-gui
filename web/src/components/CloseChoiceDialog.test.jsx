@@ -8,10 +8,14 @@ const bridge = vi.hoisted(() => ({
   closePromptShown: vi.fn(),
   closeChoice: vi.fn(),
 }));
-vi.mock('../lib/desktopBridge', () => ({
-  desktopBridge: bridge,
-  isTauriDesktop: () => true,
-}));
+vi.mock('../lib/desktopBridge', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    desktopBridge: bridge,
+    isTauriDesktop: () => true,
+  };
+});
 import CloseChoiceDialog from './CloseChoiceDialog';
 
 beforeEach(() => {

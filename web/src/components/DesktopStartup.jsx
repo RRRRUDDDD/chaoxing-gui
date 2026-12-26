@@ -255,24 +255,40 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
 
     return (
       <DesktopUpdateContext.Provider value={updateContextValue}>
-        <div className="desktop-shell">
-          {notice && <div role="status" className="shrink-0 border-b border-warning/30 bg-warning/5 px-6 py-3 text-sm text-body">{notice}</div>}
+        <div className="flex min-h-dvh flex-col bg-surface-container text-on-surface">
+          {notice && (
+            <div
+              role="status"
+              className="shrink-0 border-b border-outline-variant/50 bg-warning-container px-4 py-2.5 text-sm text-on-warning-container sm:px-6"
+            >
+              {notice}
+            </div>
+          )}
           {updateState === 'checking' && (
-            <div role="status" className="shrink-0 border-b border-brand/20 bg-brand/5 px-6 py-2.5 text-sm text-body">
-              <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />{updateLabels.checking}</span>
+            <div
+              role="status"
+              className="shrink-0 border-b border-outline-variant/50 bg-surface-container-high px-4 py-2 text-sm text-on-surface-variant sm:px-6"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
+                {updateLabels.checking}
+              </span>
             </div>
           )}
           {updateState === 'installing' && updateInfo && (
-            <div role="status" className="shrink-0 border-b border-brand/30 bg-brand/5 px-6 py-3 text-sm text-body">
+            <div
+              role="status"
+              className="shrink-0 border-b border-outline-variant/50 bg-secondary-container/70 px-4 py-3 text-sm text-on-secondary-container sm:px-6"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 font-medium text-brand">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span className="inline-flex items-center gap-2 font-medium text-on-secondary-container">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
                   {progressHeadline}
                 </span>
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
+                  variant="outlined"
                   disabled={cancelLocked || cancellingDownload}
                   onClick={handleCancelDownload}
                 >
@@ -286,14 +302,14 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={downloadProgress.percent}
-                  className="h-2 flex-1 overflow-hidden rounded-full bg-brand/15"
+                  className="h-2 flex-1 overflow-hidden rounded-full bg-surface-container-highest"
                 >
                   <div
-                    className="h-full rounded-full bg-brand transition-all duration-150"
+                    className="h-full rounded-full bg-primary transition-all duration-150 ease-md-emphasized"
                     style={{ width: `${downloadProgress.percent}%` }}
                   />
                 </div>
-                <span className="shrink-0 font-mono text-xs text-body">
+                <span className="shrink-0 font-mono text-xs text-on-secondary-container tnum">
                   {downloadProgress.percent}%
                   {downloadProgress.total > 0
                     ? ` · ${formatBytes(downloadProgress.downloaded)} / ${formatBytes(downloadProgress.total)}`
@@ -305,29 +321,34 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
             </div>
           )}
           {updateState === 'available' && updateInfo && !updateDismissed && (
-            <div role="status" className="shrink-0 border-b border-brand/30 bg-brand/5 px-6 py-3 text-sm">
+            <div
+              role="status"
+              className="shrink-0 border-b border-outline-variant/50 bg-surface-container-high px-4 py-3 text-sm text-on-surface sm:px-6"
+            >
               <div className="mb-1.5 flex items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="font-medium text-brand">{updateLabels.title} {updateInfo.version}</div>
+                  <div className="font-semibold text-primary">{updateLabels.title} {updateInfo.version}</div>
                   {isPortable && (
-                    <span className="rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand">便携版</span>
+                    <span className="rounded-full bg-secondary-container px-2.5 py-0.5 text-[11px] font-medium text-on-secondary-container">
+                      便携版
+                    </span>
                   )}
                   {Number(updateInfo.size) > 0 && (
-                    <span className="text-xs text-faint">{formatBytes(updateInfo.size)}</span>
+                    <span className="text-xs text-on-surface-variant tnum">{formatBytes(updateInfo.size)}</span>
                   )}
                 </div>
                 <Button
                   type="button"
                   size="sm"
-                  variant="ghost"
+                  variant="text"
                   onClick={() => setUpdateDismissed(true)}
-                  className="h-7 px-2 text-xs text-faint hover:text-ink"
+                  className="h-7 px-2.5 text-xs text-on-surface-variant hover:text-on-surface"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   {updateLabels.dismiss}
                 </Button>
               </div>
-              <p className="mb-2.5 text-xs text-body">
+              <p className="mb-2.5 text-xs leading-relaxed text-on-surface-variant">
                 {isPortable
                   ? '当前为便携版，不支持覆盖安装；点击下方按钮在浏览器中打开发布页面手动下载新版压缩包。'
                   : isManualUpdate
@@ -340,29 +361,29 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
                     type="button"
                     aria-expanded={notesExpanded}
                     onClick={() => setNotesExpanded((prev) => !prev)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                   >
-                    <ChevronDown className={`h-3.5 w-3.5 transition-transform ${notesExpanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+                    <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-150 ${notesExpanded ? 'rotate-180' : ''}`} aria-hidden="true" />
                     {notesExpanded ? updateLabels.hideNotes : updateLabels.showNotes}
                   </button>
                   {notesExpanded && (
-                    <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-line bg-surface/85 p-3">
+                    <div className="mt-2 max-h-60 overflow-y-auto rounded-[16px] bg-app-canvas p-3.5">
                       <MarkdownContent content={updateInfo.notes} compact />
                     </div>
                   )}
                 </div>
               )}
               {cancelNotice && !installError && (
-                <p className="mb-2.5 rounded-lg bg-soft px-3 py-1.5 text-xs text-body">
+                <p className="mb-2.5 rounded-[12px] bg-surface-container px-3 py-1.5 text-xs text-on-surface-variant">
                   {cancelNotice}
                 </p>
               )}
               {installError && (
-                <p role="alert" className="mb-2.5 rounded-lg bg-danger/5 px-3 py-2 text-xs text-danger">
+                <p role="alert" className="mb-2.5 rounded-[12px] bg-error-container px-3 py-2 text-xs font-medium text-on-error-container">
                   更新失败：{installError}
                 </p>
               )}
-              <Button type="button" size="sm" onClick={handleInstallUpdate}>
+              <Button type="button" variant="filled" size="sm" onClick={handleInstallUpdate}>
                 {isManualUpdate
                   ? <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -370,7 +391,7 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
               </Button>
             </div>
           )}
-          <div className="desktop-content">{children}</div>
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
         </div>
       </DesktopUpdateContext.Provider>
     );
@@ -380,17 +401,33 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
   const recheck = () => { setPhase('checking'); setCheckVersion((version) => version + 1); };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-canvas px-[clamp(1rem,4vw,4rem)] py-12">
-      <div className="w-full max-w-md text-center">
-        <img src="/logo.png" alt="超星学习通" className="mx-auto mb-4 h-20 w-20" />
-        <h1 className="mb-8 text-xl font-semibold tracking-tight">超星学习通 · 自动化学习助手</h1>
-        <section role={failed ? 'alert' : 'status'} aria-live={failed ? 'assertive' : 'polite'} className="rounded-2xl border border-line bg-surface p-8 shadow-lift">
-          {failed ? <AlertCircle className="mx-auto mb-4 h-8 w-8 text-danger" aria-hidden="true" />
-            : <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-brand" aria-hidden="true" />}
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <p className="mt-2 text-sm leading-relaxed text-body">{description}</p>
-          {failed && hostError && <p className="mt-3 break-words rounded-lg bg-danger/5 px-3 py-2 text-left text-sm leading-relaxed text-danger">{hostError}</p>}
-          {failed && <Button type="button" onClick={recheck} className="mt-6"><RefreshCw className="h-4 w-4" aria-hidden="true" />{recheckLabel}</Button>}
+    <main className="flex min-h-dvh items-center justify-center bg-surface-container px-4 py-12 text-on-surface">
+      <div className="w-full max-w-[420px] text-center">
+        <img src="/logo.png" alt="超星学习通" className="mx-auto mb-4 h-16 w-16 rounded-[16px]" />
+        <h1 className="mb-6 text-[19px] font-semibold tracking-tight text-on-surface">
+          超星学习通 · 自动化学习助手
+        </h1>
+        <section
+          role={failed ? 'alert' : 'status'}
+          aria-live={failed ? 'assertive' : 'polite'}
+          className="rounded-[28px] bg-app-canvas p-8 shadow-md-1"
+        >
+          {failed
+            ? <AlertCircle className="mx-auto mb-4 h-8 w-8 text-error" aria-hidden="true" />
+            : <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-primary" aria-hidden="true" />}
+          <h2 className="text-lg font-semibold text-on-surface">{title}</h2>
+          <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">{description}</p>
+          {failed && hostError && (
+            <p className="mt-3 break-words rounded-[12px] bg-error-container px-3.5 py-2.5 text-left text-sm leading-relaxed text-on-error-container">
+              {hostError}
+            </p>
+          )}
+          {failed && (
+            <Button type="button" variant="filled" onClick={recheck} className="mt-6">
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              {recheckLabel}
+            </Button>
+          )}
         </section>
       </div>
     </main>

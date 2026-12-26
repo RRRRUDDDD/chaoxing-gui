@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Minimize2, PanelBottomClose, Power } from 'lucide-react';
+import { AlertTriangle, Minimize2, PanelBottomClose, Power } from 'lucide-react';
 import Button from './ui/Button';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
+import { selectIsRunning, useTaskStore } from '../stores/useTaskStore';
 
 const CHOICES = [
   { action: 'minimize', label: '最小化', icon: Minimize2 },
@@ -17,6 +18,7 @@ export function CloseChoiceDialog() {
   const dialogRef = useRef(null);
   const previousFocusRef = useRef(null);
   const titleId = useId();
+  const isRunning = useTaskStore(selectIsRunning);
 
   useEffect(() => {
     let disposed = false;
@@ -45,8 +47,13 @@ export function CloseChoiceDialog() {
       if (target && target.isConnected) target.focus();
       return;
     }
-    dialogRef.current?.querySelector('button')?.focus();
-  }, [promptId]);
+    const preferredSelector = isRunning
+      ? 'button[data-close-action="tray"]'
+      : 'button[data-close-action="minimize"]';
+    const preferred = dialogRef.current?.querySelector(preferredSelector)
+      || dialogRef.current?.querySelector('button');
+    preferred?.focus();
+  }, [promptId, isRunning]);
 
   const choose = useCallback(async (action) => {
     if (busy) return;
@@ -69,7 +76,7 @@ export function CloseChoiceDialog() {
       void choose('cancel');
       return;
     }
-    if (event.key !== 'Tab') return;
+    if (event.key !== 'Tab' || !dialogRef.current) return;
     const focusable = [
       ...dialogRef.current.querySelectorAll('button, input, a[href], select, textarea, [tabindex]:not([tabindex="-1"])'),
     ].filter((node) => !node.disabled);
@@ -89,33 +96,92 @@ export function CloseChoiceDialog() {
   };
 
   if (promptId === null) return null;
+
+  const primaryAction = isRunning ? 'tray' : 'minimize';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/55 px-4 backdrop-blur-[2px] animate-fade-in" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) void choose('cancel');
-    }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}
-        className="w-full max-w-sm rounded-2xl border border-line bg-surface p-6 shadow-lift animate-pop-in">
-        <h2 id={titleId} className="text-base font-semibold">关闭窗口</h2>
-        <p className="mt-1 text-sm text-body">选择关闭窗口后的操作。</p>
-        <div className="mt-5 space-y-2">
-          {CHOICES.map(({ action, label, icon: Icon }) => (
-            <div key={action}>
-              <Button type="button" variant={action === 'minimize' ? 'default' : 'outline'} disabled={busy}
-                className="w-full justify-start" onClick={() => void choose(action)}>
-                <Icon className="h-4 w-4" aria-hidden="true" />{label}
-              </Button>
-            </div>
-          ))}
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-md-scrim px-4 animate-fade-in"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) void choose('cancel');
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={onKeyDown}
+        className="w-full max-w-sm rounded-[28px] bg-surface-container-high p-6 text-on-surface shadow-md-3 animate-pop-in"
+      >
+        <h2 id={titleId} className="text-[18px] font-semibold leading-[1.35] tracking-[-0.01em] text-on-surface">
+          关闭窗口
+        </h2>
+        <p className="mt-1 text-sm leading-relaxed text-on-surface-variant">
+          选择关闭窗口后的操作。
+        </p>
+
+        {isRunning && (
+          <div
+            role="status"
+            data-testid="close-choice-running-warning"
+            className="mt-3.5 flex items-start gap-2.5 rounded-[12px] bg-warning-container px-3.5 py-2.5 text-xs font-medium leading-relaxed text-on-warning-container"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>当前有学习任务正在进行，直接退出将中断任务进度</span>
+          </div>
+        )}
+
+        <div className="mt-5 space-y-2.5">
+          {CHOICES.map(({ action, label, icon: Icon }) => {
+            const isPrimary = action === primaryAction;
+            const variant = isPrimary
+              ? 'filled'
+              : (isRunning && action === 'exit' ? 'error-tonal' : 'outlined');
+            return (
+              <div key={action}>
+                <Button
+                  type="button"
+                  data-close-action={action}
+                  variant={variant}
+                  disabled={busy}
+                  className="w-full justify-start"
+                  onClick={() => void choose(action)}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  {label}
+                </Button>
+              </div>
+            );
+          })}
         </div>
-        <label className="mt-4 flex items-center gap-2 text-[13px] text-body">
-          <input type="checkbox" className="h-4 w-4 accent-brand" checked={remember} disabled={busy}
-            onChange={(event) => setRemember(event.target.checked)} />
+
+        <label className="mt-4 flex cursor-pointer items-center gap-2 text-[13px] text-on-surface-variant">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-[var(--md-sys-color-primary)]"
+            checked={remember}
+            disabled={busy}
+            onChange={(event) => setRemember(event.target.checked)}
+          />
           记住我的选择
         </label>
-        {error && <p role="alert" className="mt-3 text-xs text-danger">{error}</p>}
-        <div className="mt-4 border-t border-line pt-3">
-          <Button type="button" variant="ghost" disabled={busy} className="w-full"
-            onClick={() => void choose('cancel')} aria-label="取消关闭窗口">
+
+        {error && (
+          <p role="alert" className="mt-3 rounded-[10px] bg-error-container px-3 py-2 text-xs font-medium text-on-error-container">
+            {error}
+          </p>
+        )}
+
+        <div className="mt-4 border-t border-outline-variant/60 pt-3">
+          <Button
+            type="button"
+            variant="text"
+            disabled={busy}
+            className="w-full text-on-surface-variant"
+            onClick={() => void choose('cancel')}
+            aria-label="取消关闭窗口"
+          >
             取消，继续使用
           </Button>
         </div>
