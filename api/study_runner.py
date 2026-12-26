@@ -9,12 +9,15 @@ import enum
 import math
 import sys
 import threading
+import time
 from concurrent.futures.thread import ThreadPoolExecutor
 from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from queue import PriorityQueue
 from typing import Any
+
+import requests
 
 from api.answer import Tiku
 from api.base import Account, Chaoxing, StudyResult, _is_cancelled
@@ -24,6 +27,21 @@ from api.live_process import LiveProcessor
 from api.logger import logger
 from api.privacy import redact
 from api.verification import verify_course
+
+NETWORK_EXCEPTIONS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    requests.exceptions.SSLError,
+    requests.exceptions.ChunkedEncodingError,
+)
+DEFAULT_NETWORK_BACKOFF_THRESHOLD = 5
+DEFAULT_NETWORK_BACKOFF_SCHEDULE = (10.0, 20.0, 40.0)
+DEFAULT_NETWORK_FAILURE_LIMIT = 15
+NETWORK_CIRCUIT_OPEN_MESSAGE = "网络连接持续中断，已提前中止剩余章节避免无效重试"
+
+
+def _is_network_exception(exc: BaseException | None) -> bool:
+    return isinstance(exc, NETWORK_EXCEPTIONS)
 
 
 class ChapterResult(enum.Enum):
@@ -330,6 +348,7 @@ def _skip_unfinished_jobs(point):
 def _cancel_chapter(point):
     """Keep proven completions and mark the remaining work as skipped."""
     point.pop("_error", None)
+    point.pop("_network_error", None)
     if point.get("_job_results"):
         _skip_unfinished_jobs(point)
         return ChapterResult.SKIPPED if point["_task_stats"]["skipped"] else ChapterResult.SUCCESS
@@ -353,6 +372,10 @@ def _close_thread_session(chaoxing):
 
 
 class JobProcessor:
+    DEFAULT_NETWORK_BACKOFF_THRESHOLD = DEFAULT_NETWORK_BACKOFF_THRESHOLD
+    DEFAULT_NETWORK_BACKOFF_SCHEDULE = DEFAULT_NETWORK_BACKOFF_SCHEDULE
+    DEFAULT_NETWORK_FAILURE_LIMIT = DEFAULT_NETWORK_FAILURE_LIMIT
+
     def __init__(
         self,
         chaoxing: Chaoxing,
@@ -368,6 +391,7 @@ class JobProcessor:
         for task in tasks:
             task.point.pop("_job_results", None)
             task.point.pop("_task_stats", None)
+            task.point.pop("_network_error", None)
         self.failed_tasks: list[ChapterTask] = []
         self.blocked_tasks: list[ChapterTask] = []
         self.serial_mode = any(bool(task.point.get("need_unlock")) for task in tasks)
@@ -381,6 +405,24 @@ class JobProcessor:
         self.retry_interval = float(config.get("retry_interval", 1.0))
         if not math.isfinite(self.retry_interval) or not 0 <= self.retry_interval <= 300:
             raise InputFormatError("重试间隔必须为 0 到 300 秒")
+        self.network_backoff_threshold = self._validate_positive_int(
+            config.get("network_backoff_threshold", self.DEFAULT_NETWORK_BACKOFF_THRESHOLD),
+            "网络退避阈值",
+        )
+        self.network_backoff_schedule = self._validate_backoff_schedule(
+            config.get("network_backoff_schedule", self.DEFAULT_NETWORK_BACKOFF_SCHEDULE)
+        )
+        self.network_failure_limit = self._validate_positive_int(
+            config.get("network_failure_limit", self.DEFAULT_NETWORK_FAILURE_LIMIT),
+            "网络熔断上限",
+        )
+        self._network_lock = threading.Lock()
+        self._consecutive_network_failures = 0
+        self._network_backoff_stage = 0
+        self._network_backoff_until = 0.0
+        self._network_next_backoff_at: int | None = None
+        self._network_circuit_open = False
+        self._network_circuit_error: str | None = None
         self._stop = threading.Event()
         # Distinct from _stop, which also fires during a normal shutdown:
         # only a user-requested stop turns pending chapters into skips.
@@ -394,6 +436,143 @@ class JobProcessor:
         # thread-local HTTP sessions alive across every chapter and job.
         self._job_executor = None
         self._started = False
+
+    @staticmethod
+    def _validate_positive_int(value, label: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise InputFormatError(f"{label}必须为正整数")
+        return value
+
+    @staticmethod
+    def _validate_backoff_schedule(value) -> tuple[float, ...]:
+        if isinstance(value, (str, bytes)) or not isinstance(value, (tuple, list)):
+            raise InputFormatError("网络退避周期必须为非负数字序列")
+        schedule = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise InputFormatError("网络退避周期必须为非负数字序列")
+            seconds = float(item)
+            if not math.isfinite(seconds) or seconds < 0:
+                raise InputFormatError("网络退避周期必须为非负数字序列")
+            schedule.append(seconds)
+        return tuple(schedule)
+
+    @property
+    def network_circuit_open(self) -> bool:
+        with self._network_lock:
+            return self._network_circuit_open
+
+    @property
+    def network_circuit_error(self) -> str | None:
+        with self._network_lock:
+            return self._network_circuit_error
+
+    @property
+    def consecutive_network_failures(self) -> int:
+        with self._network_lock:
+            return self._consecutive_network_failures
+
+    def _apply_circuit_open_error(self, point: dict[str, Any]) -> None:
+        error = self.network_circuit_error
+        if not error:
+            return
+        existing = point.get("_error")
+        if not existing:
+            point["_error"] = error
+        elif NETWORK_CIRCUIT_OPEN_MESSAGE not in str(existing):
+            point["_error"] = f"{error}: {existing}"
+
+    def _record_network_success(self) -> None:
+        previous_failures = 0
+        with self._network_lock:
+            if self._network_circuit_open:
+                return
+            previous_failures = self._consecutive_network_failures
+            self._consecutive_network_failures = 0
+            self._network_backoff_stage = 0
+            self._network_backoff_until = 0.0
+            self._network_next_backoff_at = None
+        if previous_failures:
+            logger.info(
+                "课程 {} 网络通信已恢复，重置连续网络失败计数（此前连续失败 {} 次）",
+                self.course.get("title", ""),
+                previous_failures,
+            )
+
+    def _record_network_failure(self, exc: BaseException | None = None) -> bool:
+        now = time.monotonic()
+        trip_circuit = False
+        enter_backoff: tuple[int, float, int, int] | None = None
+        count = 0
+        with self._network_lock:
+            if self._network_circuit_open:
+                return True
+            self._consecutive_network_failures += 1
+            count = self._consecutive_network_failures
+            limit = max(1, int(self.network_failure_limit))
+            threshold = max(1, int(self.network_backoff_threshold))
+            if count >= limit:
+                self._network_circuit_open = True
+                self._network_backoff_until = 0.0
+                self._network_circuit_error = (
+                    f"{NETWORK_CIRCUIT_OPEN_MESSAGE}（连续网络异常 {count} 次）"
+                )
+                trip_circuit = True
+            else:
+                next_trigger = (
+                    self._network_next_backoff_at
+                    if self._network_next_backoff_at is not None
+                    else threshold
+                )
+                if count >= next_trigger and now >= self._network_backoff_until:
+                    schedule = self.network_backoff_schedule
+                    if schedule:
+                        stage_idx = min(self._network_backoff_stage, len(schedule) - 1)
+                        delay = schedule[stage_idx]
+                        self._network_backoff_stage += 1
+                        self._network_backoff_until = now + delay
+                        self._network_next_backoff_at = count + threshold
+                        enter_backoff = (count, delay, self._network_backoff_stage, limit)
+                    else:
+                        self._network_next_backoff_at = count + threshold
+
+        if trip_circuit:
+            logger.error(
+                "课程 {} {}（连续网络异常 {} 次，最后异常: {}）",
+                self.course.get("title", ""),
+                NETWORK_CIRCUIT_OPEN_MESSAGE,
+                count,
+                redact(exc) if exc is not None else "网络异常",
+            )
+            self._stop.set()
+            return True
+
+        if enter_backoff is not None:
+            fail_count, delay, stage, fail_limit = enter_backoff
+            logger.warning(
+                "课程 {} 连续发生 {} 次网络异常，进入第 {} 轮全局退避等待 {:.2f}s（熔断上限 {} 次）",
+                self.course.get("title", ""),
+                fail_count,
+                stage,
+                delay,
+                fail_limit,
+            )
+        return False
+
+    def _wait_for_network_backoff(self) -> bool:
+        """Wait for any active global network backoff without blocking cancellation."""
+        while True:
+            if self.cancelled() or self._stop.is_set():
+                return False
+            with self._network_lock:
+                if self._network_circuit_open:
+                    return False
+                remaining = self._network_backoff_until - time.monotonic()
+            if remaining <= 0:
+                return True
+            wait_slice = min(remaining, 0.2)
+            if self._stop.wait(wait_slice):
+                return False
 
     def run(self):
         if self._started:
@@ -528,7 +707,12 @@ class JobProcessor:
 
         if remaining is not None:
             for task in remaining:
-                task.result = _cancel_chapter(task.point) if is_cancelled else ChapterResult.ERROR
+                if is_cancelled:
+                    task.result = _cancel_chapter(task.point)
+                else:
+                    if self.network_circuit_open:
+                        self._apply_circuit_open_error(task.point)
+                    task.result = ChapterResult.ERROR
                 self._finish_task(task, schedule_next=False)
             return
 
@@ -565,6 +749,8 @@ class JobProcessor:
 
         if stopped_to_finish:
             for task in stopped_to_finish:
+                if self.network_circuit_open:
+                    self._apply_circuit_open_error(task.point)
                 task.result = ChapterResult.ERROR
                 self._finish_task(task, schedule_next=False)
             return
@@ -596,6 +782,7 @@ class JobProcessor:
                     self._finish_task(task, schedule_next=False)
 
     def _finish_task(self, task, *, schedule_next: bool = True):
+        task.point.pop("_network_error", None)
         _chapter_counts(task.point, task.result)
         if task.result == ChapterResult.ERROR:
             self.failed_tasks.append(task)
@@ -616,35 +803,63 @@ class JobProcessor:
                 try:
                     if task is self._sentinel:
                         return
+                    chapter_network_exc: BaseException | None = None
+                    executed_chapter = False
                     try:
                         if self.cancelled():
                             # A user-requested stop is not a failure.
                             task.result = _cancel_chapter(task.point)
                         elif self._stop.is_set():
+                            if self.network_circuit_open:
+                                self._apply_circuit_open_error(task.point)
                             task.result = ChapterResult.ERROR
+                        elif not self._wait_for_network_backoff():
+                            if self.cancelled():
+                                task.result = _cancel_chapter(task.point)
+                            else:
+                                if self.network_circuit_open:
+                                    self._apply_circuit_open_error(task.point)
+                                task.result = ChapterResult.ERROR
                         else:
+                            executed_chapter = True
                             with _session_context(self.chaoxing):
                                 task.result = process_chapter(
                                     self.chaoxing, self.course, task.point,
                                     self.speed, self.config,
                                     job_executor=self._job_executor,
                                 )
+                            chapter_network_exc = task.point.pop("_network_error", None)
                     except BaseException as exc:
-                        logger.error("章节处理异常: {} -> {}", task.point.get("title"), exc)
-                        task.point["_error"] = str(exc)
+                        task.point.pop("_network_error", None)
+                        if _is_network_exception(exc):
+                            chapter_network_exc = exc
+                        logger.error("章节处理异常: {} -> {}", task.point.get("title"), redact(exc))
+                        task.point["_error"] = redact(exc)
                         task.result = ChapterResult.ERROR
 
                     if self.cancelled():
                         task.result = _cancel_chapter(task.point)
+                    else:
+                        if chapter_network_exc is not None:
+                            self._record_network_failure(chapter_network_exc)
+                        elif executed_chapter and task.result in {
+                            ChapterResult.SUCCESS,
+                            ChapterResult.EMPTY,
+                            ChapterResult.SKIPPED,
+                            ChapterResult.NOT_OPEN,
+                        }:
+                            self._record_network_success()
+
                     if task.result == ChapterResult.NOT_OPEN and self.config.get("notopen_action") == "continue":
                         task.result = ChapterResult.SKIPPED
                         _skip_unfinished_jobs(task.point)
                     if task.result in {ChapterResult.ERROR, ChapterResult.NOT_OPEN}:
-                        task.tries += 1
-                        if task.tries < self.max_tries and not self.cancelled() and not self._stop.is_set():
-                            self.retry_queue.put(task)
-                            deferred_ack = True
-                            continue
+                        if executed_chapter:
+                            task.tries += 1
+                            if task.tries < self.max_tries and not self.cancelled() and not self._stop.is_set():
+                                self.retry_queue.put(task)
+                                deferred_ack = True
+                                continue
                         if self.cancelled():
                             # Interrupted midway by the user, not exhausted retries.
                             task.result = _cancel_chapter(task.point)
@@ -652,8 +867,11 @@ class JobProcessor:
                             continue
                         if task.result == ChapterResult.NOT_OPEN:
                             task.point["_error"] = "章节未开放，已达到最大重试次数"
+                        elif self.network_circuit_open:
+                            self._apply_circuit_open_error(task.point)
                         task.result = ChapterResult.ERROR
-                        logger.error("章节重试耗尽: {}", task.point.get("title"))
+                        if executed_chapter and not self.network_circuit_open:
+                            logger.error("章节重试耗尽: {}", task.point.get("title"))
                     elif task.result not in {ChapterResult.SUCCESS, ChapterResult.EMPTY, ChapterResult.SKIPPED}:
                         task.result = ChapterResult.ERROR
                     self._finish_task(task)
@@ -676,6 +894,8 @@ class JobProcessor:
                             task.result = _cancel_chapter(task.point)
                             self._finish_task(task)
                         elif interrupted:
+                            if self.network_circuit_open:
+                                self._apply_circuit_open_error(task.point)
                             task.result = ChapterResult.ERROR
                             self._finish_task(task)
                         else:
@@ -719,6 +939,7 @@ def process_chapter(
     else:
         point.pop("_task_stats", None)
     point.pop("_error", None)
+    point.pop("_network_error", None)
 
     start_callback = config.get("chapter_start_callback")
     if callable(start_callback):
@@ -804,7 +1025,9 @@ def process_chapter(
                     outcomes[key] = future.result()
                 except BaseException as exc:
                     logger.exception("任务点执行失败: {}", exc)
-                    point["_error"] = str(exc)
+                    point["_error"] = redact(exc)
+                    if _is_network_exception(exc):
+                        point["_network_error"] = exc
                     outcomes[key] = StudyResult.ERROR
     _record_job_counts(point)
     if stopped():
@@ -837,7 +1060,18 @@ def process_course(
     if not isinstance(point_list, dict) or not isinstance(point_list.get("points"), list):
         raise ValueError("课程章节响应格式错误")
     tasks = [ChapterTask(index=i, point=point) for i, point in enumerate(point_list["points"])]
-    result = JobProcessor(chaoxing, course, tasks, config).run()
+    processor = JobProcessor(chaoxing, course, tasks, config)
+    result = processor.run()
+    if processor.network_circuit_open:
+        verification = {
+            "status": "unknown",
+            "progress": None,
+            "chapters_checked": 0,
+            "tasks_checked": 0,
+            "pending": 0,
+            "reason": processor.network_circuit_error or NETWORK_CIRCUIT_OPEN_MESSAGE,
+        }
+        return replace(result, verification=verification)
     verification = verify_course(chaoxing, course, config.get("cancel_check"))
     return replace(result, verification=verification)
 
@@ -912,7 +1146,12 @@ __all__ = [
     "ChapterResult",
     "ChapterTask",
     "CourseResult",
+    "DEFAULT_NETWORK_BACKOFF_SCHEDULE",
+    "DEFAULT_NETWORK_BACKOFF_THRESHOLD",
+    "DEFAULT_NETWORK_FAILURE_LIMIT",
     "JobProcessor",
+    "NETWORK_CIRCUIT_OPEN_MESSAGE",
+    "NETWORK_EXCEPTIONS",
     "filter_courses",
     "init_chaoxing",
     "process_chapter",

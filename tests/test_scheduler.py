@@ -1,12 +1,16 @@
 import contextvars
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import requests
+
 import main
+from api import study_runner
 from api.base import StudyResult
-from api.exceptions import InputFormatError
+from api.exceptions import CaptchaNotPassed, InputFormatError
 
 
 COURSE = {'courseId': 'course-1', 'clazzId': 'class-1', 'cpi': 'cpi', 'title': 'Course'}
@@ -383,6 +387,360 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(result.completed, [tasks[0]])
         self.assertEqual(result.skipped, [tasks[1]])
         self.assertEqual(processor.blocked_tasks, [tasks[1]])
+
+    def test_sustained_connection_error_trips_circuit_breaker_and_stops_retry_storm(self):
+        chapter_count = 16
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(chapter_count)]
+        callback = Mock()
+        processor = main.JobProcessor(
+            Mock(session_manager=None),
+            COURSE,
+            tasks,
+            config(
+                jobs=4,
+                retry_interval=0,
+                chapter_result_callback=callback,
+                network_backoff_threshold=2,
+                network_backoff_schedule=(0.01, 0.02, 0.04),
+                network_failure_limit=6,
+            ),
+        )
+        with patch(
+            'api.study_runner.process_chapter',
+            side_effect=requests.exceptions.ConnectionError('connection refused'),
+        ) as run, patch.object(study_runner.logger, 'error') as log_error:
+            result = processor.run()
+
+        self.assertFalse(result.success)
+        self.assertTrue(processor.network_circuit_open)
+        self.assertEqual(len(result.failed), chapter_count)
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(callback.call_count, chapter_count)
+        # Must abort far below chapter_count * max_tries (16 * 5 = 80)
+        self.assertGreaterEqual(run.call_count, 6)
+        self.assertLessEqual(run.call_count, 6 + processor.worker_num - 1)
+        self.assertLess(run.call_count, chapter_count * processor.max_tries)
+        self.assertTrue(
+            any(
+                study_runner.NETWORK_CIRCUIT_OPEN_MESSAGE in str(task.point.get('_error', ''))
+                for task in tasks
+            )
+        )
+        self.assertTrue(
+            all('_network_error' not in task.point for task in tasks)
+        )
+        self.assertTrue(
+            any(
+                study_runner.NETWORK_CIRCUIT_OPEN_MESSAGE in ' '.join(map(str, call.args))
+                for call in log_error.call_args_list
+            )
+        )
+        self.assertTrue(all(not thread.is_alive() for thread in processor.threads))
+
+    def test_cancel_wakes_workers_immediately_during_global_network_backoff(self):
+        cancel = threading.Event()
+        backoff_entered = threading.Event()
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(6)]
+        callback = Mock()
+        processor = main.JobProcessor(
+            Mock(session_manager=None),
+            COURSE,
+            tasks,
+            config(
+                jobs=2,
+                retry_interval=0,
+                cancel_check=cancel.is_set,
+                chapter_result_callback=callback,
+                network_backoff_threshold=2,
+                network_backoff_schedule=(30.0, 60.0),
+                network_failure_limit=10,
+            ),
+        )
+        orig_wait = processor._stop.wait
+
+        def spy_wait(timeout=None):
+            if timeout and timeout > 0 and processor._network_backoff_until > 0:
+                backoff_entered.set()
+            return orig_wait(timeout)
+
+        results = []
+        runner = threading.Thread(target=lambda: results.append(processor.run()), daemon=True)
+        started_at = time.monotonic()
+        with patch.object(processor._stop, 'wait', side_effect=spy_wait), patch(
+            'api.study_runner.process_chapter',
+            side_effect=requests.exceptions.ConnectionError('network down'),
+        ):
+            runner.start()
+            try:
+                self.assertTrue(backoff_entered.wait(3))
+                cancel.set()
+                runner.join(3)
+            finally:
+                processor._stop.set()
+                runner.join(3)
+        elapsed = time.monotonic() - started_at
+
+        self.assertFalse(runner.is_alive())
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(processor.network_circuit_open)
+        self.assertEqual(len(results[0].skipped), len(tasks))
+        self.assertEqual(results[0].failed, [])
+        self.assertEqual(callback.call_count, len(tasks))
+        self.assertTrue(all(not thread.is_alive() for thread in processor.threads))
+        self.assertFalse(any(thread.name == 'chaoxing-cancel' for thread in threading.enumerate()))
+
+    def test_transient_network_errors_reset_after_recovery_and_all_chapters_succeed(self):
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(6)]
+        attempts = {'count': 0}
+        lock = threading.Lock()
+
+        def flaky_process(*_args, **_kwargs):
+            with lock:
+                attempts['count'] += 1
+                current = attempts['count']
+            if current <= 2:
+                raise requests.exceptions.ConnectionError('transient glitch')
+            return main.ChapterResult.SUCCESS
+
+        processor = main.JobProcessor(
+            Mock(session_manager=None),
+            COURSE,
+            tasks,
+            config(
+                jobs=2,
+                retry_interval=0,
+                network_backoff_threshold=3,
+                network_backoff_schedule=(0.01, 0.02),
+                network_failure_limit=4,
+            ),
+        )
+        with patch('api.study_runner.process_chapter', side_effect=flaky_process):
+            result = processor.run()
+
+        self.assertTrue(result.success)
+        self.assertFalse(processor.network_circuit_open)
+        self.assertEqual(processor.consecutive_network_failures, 0)
+        self.assertEqual(len(result.completed), len(tasks))
+        self.assertEqual(result.failed, [])
+        self.assertEqual(attempts['count'], len(tasks) + 2)
+
+    def test_recovery_resets_both_failure_count_and_backoff_stage(self):
+        # Two waves of 2 failures separated by a success must neither hit limit=4
+        # nor escalate to the second backoff stage (10.0s).
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(4)]
+        outcomes = [
+            requests.exceptions.ConnectionError('drop-1'),
+            requests.exceptions.ConnectionError('drop-2'),
+            main.ChapterResult.SUCCESS,
+            requests.exceptions.ConnectionError('drop-3'),
+            requests.exceptions.ConnectionError('drop-4'),
+            main.ChapterResult.SUCCESS,
+            main.ChapterResult.SUCCESS,
+            main.ChapterResult.SUCCESS,
+        ]
+        call_index = {'i': 0}
+
+        def scripted_process(*_args, **_kwargs):
+            item = outcomes[call_index['i']]
+            call_index['i'] += 1
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        processor = main.JobProcessor(
+            Mock(session_manager=None),
+            COURSE,
+            tasks,
+            config(
+                jobs=1,
+                retry_interval=0,
+                network_backoff_threshold=2,
+                network_backoff_schedule=(0.01, 10.0),
+                network_failure_limit=4,
+            ),
+        )
+        started_at = time.monotonic()
+        with patch('api.study_runner.process_chapter', side_effect=scripted_process):
+            result = processor.run()
+        elapsed = time.monotonic() - started_at
+
+        self.assertTrue(result.success)
+        self.assertFalse(processor.network_circuit_open)
+        self.assertEqual(processor.consecutive_network_failures, 0)
+        self.assertEqual(processor._network_backoff_stage, 0)
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(call_index['i'], len(outcomes))
+
+    def test_non_network_errors_do_not_trigger_network_circuit_breaker(self):
+        scenarios = [
+            ('value_error', ValueError('bad payload')),
+            ('captcha_not_passed', CaptchaNotPassed('captcha failed')),
+            ('http_error', requests.exceptions.HTTPError('500 server error')),
+            ('chapter_error_result', None),
+        ]
+        for name, exc in scenarios:
+            with self.subTest(scenario=name):
+                tasks = [main.ChapterTask(i, point(i + 1)) for i in range(4)]
+                processor = main.JobProcessor(
+                    Mock(session_manager=None),
+                    COURSE,
+                    tasks,
+                    config(
+                        jobs=2,
+                        retry_interval=0,
+                        network_backoff_threshold=1,
+                        network_backoff_schedule=(5.0,),
+                        network_failure_limit=2,
+                    ),
+                )
+                processor.max_tries = 2
+                patch_kwargs = (
+                    {'side_effect': exc}
+                    if exc is not None
+                    else {'return_value': main.ChapterResult.ERROR}
+                )
+                with patch('api.study_runner.process_chapter', **patch_kwargs) as run:
+                    result = processor.run()
+                self.assertFalse(result.success)
+                self.assertFalse(processor.network_circuit_open)
+                self.assertEqual(processor.consecutive_network_failures, 0)
+                self.assertEqual(run.call_count, len(tasks) * processor.max_tries)
+                self.assertEqual(len(result.failed), len(tasks))
+
+    def test_multi_worker_backoff_shares_single_deadline_without_stacking_sleeps(self):
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(12)]
+        processor = main.JobProcessor(
+            Mock(session_manager=None),
+            COURSE,
+            tasks,
+            config(
+                jobs=4,
+                retry_interval=0,
+                network_backoff_threshold=2,
+                network_backoff_schedule=(0.15, 0.3),
+                network_failure_limit=6,
+            ),
+        )
+        started_at = time.monotonic()
+        with patch(
+            'api.study_runner.process_chapter',
+            side_effect=requests.exceptions.Timeout('read timeout'),
+        ):
+            result = processor.run()
+        elapsed = time.monotonic() - started_at
+
+        self.assertFalse(result.success)
+        self.assertTrue(processor.network_circuit_open)
+        self.assertEqual(len(result.failed), len(tasks))
+        # At least one shared backoff occurred, and workers did not serially stack sleeps
+        self.assertGreaterEqual(elapsed, 0.1)
+        self.assertLess(elapsed, 1.0)
+        self.assertLessEqual(processor._network_backoff_stage, 2)
+
+    def test_job_future_ssl_and_timeout_errors_feed_circuit_breaker(self):
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(6)]
+        client = SimpleNamespace(
+            session_manager=None,
+            rate_limiter=Mock(),
+            get_job_list=Mock(return_value=([{'type': 'read', 'jobid': 'j1'}], {})),
+        )
+        processor = main.JobProcessor(
+            client,
+            COURSE,
+            tasks,
+            config(
+                jobs=1,
+                retry_interval=0,
+                network_backoff_threshold=2,
+                network_backoff_schedule=(0.0,),
+                network_failure_limit=3,
+            ),
+        )
+        with patch(
+            'api.study_runner.process_job',
+            side_effect=requests.exceptions.SSLError('handshake failed'),
+        ) as run_job:
+            result = processor.run()
+
+        self.assertFalse(result.success)
+        self.assertTrue(processor.network_circuit_open)
+        self.assertEqual(run_job.call_count, 3)
+        self.assertEqual(len(result.failed), len(tasks))
+        self.assertTrue(all('_network_error' not in task.point for task in tasks))
+
+    def test_serial_mode_circuit_breaker_aborts_remaining_chapters_without_refresh(self):
+        tasks = [
+            main.ChapterTask(0, point(1, need_unlock=False)),
+            main.ChapterTask(1, point(2, need_unlock=True)),
+            main.ChapterTask(2, point(3, need_unlock=True)),
+        ]
+        client = Mock(session_manager=None)
+        processor = main.JobProcessor(
+            client,
+            COURSE,
+            tasks,
+            config(
+                jobs=2,
+                retry_interval=0,
+                network_backoff_threshold=1,
+                network_backoff_schedule=(0.0,),
+                network_failure_limit=2,
+            ),
+        )
+        with patch(
+            'api.study_runner.process_chapter',
+            side_effect=requests.exceptions.ConnectionError('offline'),
+        ) as run:
+            result = processor.run()
+
+        self.assertFalse(result.success)
+        self.assertTrue(processor.network_circuit_open)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(len(result.failed), 3)
+        client.get_course_point.assert_not_called()
+        self.assertIn(study_runner.NETWORK_CIRCUIT_OPEN_MESSAGE, tasks[2].point.get('_error', ''))
+
+    def test_process_course_skips_verification_when_network_circuit_opens(self):
+        chaoxing = Mock(session_manager=None)
+        points = [point(i + 1) for i in range(4)]
+        with patch(
+            'api.study_runner.process_chapter',
+            side_effect=requests.exceptions.ConnectionError('offline'),
+        ), patch('api.study_runner.verify_course') as verify:
+            result = main.process_course(
+                chaoxing,
+                COURSE,
+                config(
+                    jobs=1,
+                    retry_interval=0,
+                    network_backoff_threshold=1,
+                    network_backoff_schedule=(0.0,),
+                    network_failure_limit=2,
+                ),
+                point_list={'points': points},
+            )
+        verify.assert_not_called()
+        self.assertFalse(result.success)
+        self.assertEqual(result.verification['status'], 'unknown')
+        self.assertIn(study_runner.NETWORK_CIRCUIT_OPEN_MESSAGE, result.verification['reason'])
+
+    def test_invalid_network_circuit_config_raises_input_format_error(self):
+        for overrides in (
+            {'network_backoff_threshold': 0},
+            {'network_backoff_threshold': True},
+            {'network_failure_limit': -1},
+            {'network_backoff_schedule': 'bad'},
+            {'network_backoff_schedule': (-1.0,)},
+            {'network_backoff_schedule': (float('nan'),)},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(InputFormatError):
+                main.JobProcessor(
+                    Mock(session_manager=None),
+                    COURSE,
+                    [main.ChapterTask(0, point())],
+                    config(**overrides),
+                )
 
 
 if __name__ == '__main__':
