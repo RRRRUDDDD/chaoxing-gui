@@ -139,12 +139,15 @@ class VerificationTests(OfflineToolsCase):
         self.assertIn('任务缺少明确完成状态', result['reason'])
 
     def test_unknown_kind_error_includes_kind_module_and_redacted_chapter(self):
+        from unittest.mock import patch
+
         page = '已完成任务点: <span>1</span>/1' + course_page(((101, '第一章 13800138000', False),))
         unsupported = {
             'type': 'customWidget', 'job': True, 'jobid': 'unk-1', 'isPassed': True,
             'property': {'module': 'customMod'},
         }
-        result = self.verify([page, '<input id="cardcount" value="1">', card_page([unsupported])])
+        with patch.dict('api.privacy._secrets', {}, clear=True):
+            result = self.verify([page, '<input id="cardcount" value="1">', card_page([unsupported])])
         self.assertEqual(result['status'], 'unknown')
         self.assertIn('存在未支持的任务类型', result['reason'])
         self.assertIn('customwidget', result['reason'])
