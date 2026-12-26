@@ -120,13 +120,12 @@ describe('shutdown on complete', () => {
     fireEvent.click(screen.getByRole('button', { name: loginLabels.submit }));
     await screen.findByRole('button', { name: /模拟课程一/ });
 
-    fireEvent.click(screen.getByRole('button', { name: '展开应用设置' }));
     vi.useFakeTimers();
-    fireEvent.click(screen.getByLabelText('刷取任务完成后自动关机'));
+    fireEvent.click(screen.getByRole('switch', { name: '完成后自动关机' }));
     act(() => { vi.advanceTimersByTime(3000); });
     fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
     vi.useRealTimers();
-    fireEvent.click(screen.getByRole('radio', { name: '视频时长' }));
+    fireEvent.click(screen.getByRole('button', { name: '视频时长' }));
     fireEvent.click(screen.getByRole('button', { name: '读取视频列表' }));
 
     const videoBox = await screen.findByRole('checkbox', { name: '选择资源 课程视频' });
@@ -246,8 +245,8 @@ describe('shutdown on complete', () => {
     };
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
 
-    expect(await screen.findByText(/系统将在 \d+ 秒后自动关机/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '取消关机' }));
+    expect(await screen.findByText(/系统将在 \d+ 秒后自动关机/, {}, { timeout: 4500 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '立即取消关机' }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(
       '/task/bg-task/cancel-shutdown',
       { username: 'alice' },

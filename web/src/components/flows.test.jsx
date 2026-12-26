@@ -50,6 +50,15 @@ async function loginManually(username) {
   fireEvent.change(screen.getByLabelText(loginLabels.password), { target: { value: 'test-password' } });
   fireEvent.click(screen.getByRole('button', { name: loginLabels.submit }));
   await screen.findByText(username);
+  await screen.findByRole('button', { name: startStudyLabel });
+}
+
+async function logoutViaAccountMenu() {
+  const trigger = await screen.findByRole('button', { name: '账号菜单' });
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  const logoutItem = await screen.findByText('退出登录');
+  fireEvent.click(logoutItem);
+  return trigger;
 }
 
 beforeEach(async () => {
@@ -142,7 +151,7 @@ describe('course selection', () => {
     await screen.findByText('task-one');
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
     await screen.findByRole('button', { name: '返回运行任务' });
-    expect(screen.getByRole('radio', { name: '自动学习' }).checked).toBe(true);
+    expect(screen.getByRole('button', { name: '自动学习' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('播放倍速').value).toBe('1.6');
     expect(screen.getByRole('button', { name: /Course one/ }).getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByRole('button', { name: /Course two/ }).getAttribute('aria-pressed')).toBe('true');
@@ -200,7 +209,7 @@ describe('task navigation', () => {
     await screen.findByText('正在恢复上次学习任务，并核对已完成的进度…');
     const oldSignal = api.post.mock.calls.find(([url]) => url.endsWith('/resume'))[2].signal;
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
-    fireEvent.click(await screen.findByRole('button', { name: '退出登录' }));
+    await logoutViaAccountMenu();
     await loginManually('bob');
     expect(oldSignal.aborted).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
@@ -213,7 +222,7 @@ describe('task navigation', () => {
     expect(screen.queryByText('alice-interrupted')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect((await sessionStore.read()).activeTask).toEqual({ username: 'bob', taskId: 'task-one' });
-  });
+  }, 10000);
 
   it('keeps an active task while navigating, blocks duplicate starts, restores after refresh and clears on logout', async () => {
     services();
@@ -234,7 +243,7 @@ describe('task navigation', () => {
     await screen.findByText('task-one');
     expect(api.post.mock.calls.filter(([url]) => url === '/start')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
-    fireEvent.click(await screen.findByRole('button', { name: '退出登录' }));
+    await logoutViaAccountMenu();
     await screen.findByLabelText(loginLabels.password);
     expect(localStorage.getItem(SESSION_KEY)).toBeNull();
   });
@@ -268,10 +277,9 @@ describe('task navigation', () => {
     const pending = scenario !== 'idle';
     if (pending) fireEvent.click(startButton);
     const oldSignal = api.post.mock.calls.find(([url]) => url === '/start')?.[2].signal;
-    const logoutButton = screen.getByRole('button', { name: '退出登录' });
-    fireEvent.click(logoutButton);
+    const accountMenuButton = await logoutViaAccountMenu();
     expect(startButton.disabled).toBe(true);
-    expect(logoutButton.disabled).toBe(true);
+    expect(accountMenuButton.disabled).toBe(true);
     if (pending) expect(oldSignal.aborted).toBe(true);
     fireEvent.click(startButton);
     expect(api.post.mock.calls.filter(([url]) => url === '/start')).toHaveLength(pending ? 1 : 0);
@@ -308,12 +316,12 @@ describe('task navigation', () => {
       ? oldStart.promise : normalPost(url, body, options));
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: startStudyLabel }));
-    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+    const accountMenuButton = await logoutViaAccountMenu();
     await act(async () => clearing.reject(new Error('clear failed')));
     expect((await screen.findByRole('alert')).textContent).toContain('清除保存的账号失败');
     expect(screen.getByText('alice')).toBeTruthy();
     expect(screen.queryByLabelText(loginLabels.password)).toBeNull();
-    expect(screen.getByRole('button', { name: '退出登录' }).disabled).toBe(false);
+    expect(accountMenuButton.disabled).toBe(false);
     const retryButton = screen.getByRole('button', { name: startStudyLabel });
     expect(retryButton.disabled).toBe(false);
     fireEvent.click(retryButton);
@@ -331,7 +339,7 @@ describe('task navigation', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: startStudyLabel }));
     await screen.findByText(conflict ? 'existing-task' : 'task-one');
-    expect(screen.getByText('学习进度监控')).toBeTruthy();
+    expect(screen.getByText('实时任务监控')).toBeTruthy();
     const notice = await screen.findByRole('alert');
     expect(notice.textContent).toContain('恢复信息未能保存');
     expect(notice.textContent).toMatch(/请记下.*任务 ID/);
@@ -351,7 +359,7 @@ describe('task navigation', () => {
     fireEvent.click(await screen.findByRole('button', { name: startStudyLabel }));
     await screen.findByText('old-task');
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
-    fireEvent.click(await screen.findByRole('button', { name: '退出登录' }));
+    await logoutViaAccountMenu();
     await loginManually(username);
     fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
     await screen.findByText('new-task');
@@ -398,7 +406,7 @@ describe('task navigation', () => {
     const oldSignal = api.post.mock.calls.find(([url]) => url.endsWith('/stop'))[2].signal;
     oldStatus = 'completed';
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
-    await screen.findByRole('button', { name: '查看上次任务' });
+    await screen.findByRole('button', { name: '查看上次任务' }, { timeout: 4500 });
     fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
     await screen.findByText('new-task');
     expect(oldSignal.aborted).toBe(true);

@@ -62,6 +62,14 @@ async function manualLogin(username) {
   fireEvent.change(screen.getByLabelText(loginLabels.password), { target: { value: 'mock-password' } });
   fireEvent.click(screen.getByRole('button', { name: loginLabels.submit }));
   await screen.findByText(username);
+  await screen.findByRole('button', { name: startStudyLabel });
+}
+
+async function logoutViaAccountMenu() {
+  const trigger = await screen.findByRole('button', { name: '账号菜单' });
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  const logoutItem = await screen.findByText('退出登录');
+  fireEvent.click(logoutItem);
 }
 
 beforeEach(async () => {
@@ -464,7 +472,8 @@ function appServices({ purpose = 'download', followup } = {}) {
 async function openCatalog(purpose = 'download') {
   await sessionStore.rememberLogin('alice');
   render(<App />);
-  fireEvent.click(await screen.findByRole('radio', { name: purpose === 'video_time' ? '视频时长' : '资源下载' }));
+  await screen.findByRole('button', { name: startStudyLabel });
+  fireEvent.click(screen.getByRole('button', { name: purpose === 'video_time' ? '视频时长' : '资源下载' }));
   fireEvent.click(screen.getByRole('button', { name: purpose === 'video_time' ? '读取视频列表' : '读取资源列表' }));
   await screen.findByRole('checkbox', { name: '选择资源 课程视频' });
   await waitFor(() => expect(screen.getByRole('checkbox', { name: '选择资源 课程视频' }).disabled).toBe(false));
@@ -521,7 +530,7 @@ describe('shared App start lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: '下载所选资源' }));
     const oldSignal = api.post.mock.calls.filter(([url]) => url === '/start').at(-1)[2].signal;
     fireEvent.click(screen.getByRole('button', { name: '返回课程选择' }));
-    fireEvent.click(await screen.findByRole('button', { name: '退出登录' }));
+    await logoutViaAccountMenu();
     await manualLogin('bob');
     expect(oldSignal.aborted).toBe(true);
     fireEvent.click(await screen.findByRole('button', { name: startStudyLabel }));
@@ -668,17 +677,16 @@ describe('standalone homework integrated into auto study', () => {
 
     await sessionStore.rememberLogin('alice');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: /展开答题设置/ }));
-    const toggle = await screen.findByRole('checkbox', { name: '同步处理独立作业' });
-    expect(toggle.checked).toBe(true);
+    const toggle = await screen.findByRole('switch', { name: '同步处理独立作业' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: '开始学习' }));
 
     await screen.findByText('study-hw-task');
-    await screen.findByText(/本次已暂存 1 项独立作业，未自动提交，请前往学习通核对后交卷/);
-    expect(screen.getAllByText(/独立作业 1 \/ 1/).length).toBeGreaterThanOrEqual(2);
+    await screen.findByText(/本次已处理 1 项独立作业/);
+    expect(screen.getByText(/独立作业 1 \/ 1/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /模拟课程一/ }));
-    expect(await screen.findByText(/暂不支持题型（需人工补答）：第 5 题/)).toBeTruthy();
+    expect(await screen.findByText(/暂不支持题型：第 5 题/)).toBeTruthy();
     expect(screen.getByText(/答题统计：4 \/ 5 题（已暂存，未交卷）/)).toBeTruthy();
 
     const startCall = api.post.mock.calls.find(([url]) => url === '/start');

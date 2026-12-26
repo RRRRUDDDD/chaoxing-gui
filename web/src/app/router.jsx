@@ -1,0 +1,310 @@
+import { Suspense, lazy, useEffect, useMemo } from 'react';
+import {
+  Navigate,
+  createHashRouter,
+  createMemoryRouter,
+  useRoutes,
+} from 'react-router-dom';
+import { Skeleton, SkeletonCard } from '../components/ui/Skeleton';
+import { AppShell } from '../shell/AppShell';
+import { readPreviewMode, useSessionStore } from '../stores/useSessionStore';
+
+const LoginPage = lazy(() => import('@/features/auth/LoginPage'));
+const CoursesPage = lazy(() => import('@/features/courses/CoursesPage'));
+const TaskMonitorPage = lazy(() => import('@/features/monitor/TaskMonitorPage'));
+const AiHubPage = lazy(() => import('@/features/ai-hub/AiHubPage'));
+const QuestionBankPage = lazy(() => import('@/features/question-bank/QuestionBankPage'));
+const PracticePage = lazy(() => import('@/features/practice/PracticePage'));
+const StudyGraphPage = lazy(() => import('@/features/study-graph/StudyGraphPage'));
+const AgentChatPage = lazy(() => import('@/features/tutor/AgentChatPage'));
+const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'));
+
+export const APP_ROUTES = Object.freeze({
+  ROOT: '/',
+  LOGIN: '/login',
+  COURSES: '/courses',
+  MONITOR: '/monitor',
+  MONITOR_TASK: '/monitor/:taskId',
+  AI_HUB: '/ai/hub',
+  BANK: '/bank',
+  PRACTICE: '/practice',
+  GRAPH: '/graph',
+  TUTOR: '/tutor',
+  SETTINGS: '/settings',
+  SETTINGS_TAB: '/settings/:tab',
+  SETTINGS_MODELS: '/settings/models',
+  SETTINGS_ENGINE: '/settings/engine',
+  SETTINGS_PREFERENCES: '/settings/preferences',
+  SETTINGS_DESKTOP: '/settings/desktop',
+});
+
+export const SETTINGS_TABS = Object.freeze(['models', 'engine', 'preferences', 'desktop']);
+
+/**
+ * Resolves `?preview=courses|progress` from `window.location.search` (compatible with HashRouter).
+ */
+export function resolvePreviewInitialRoute(search) {
+  const mode = readPreviewMode(search);
+  if (mode === 'courses') return APP_ROUTES.COURSES;
+  if (mode === 'progress') return APP_ROUTES.MONITOR;
+  return null;
+}
+
+/**
+ * Synchronously initializes preview session state when `?preview=courses|progress` is present.
+ */
+export function initPreviewGuard(search) {
+  const targetRoute = resolvePreviewInitialRoute(search);
+  if (!targetRoute) return null;
+  const store = useSessionStore.getState();
+  if (!store.isAuthenticated || !store.previewMode) {
+    store.initFromPreview(search);
+  }
+  return targetRoute;
+}
+
+function RouteSkeletonFallback({ label = '页面加载中', fullPage = false }) {
+  if (fullPage) {
+    return (
+      <main
+        role="status"
+        aria-label={label}
+        className="flex min-h-dvh items-center justify-center bg-surface-container p-6"
+      >
+        <div className="w-full max-w-[420px] rounded-[28px] bg-app-canvas p-8 shadow-md-1">
+          <div className="mb-6 flex flex-col items-center gap-3">
+            <Skeleton rounded="lg" className="h-14 w-14" />
+            <Skeleton rounded="sm" className="h-5 w-48" />
+            <Skeleton rounded="sm" className="h-3.5 w-36" />
+          </div>
+          <div className="space-y-4">
+            <Skeleton rounded="md" className="h-12 w-full" />
+            <Skeleton rounded="md" className="h-12 w-full" />
+            <Skeleton rounded="full" className="h-12 w-full" />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <section
+      role="status"
+      aria-label={label}
+      className="flex h-full min-h-[280px] flex-col gap-4 p-5 sm:p-6"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton rounded="sm" className="h-6 w-44" />
+        <Skeleton rounded="full" className="h-9 w-28" />
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <SkeletonCard />
+        <SkeletonCard />
+      </div>
+    </section>
+  );
+}
+
+function withRouteSuspense(element, label, fullPage = false) {
+  return (
+    <Suspense fallback={<RouteSkeletonFallback label={label} fullPage={fullPage} />}>
+      {element}
+    </Suspense>
+  );
+}
+
+function RootRedirect({ search }) {
+  const isAuthenticated = useSessionStore((s) => s.isAuthenticated);
+  const previewMode = useSessionStore((s) => s.previewMode);
+  const initFromPreview = useSessionStore((s) => s.initFromPreview);
+
+  const previewTarget = resolvePreviewInitialRoute(search);
+
+  useEffect(() => {
+    if (previewTarget && (!isAuthenticated || !previewMode)) {
+      initFromPreview(search);
+    }
+  }, [previewTarget, isAuthenticated, previewMode, initFromPreview, search]);
+
+  if (previewTarget) {
+    return <Navigate to={previewTarget} replace />;
+  }
+
+  return <Navigate to={isAuthenticated ? APP_ROUTES.COURSES : APP_ROUTES.LOGIN} replace />;
+}
+
+function LoginRouteGuard({ children, search }) {
+  const isAuthenticated = useSessionStore((s) => s.isAuthenticated);
+  const previewMode = useSessionStore((s) => s.previewMode);
+  const initFromPreview = useSessionStore((s) => s.initFromPreview);
+  const previewTarget = resolvePreviewInitialRoute(search);
+
+  useEffect(() => {
+    if (previewTarget && (!isAuthenticated || !previewMode)) {
+      initFromPreview(search);
+    }
+  }, [previewTarget, isAuthenticated, previewMode, initFromPreview, search]);
+
+  if (previewTarget) {
+    return <Navigate to={previewTarget} replace />;
+  }
+
+  return children;
+}
+
+function ProtectedShellGuard({ children, search, requireAuth = false }) {
+  const isAuthenticated = useSessionStore((s) => s.isAuthenticated);
+  const previewMode = useSessionStore((s) => s.previewMode);
+  const initFromPreview = useSessionStore((s) => s.initFromPreview);
+  const previewTarget = resolvePreviewInitialRoute(search);
+
+  useEffect(() => {
+    if (previewTarget && (!isAuthenticated || !previewMode)) {
+      initFromPreview(search);
+    }
+  }, [previewTarget, isAuthenticated, previewMode, initFromPreview, search]);
+
+  if (requireAuth && !isAuthenticated && !previewTarget) {
+    return <Navigate to={APP_ROUTES.LOGIN} replace />;
+  }
+
+  return children;
+}
+
+/**
+ * Builds the canonical MD3 × NotebookLM route tree with all 9 business domains
+ * mounted via `React.lazy` + calm MD3 `Skeleton` fallbacks.
+ */
+export function createAppRoutes(elements = {}, options = {}) {
+  const {
+    search,
+    requireAuth = false,
+    shellProps = {},
+    onLoginSuccess,
+  } = options;
+
+  const loginElement = elements.login ?? withRouteSuspense(
+    <LoginPage onLoginSuccess={onLoginSuccess} />,
+    '正在加载登录页',
+    true,
+  );
+  const shellElement = elements.shell ?? <AppShell {...shellProps} />;
+  const coursesElement = elements.courses ?? withRouteSuspense(<CoursesPage />, '正在加载课程与任务');
+  const monitorElement = elements.monitor ?? withRouteSuspense(<TaskMonitorPage />, '正在加载任务进度');
+  const monitorTaskElement = elements.monitorTask ?? monitorElement;
+  const aiHubElement = elements.aiHub ?? withRouteSuspense(<AiHubPage />, '正在加载在线查题与概览');
+  const bankElement = elements.bank ?? withRouteSuspense(<QuestionBankPage />, '正在加载题库管理');
+  const practiceElement = elements.practice ?? withRouteSuspense(<PracticePage />, '正在加载刷题练习');
+  const graphElement = elements.graph ?? withRouteSuspense(<StudyGraphPage />, '正在加载知识图谱');
+  const tutorElement = elements.tutor ?? withRouteSuspense(<AgentChatPage />, '正在加载 AI 对话');
+  const settingsElement = elements.settings ?? withRouteSuspense(<SettingsPage />, '正在加载设置中心');
+  const settingsIndexElement = elements.settingsIndex ?? settingsElement;
+  const settingsTabElement = elements.settingsTab ?? settingsElement;
+
+  return [
+    {
+      path: APP_ROUTES.ROOT,
+      element: <RootRedirect search={search} />,
+    },
+    {
+      path: APP_ROUTES.LOGIN,
+      element: (
+        <LoginRouteGuard search={search}>
+          {loginElement}
+        </LoginRouteGuard>
+      ),
+    },
+    {
+      element: (
+        <ProtectedShellGuard search={search} requireAuth={requireAuth}>
+          {shellElement}
+        </ProtectedShellGuard>
+      ),
+      children: [
+        {
+          path: APP_ROUTES.COURSES,
+          element: coursesElement,
+        },
+        {
+          path: APP_ROUTES.MONITOR,
+          element: monitorElement,
+        },
+        {
+          path: APP_ROUTES.MONITOR_TASK,
+          element: monitorTaskElement,
+        },
+        {
+          path: APP_ROUTES.AI_HUB,
+          element: aiHubElement,
+        },
+        {
+          path: APP_ROUTES.BANK,
+          element: bankElement,
+        },
+        {
+          path: APP_ROUTES.PRACTICE,
+          element: practiceElement,
+        },
+        {
+          path: APP_ROUTES.GRAPH,
+          element: graphElement,
+        },
+        {
+          path: APP_ROUTES.TUTOR,
+          element: tutorElement,
+        },
+        {
+          path: APP_ROUTES.SETTINGS,
+          element: settingsIndexElement,
+        },
+        {
+          path: APP_ROUTES.SETTINGS_TAB,
+          element: settingsTabElement,
+        },
+      ],
+    },
+    {
+      path: '*',
+      element: <RootRedirect search={search} />,
+    },
+  ];
+}
+
+/**
+ * Creates the production `HashRouter` (compatible with Tauri `ipc:` / Flask static serving)
+ * and runs the `?preview=courses|progress` initialization guard.
+ */
+export function createAppRouter(elements = {}, options = {}) {
+  const { previewInit = true, search, routerOptions, ...routeOptions } = options;
+  if (previewInit) {
+    initPreviewGuard(search);
+  }
+  return createHashRouter(createAppRoutes(elements, { ...routeOptions, search }), routerOptions);
+}
+
+/**
+ * Convenience `MemoryRouter` factory for Vitest integration tests.
+ */
+export function createMemoryAppRouter(elements = {}, options = {}) {
+  const { initialEntries, search, previewInit = false, ...routeOptions } = options;
+  const previewRoute = previewInit ? initPreviewGuard(search) : null;
+  const entries = initialEntries ?? [previewRoute || APP_ROUTES.COURSES];
+  return createMemoryRouter(createAppRoutes(elements, { ...routeOptions, search }), {
+    initialEntries: entries,
+  });
+}
+
+/**
+ * Declarative route renderer for `<HashRouter>` / `<MemoryRouter>`.
+ * Avoids Data Router `Request`/`AbortSignal` cross-realm issues while preserving
+ * identical MD3 lazy routes, auth guards, and `?preview=courses|progress` support.
+ */
+export function AppRoutes({ elements, search, requireAuth = true, shellProps, onLoginSuccess }) {
+  const routes = useMemo(
+    () => createAppRoutes(elements, { search, requireAuth, shellProps, onLoginSuccess }),
+    [elements, search, requireAuth, shellProps, onLoginSuccess],
+  );
+  return useRoutes(routes);
+}
+
+export default createAppRouter;
