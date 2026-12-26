@@ -1,6 +1,10 @@
 export const THEME_STORAGE_KEY = 'chaoxing_theme_preference';
 export const THEME_PREFERENCES = ['light', 'dark', 'system'];
 export const DEFAULT_THEME_PREFERENCE = 'system';
+export const THEME_COLORS = {
+  light: '#F0F4F9',
+  dark: '#131314',
+};
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
@@ -55,7 +59,16 @@ export function resolveTheme(preference, systemTheme = getSystemTheme()) {
   return systemTheme === 'dark' ? 'dark' : 'light';
 }
 
-let transitionTimer = null;
+let activeViewTransition = null;
+let transitionFallbackTimer = null;
+
+function clearActiveTransition() {
+  if (transitionFallbackTimer) {
+    clearTimeout(transitionFallbackTimer);
+    transitionFallbackTimer = null;
+  }
+  activeViewTransition = null;
+}
 
 export function applyThemeToDocument(
   resolvedTheme,
@@ -64,19 +77,55 @@ export function applyThemeToDocument(
   const root = doc?.documentElement;
   if (!root) return;
   const next = resolvedTheme === 'dark' ? 'dark' : 'light';
-  const changed = root.dataset.theme && root.dataset.theme !== next;
+  const changed = Boolean(root.dataset.theme && root.dataset.theme !== next);
 
-  if (animate && changed && !prefersReducedMotion()) {
-    root.dataset.themeTransition = 'true';
-    if (transitionTimer) clearTimeout(transitionTimer);
-    transitionTimer = setTimeout(() => {
-      transitionTimer = null;
-      if (root.dataset.themeTransition) delete root.dataset.themeTransition;
-    }, 240);
+  const commitTheme = () => {
+    root.dataset.theme = next;
+    root.style.colorScheme = next;
+    const meta = doc.querySelector?.('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', THEME_COLORS[next]);
+    }
+  };
+
+  if (
+    animate
+    && changed
+    && !prefersReducedMotion()
+    && typeof doc.startViewTransition === 'function'
+  ) {
+    if (activeViewTransition) {
+      try {
+        activeViewTransition.skipTransition?.();
+      } catch {
+        // Ignore skipTransition errors on settled transitions.
+      }
+      clearActiveTransition();
+    }
+    try {
+      const transition = doc.startViewTransition(() => {
+        commitTheme();
+      });
+      activeViewTransition = transition;
+      transitionFallbackTimer = setTimeout(() => {
+        if (activeViewTransition === transition) {
+          clearActiveTransition();
+        }
+      }, 400);
+      Promise.resolve(transition?.finished)
+        .catch(() => {})
+        .finally(() => {
+          if (activeViewTransition === transition) {
+            clearActiveTransition();
+          }
+        });
+      return;
+    } catch {
+      clearActiveTransition();
+    }
   }
 
-  root.dataset.theme = next;
-  root.style.colorScheme = next;
+  commitTheme();
 }
 
 export function subscribeSystemTheme(listener, matchMediaFn = globalThis?.window?.matchMedia) {
@@ -198,10 +247,14 @@ export function subscribeThemeStore(listener) {
 }
 
 export function resetThemeStore() {
-  if (transitionTimer) {
-    clearTimeout(transitionTimer);
-    transitionTimer = null;
+  if (activeViewTransition) {
+    try {
+      activeViewTransition.skipTransition?.();
+    } catch {
+      // Ignore cleanup errors.
+    }
   }
+  clearActiveTransition();
   if (storeUnsubscribeMedia) {
     storeUnsubscribeMedia();
     storeUnsubscribeMedia = null;

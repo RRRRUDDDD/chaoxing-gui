@@ -1,0 +1,17 @@
+{
+  "name": "超星学习通 · 自动化学习助手",
+  "short_name": "超星助手",
+  "description": "超星学习通自动化学习助手",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F0F4F9",
+  "theme_color": "#F0F4F9",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

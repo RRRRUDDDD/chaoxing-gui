@@ -5,132 +5,308 @@
 @layer base {
   :root {
     color-scheme: light;
-    /* 现代工具风 · 石墨蓝灰（浅色） */
-    --ink: 220 25% 12%;        /* 主文字 #171C26 */
-    --body: 220 14% 34%;       /* 正文 */
-    --faint: 220 10% 44%;      /* 次级文字 */
-    --canvas: 220 20% 98%;     /* 页面底 #F7F8FA */
-    --surface: 0 0% 100%;      /* 卡片/浮层面 #FFFFFF */
-    --soft: 220 16% 95%;       /* 次级面/悬停面 */
-    --line: 220 14% 89%;       /* 分隔线 #DFDFE6 */
-    --scrim: 222 28% 10%;      /* 遮罩底色（配合 /40 等透明度使用） */
 
-    --brand: 221 78% 48%;      /* 品牌蓝 */
-    --brand-dark: 221 78% 40%;
-    --brand-soft: 221 80% 96%;
+    /* =====================================================================
+     * Google Material Design 3 (MD3) × NotebookLM Design Tokens — Light
+     * ===================================================================== */
 
-    --accent: 245 62% 54%;     /* AI / 复核 / 视觉辅助紫蓝 */
-    --accent-soft: 245 75% 96%;
-    --accent-ink: 245 58% 42%;
+    /* 5 级色调表面阶梯（Tonal Surface Elevation） */
+    --md-sys-color-surface: #F8FAFD;
+    --md-sys-color-surface-container-lowest: #FFFFFF;
+    --md-sys-color-surface-container-low: #F8FAFD;
+    --md-sys-color-surface-container: #F0F4F9;
+    --md-sys-color-surface-container-high: #E9EEF6;
+    --md-sys-color-surface-container-highest: #DDE3EA;
+    --md-sys-color-scrim: rgba(15, 23, 42, 0.36);
+    --md-sys-color-inverse-surface: #303030;
+    --md-sys-color-inverse-on-surface: #F2F2F2;
+    --md-sys-color-inverse-primary: #A8C7FA;
 
-    --success: 152 58% 36%;
-    --success-soft: 152 52% 94%;
-    --success-ink: 152 58% 26%;
+    /* NotebookLM 主画布与次级支持卡语义别名 */
+    --app-canvas-main: var(--md-sys-color-surface-container-lowest);
+    --app-card-tonal: var(--md-sys-color-surface-container-low);
 
-    --danger: 0 68% 48%;
-    --danger-soft: 0 72% 96%;
-    --danger-ink: 0 68% 40%;
+    /* 中性文字与描边 */
+    --md-sys-color-on-surface: #1F1F1F;
+    --md-sys-color-on-surface-variant: #444746;
+    --md-sys-color-outline: #747775;
+    --md-sys-color-outline-variant: #C4C7C5;
 
-    --warning: 36 82% 44%;
-    --warning-soft: 38 92% 94%;
-    --warning-ink: 32 85% 28%;
+    /* 主色（Primary） */
+    --md-sys-color-primary: #0B57D0;
+    --md-sys-color-on-primary: #FFFFFF;
+    --md-sys-color-primary-container: #D3E3FD;
+    --md-sys-color-on-primary-container: #041E49;
 
-    --terminal: 222 28% 11%;   /* 统一日志与代码块暗面 */
-    --terminal-border: 222 18% 20%;
-    --terminal-ink: 215 24% 91%;
-    --terminal-muted: 215 14% 62%;
+    /* 次色（Secondary · 导航激活胶囊） */
+    --md-sys-color-secondary: #445E91;
+    --md-sys-color-on-secondary: #FFFFFF;
+    --md-sys-color-secondary-container: #D3E3FD;
+    --md-sys-color-on-secondary-container: #041E49;
 
-    --shadow-xs: 0 1px 2px 0 rgb(16 24 40 / 0.05);
-    --shadow-card: 0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 3px 0 rgb(16 24 40 / 0.06);
-    --shadow-lift: 0 8px 20px -4px rgb(16 24 40 / 0.1), 0 3px 8px -2px rgb(16 24 40 / 0.05);
+    /* 第三色（Tertiary · 成功/掌握） */
+    --md-sys-color-tertiary: #146C2E;
+    --md-sys-color-on-tertiary: #FFFFFF;
+    --md-sys-color-tertiary-container: #C4EED0;
+    --md-sys-color-on-tertiary-container: #072711;
 
-    /* 知识图谱 SVG 语义色 */
-    --graph-edge: #CBD5E1;
-    --graph-edge-active: #2563EB;
-    --graph-arrow: #94A3B8;
-    --graph-label-bg: #FFFFFF;
-    --graph-label-border: #E2E8F0;
-    --graph-label-border-active: #93C5FD;
-    --graph-label-text: #64748B;
-    --graph-label-text-active: #1D4ED8;
-    --graph-subtext: #64748B;
-    --graph-node-0-fill: #F8FAFC;
-    --graph-node-0-stroke: #94A3B8;
-    --graph-node-0-text: #334155;
-    --graph-node-1-fill: #FEF3C7;
-    --graph-node-1-stroke: #D97706;
-    --graph-node-1-text: #92400E;
-    --graph-node-2-fill: #DBEAFE;
-    --graph-node-2-stroke: #2563EB;
-    --graph-node-2-text: #1E40AF;
-    --graph-node-3-fill: #DCFCE7;
-    --graph-node-3-stroke: #16A34A;
-    --graph-node-3-text: #166534;
+    /* 告警色（Warning · 核验/待修/未保存） */
+    --md-sys-color-warning: #8C5000;
+    --md-sys-color-on-warning: #FFFFFF;
+    --md-sys-color-warning-container: #FFEFD2;
+    --md-sys-color-on-warning-container: #4E2A00;
+
+    /* 错误与紧急阻断（Error · 人脸/关机/危险） */
+    --md-sys-color-error: #B3261E;
+    --md-sys-color-on-error: #FFFFFF;
+    --md-sys-color-error-container: #F9DEDC;
+    --md-sys-color-on-error-container: #410E0B;
+
+    /* 执行日志终端专用令牌 */
+    --md-log-bg: #1E1F20;
+    --md-log-header: #282A2C;
+    --md-log-fg: #E3E3E3;
+    --md-log-muted: #9AA0A6;
+    --md-log-info: #8AB4F8;
+    --md-log-success: #81C995;
+    --md-log-warning: #FDD663;
+    --md-log-error: #F28B82;
+
+    /* 知识图谱画布点阵 */
+    --md-graph-dot: #D3DAE3;
+
+    /* MD3 Shape Scale */
+    --md-sys-shape-none: 0px;
+    --md-sys-shape-xs: 4px;
+    --md-sys-shape-sm: 8px;
+    --md-sys-shape-md: 12px;
+    --md-sys-shape-lg: 16px;
+    --md-sys-shape-xl: 24px;
+    --md-sys-shape-dialog: 28px;
+    --md-sys-shape-full: 9999px;
+
+    /* 离线字体排印栈 */
+    --md-ref-typeface-plain: "Inter Variable", "Inter", "HarmonyOS Sans SC", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system,
+      BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --md-ref-typeface-mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Mono",
+      "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* MD3 动效曲线（零 Framer Motion） */
+    --md-sys-motion-emphasized: cubic-bezier(0.2, 0, 0, 1);
+    --md-sys-motion-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+    --md-sys-motion-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+    /* MD3 极简悬浮层级阴影 */
+    --md-sys-elevation-1: 0 2px 8px rgba(0, 0, 0, 0.10);
+    --md-sys-elevation-2: 0 4px 16px rgba(0, 0, 0, 0.12);
+    --md-sys-elevation-3: 0 8px 28px rgba(0, 0, 0, 0.14);
+
+    /* =====================================================================
+     * Legacy Token 别名映射（过渡期映射至 MD3 色值，确保现有旧组件 0 样式断裂）
+     * ===================================================================== */
+    --ink: 0 0% 12%;           /* #1F1F1F on-surface */
+    --body: 160 2% 27%;        /* #444746 on-surface-variant */
+    --faint: 140 2% 46%;       /* #747775 outline */
+    --canvas: 213 43% 96%;     /* #F0F4F9 surface-container */
+    --surface: 0 0% 100%;      /* #FFFFFF surface-container-lowest */
+    --soft: 217 42% 94%;       /* #E9EEF6 surface-container-high */
+    --line: 212 24% 89%;       /* #DDE3EA surface-container-highest */
+    --scrim: 222 47% 11%;      /* #0F172A scrim base */
+
+    --brand: 217 90% 43%;      /* #0B57D0 primary */
+    --brand-dark: 217 90% 33%; /* #0842A0 */
+    --brand-soft: 217 91% 91%; /* #D3E3FD primary-container */
+
+    --accent: 217 90% 43%;     /* #0B57D0 primary */
+    --accent-soft: 217 91% 91%;/* #D3E3FD primary-container */
+    --accent-ink: 217 90% 15%; /* #041E49 on-primary-container */
+
+    --success: 138 69% 25%;    /* #146C2E tertiary */
+    --success-soft: 137 57% 85%;/* #C4EED0 tertiary-container */
+    --success-ink: 139 70% 9%; /* #072711 on-tertiary-container */
+
+    --danger: 3 71% 41%;       /* #B3261E error */
+    --danger-soft: 4 73% 92%;  /* #F9DEDC error-container */
+    --danger-ink: 3 71% 15%;   /* #410E0B on-error-container */
+
+    --warning: 34 100% 27%;    /* #8C5000 warning */
+    --warning-soft: 39 100% 91%;/* #FFEFD2 warning-container */
+    --warning-ink: 32 100% 15%;/* #4E2A00 on-warning-container */
+
+    --terminal: 210 3% 12%;    /* #1E1F20 md-log-bg */
+    --terminal-border: 210 4% 21%;/* #333537 */
+    --terminal-ink: 0 0% 89%;  /* #E3E3E3 md-log-fg */
+    --terminal-muted: 210 6% 63%;/* #9AA0A6 md-log-muted */
+
+    --shadow-xs: 0 1px 2px 0 rgb(15 23 42 / 0.05);
+    --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 1px 3px 0 rgb(15 23 42 / 0.06);
+    --shadow-lift: var(--md-sys-elevation-3);
+
+    /* 知识图谱 SVG 语义色（对齐 MD3 角色） */
+    --graph-edge: var(--md-sys-color-outline-variant);
+    --graph-edge-active: var(--md-sys-color-primary);
+    --graph-arrow: var(--md-sys-color-outline);
+    --graph-label-bg: var(--md-sys-color-surface-container-lowest);
+    --graph-label-border: var(--md-sys-color-outline-variant);
+    --graph-label-border-active: var(--md-sys-color-primary);
+    --graph-label-text: var(--md-sys-color-on-surface-variant);
+    --graph-label-text-active: var(--md-sys-color-primary);
+    --graph-subtext: var(--md-sys-color-on-surface-variant);
+    --graph-node-0-fill: var(--md-sys-color-surface-container-low);
+    --graph-node-0-stroke: var(--md-sys-color-outline);
+    --graph-node-0-text: var(--md-sys-color-on-surface);
+    --graph-node-1-fill: var(--md-sys-color-warning-container);
+    --graph-node-1-stroke: var(--md-sys-color-warning);
+    --graph-node-1-text: var(--md-sys-color-on-warning-container);
+    --graph-node-2-fill: var(--md-sys-color-primary-container);
+    --graph-node-2-stroke: var(--md-sys-color-primary);
+    --graph-node-2-text: var(--md-sys-color-on-primary-container);
+    --graph-node-3-fill: var(--md-sys-color-tertiary-container);
+    --graph-node-3-stroke: var(--md-sys-color-tertiary);
+    --graph-node-3-text: var(--md-sys-color-on-tertiary-container);
   }
 
   :root[data-theme="dark"] {
     color-scheme: dark;
-    /* 现代工具风 · 石墨蓝灰（暗色） */
-    --ink: 220 20% 94%;        /* 主文字 #ECEFF4 */
-    --body: 220 14% 78%;       /* 正文 #BFC6D2 */
-    --faint: 220 10% 60%;      /* 次级文字 #8E97A6 */
-    --canvas: 222 24% 9%;      /* 页面底 #11151E */
-    --surface: 222 22% 13%;    /* 卡片/浮层面 #1A202C */
-    --soft: 222 20% 18%;       /* 次级面/悬停面 #252D3D */
-    --line: 222 16% 24%;       /* 分隔线 #333C4D */
-    --scrim: 222 40% 4%;       /* 暗色遮罩底色（更深沉，不发白） */
 
-    --brand: 217 90% 64%;      /* 品牌蓝 */
-    --brand-dark: 217 90% 56%;
-    --brand-soft: 221 45% 20%;
+    /* =====================================================================
+     * Google Material Design 3 (MD3) × NotebookLM Design Tokens — Dark
+     * ===================================================================== */
 
-    --accent: 245 80% 72%;     /* AI / 复核 / 视觉辅助紫蓝 */
-    --accent-soft: 245 38% 22%;
-    --accent-ink: 245 88% 80%;
+    /* 5 级色调表面阶梯（Dark） */
+    --md-sys-color-surface: #131314;
+    --md-sys-color-surface-container-lowest: #0E0E10;
+    --md-sys-color-surface-container-low: #1E1F20;
+    --md-sys-color-surface-container: #131314;
+    --md-sys-color-surface-container-high: #282A2C;
+    --md-sys-color-surface-container-highest: #333537;
+    --md-sys-color-scrim: rgba(0, 0, 0, 0.64);
+    --md-sys-color-inverse-surface: #E3E3E3;
+    --md-sys-color-inverse-on-surface: #1F1F1F;
+    --md-sys-color-inverse-primary: #0B57D0;
 
-    --success: 152 55% 46%;
-    --success-soft: 152 38% 18%;
-    --success-ink: 152 62% 68%;
+    /* NotebookLM 主画布与次级支持卡语义别名 */
+    --app-canvas-main: var(--md-sys-color-surface-container-low);
+    --app-card-tonal: var(--md-sys-color-surface-container-high);
 
-    --danger: 0 74% 62%;
-    --danger-soft: 0 42% 20%;
-    --danger-ink: 0 82% 74%;
+    /* 中性文字与描边 */
+    --md-sys-color-on-surface: #E3E3E3;
+    --md-sys-color-on-surface-variant: #C4C7C5;
+    --md-sys-color-outline: #8E918F;
+    --md-sys-color-outline-variant: #444746;
 
-    --warning: 38 86% 56%;
-    --warning-soft: 36 44% 19%;
-    --warning-ink: 40 90% 70%;
+    /* 主色（Primary） */
+    --md-sys-color-primary: #A8C7FA;
+    --md-sys-color-on-primary: #062E6F;
+    --md-sys-color-primary-container: #0842A0;
+    --md-sys-color-on-primary-container: #D3E3FD;
 
-    --terminal: 222 28% 7%;
-    --terminal-border: 222 18% 18%;
-    --terminal-ink: 215 24% 90%;
-    --terminal-muted: 215 14% 58%;
+    /* 次色（Secondary · 导航激活胶囊） */
+    --md-sys-color-secondary: #B8C8E0;
+    --md-sys-color-on-secondary: #1D314B;
+    --md-sys-color-secondary-container: #004A77;
+    --md-sys-color-on-secondary-container: #C2E7FF;
+
+    /* 第三色（Tertiary · 成功/掌握） */
+    --md-sys-color-tertiary: #6DD58C;
+    --md-sys-color-on-tertiary: #0A3818;
+    --md-sys-color-tertiary-container: #0F5223;
+    --md-sys-color-on-tertiary-container: #C4EED0;
+
+    /* 告警色（Warning · 核验/待修/未保存） */
+    --md-sys-color-warning: #F9B84A;
+    --md-sys-color-on-warning: #3D2200;
+    --md-sys-color-warning-container: #5C3600;
+    --md-sys-color-on-warning-container: #FFEFD2;
+
+    /* 错误与紧急阻断（Error · 人脸/关机/危险） */
+    --md-sys-color-error: #F2B8B5;
+    --md-sys-color-on-error: #601410;
+    --md-sys-color-error-container: #8C1D18;
+    --md-sys-color-on-error-container: #F9DEDC;
+
+    /* 执行日志终端专用令牌（Dark） */
+    --md-log-bg: #0E0E10;
+    --md-log-header: #17181A;
+    --md-log-fg: #E3E3E3;
+    --md-log-muted: #8E918F;
+    --md-log-info: #8AB4F8;
+    --md-log-success: #81C995;
+    --md-log-warning: #FDD663;
+    --md-log-error: #F28B82;
+
+    /* 知识图谱画布点阵 */
+    --md-graph-dot: #333537;
+
+    /* MD3 极简悬浮层级阴影（Dark） */
+    --md-sys-elevation-1: 0 2px 10px rgba(0, 0, 0, 0.36);
+    --md-sys-elevation-2: 0 4px 18px rgba(0, 0, 0, 0.44);
+    --md-sys-elevation-3: 0 12px 36px rgba(0, 0, 0, 0.55);
+
+    /* =====================================================================
+     * Legacy Token 别名映射（Dark · 兼顾旧按钮 text-white 对比度与 MD3 色调一致）
+     * ===================================================================== */
+    --ink: 0 0% 89%;           /* #E3E3E3 on-surface */
+    --body: 140 3% 77%;        /* #C4C7C5 on-surface-variant */
+    --faint: 140 2% 56%;       /* #8E918F outline */
+    --canvas: 240 3% 8%;       /* #131314 surface-container */
+    --surface: 210 3% 12%;     /* #1E1F20 surface-container-low */
+    --soft: 210 5% 16%;        /* #282A2C surface-container-high */
+    --line: 160 2% 27%;        /* #444746 outline-variant */
+    --scrim: 0 0% 0%;          /* #000000 */
+
+    --brand: 214 82% 51%;      /* #1A73E8 兼顾旧组件 bg-brand text-white 对比度 */
+    --brand-dark: 217 90% 43%; /* #0B57D0 */
+    --brand-soft: 217 90% 33%; /* #0842A0 primary-container */
+
+    --accent: 217 89% 82%;     /* #A8C7FA primary */
+    --accent-soft: 203 100% 23%;/* #004A77 secondary-container */
+    --accent-ink: 204 100% 88%;/* #C2E7FF on-secondary-container */
+
+    --success: 139 55% 63%;    /* #6DD58C tertiary */
+    --success-soft: 138 69% 19%;/* #0F5223 tertiary-container */
+    --success-ink: 137 57% 85%;/* #C4EED0 on-tertiary-container */
+
+    --danger: 4 71% 50%;       /* #D93025 兼顾旧组件 bg-danger text-white 对比度 */
+    --danger-soft: 3 71% 32%;  /* #8C1D18 error-container */
+    --danger-ink: 4 73% 92%;   /* #F9DEDC on-error-container */
+
+    --warning: 38 94% 63%;     /* #F9B84A warning */
+    --warning-soft: 35 100% 18%;/* #5C3600 warning-container */
+    --warning-ink: 39 100% 91%;/* #FFEFD2 on-warning-container */
+
+    --terminal: 240 7% 6%;     /* #0E0E10 md-log-bg */
+    --terminal-border: 210 4% 21%;/* #333537 */
+    --terminal-ink: 0 0% 89%;  /* #E3E3E3 md-log-fg */
+    --terminal-muted: 140 2% 56%;/* #8E918F md-log-muted */
 
     --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.32);
     --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.35), 0 1px 3px 0 rgb(0 0 0 / 0.4);
-    --shadow-lift: 0 12px 28px -4px rgb(0 0 0 / 0.55), 0 4px 12px -2px rgb(0 0 0 / 0.42);
+    --shadow-lift: var(--md-sys-elevation-3);
 
-    /* 知识图谱 SVG 语义色（暗色） */
-    --graph-edge: #3B4659;
-    --graph-edge-active: #60A5FA;
-    --graph-arrow: #64748B;
-    --graph-label-bg: #1A202C;
-    --graph-label-border: #333C4D;
-    --graph-label-border-active: #3B82F6;
-    --graph-label-text: #94A3B8;
-    --graph-label-text-active: #93C5FD;
-    --graph-subtext: #94A3B8;
-    --graph-node-0-fill: #1E2533;
-    --graph-node-0-stroke: #475569;
-    --graph-node-0-text: #CBD5E1;
-    --graph-node-1-fill: #332714;
-    --graph-node-1-stroke: #D97706;
-    --graph-node-1-text: #FCD34D;
-    --graph-node-2-fill: #192946;
-    --graph-node-2-stroke: #3B82F6;
-    --graph-node-2-text: #93C5FD;
-    --graph-node-3-fill: #142E24;
-    --graph-node-3-stroke: #22C55E;
-    --graph-node-3-text: #86EFAC;
+    /* 知识图谱 SVG 语义色（暗色，对齐 MD3 角色） */
+    --graph-edge: var(--md-sys-color-outline-variant);
+    --graph-edge-active: var(--md-sys-color-primary);
+    --graph-arrow: var(--md-sys-color-outline);
+    --graph-label-bg: var(--md-sys-color-surface-container-low);
+    --graph-label-border: var(--md-sys-color-outline-variant);
+    --graph-label-border-active: var(--md-sys-color-primary);
+    --graph-label-text: var(--md-sys-color-on-surface-variant);
+    --graph-label-text-active: var(--md-sys-color-primary);
+    --graph-subtext: var(--md-sys-color-on-surface-variant);
+    --graph-node-0-fill: var(--md-sys-color-surface-container-high);
+    --graph-node-0-stroke: var(--md-sys-color-outline);
+    --graph-node-0-text: var(--md-sys-color-on-surface);
+    --graph-node-1-fill: var(--md-sys-color-warning-container);
+    --graph-node-1-stroke: var(--md-sys-color-warning);
+    --graph-node-1-text: var(--md-sys-color-on-warning-container);
+    --graph-node-2-fill: var(--md-sys-color-primary-container);
+    --graph-node-2-stroke: var(--md-sys-color-primary);
+    --graph-node-2-text: var(--md-sys-color-on-primary-container);
+    --graph-node-3-fill: var(--md-sys-color-tertiary-container);
+    --graph-node-3-stroke: var(--md-sys-color-tertiary);
+    --graph-node-3-text: var(--md-sys-color-on-tertiary-container);
   }
 
   * {
@@ -139,12 +315,11 @@
 
   html {
     min-width: 320px;
-    font-size: clamp(93.75%, calc(89.0625% + 0.1vw), 106.25%);
+    font-size: 16px;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     scroll-behavior: smooth;
-    background-color: hsl(var(--canvas));
-    transition: background-color 200ms ease, color 200ms ease;
+    background-color: var(--md-sys-color-surface-container);
   }
 
   body {
@@ -152,22 +327,11 @@
     min-width: 320px;
     min-height: 100vh;
     overflow-x: hidden;
-    transition: background-color 200ms ease, color 200ms ease;
-  }
-
-  :root[data-theme-transition="true"] *,
-  :root[data-theme-transition="true"] *::before,
-  :root[data-theme-transition="true"] *::after {
-    transition:
-      background-color 200ms ease,
-      border-color 200ms ease,
-      color 200ms ease,
-      box-shadow 200ms ease !important;
   }
 
   :root[data-theme="dark"] select option {
-    background-color: hsl(var(--surface));
-    color: hsl(var(--ink));
+    background-color: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
   }
 
   #root,
@@ -176,12 +340,15 @@
   }
 
   ::selection {
-    background: hsl(var(--brand) / 0.2);
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
   }
 
-  /* 数字对齐 */
-  .tnum {
-    font-variant-numeric: tabular-nums;
+  /* View Transitions 主题切换平滑淡化（替代高开销的 * { transition !important }） */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 260ms;
+    animation-timing-function: var(--md-sys-motion-emphasized);
   }
 
   /* 现代自适应多行输入框：优先使用原生 field-sizing: content，旧内核自动由组件脚本降级 */
@@ -197,32 +364,109 @@
     justify-content: center;
     min-height: 18px;
     padding: 0 5px;
-    border-radius: 5px;
-    border: 1px solid hsl(var(--line));
-    background-color: hsl(var(--canvas));
-    color: hsl(var(--body));
-    font-family: theme('fontFamily.mono');
+    border-radius: var(--md-sys-shape-xs);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background-color: var(--md-sys-color-surface-container);
+    color: var(--md-sys-color-on-surface-variant);
+    font-family: var(--md-ref-typeface-mono);
     font-size: 10px;
     font-weight: 500;
     line-height: 1;
-    box-shadow: 0 1px 0 hsl(var(--line) / 0.85);
+    box-shadow: 0 1px 0 var(--md-sys-color-outline-variant);
   }
 
   /* 全局细滚动条：标准属性优先，旧内核在 @supports not 中平滑降级。 */
   * {
     scrollbar-width: thin;
-    scrollbar-color: hsl(var(--line)) transparent;
+    scrollbar-color: var(--md-sys-color-outline-variant) transparent;
   }
   @supports not (scrollbar-color: auto) {
     * { scrollbar-width: auto; }
     *::-webkit-scrollbar { width: 6px; height: 6px; }
-    *::-webkit-scrollbar-thumb { border-radius: 9999px; background: hsl(var(--line)); }
-    *::-webkit-scrollbar-thumb:hover { background: hsl(var(--faint)); }
+    *::-webkit-scrollbar-thumb { border-radius: 9999px; background: var(--md-sys-color-outline-variant); }
+    *::-webkit-scrollbar-thumb:hover { background: var(--md-sys-color-outline); }
     *::-webkit-scrollbar-track { background: transparent; }
   }
 }
 
+@layer utilities {
+  /* 等宽数字对齐（进度、倒计时、时长、Token 统计等强制使用） */
+  .tnum {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+
+  /* 移动端安全区适配工具类 */
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .pl-safe {
+    padding-left: env(safe-area-inset-left, 0px);
+  }
+  .pr-safe {
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  .px-safe {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  .py-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* 移动端二维码长按保存红线：严禁 -webkit-touch-callout: none 或 pointer-events: none */
+  .qr-safe-img {
+    -webkit-touch-callout: default;
+    user-select: auto;
+    -webkit-user-select: auto;
+    pointer-events: auto;
+  }
+
+  /* Tauri 内容区文本选中与复制语义类 */
+  .selectable-content {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+}
+
 @layer components {
+  /* MD3 State Layer 引擎（置于 components 层，确保 Tailwind 的 absolute/fixed 等定位工具类优先级高于默认 position: relative） */
+  .md-state-layer {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .md-state-layer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background-color: var(--md-state-layer-color, currentColor);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms var(--md-sys-motion-emphasized);
+  }
+  .md-state-layer:hover:not(:disabled):not([aria-disabled="true"])::after {
+    opacity: 0.08;
+  }
+  .md-state-layer:focus-visible:not(:disabled):not([aria-disabled="true"]) {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+  }
+  .md-state-layer:focus-visible:not(:disabled):not([aria-disabled="true"])::after {
+    opacity: 0.10;
+  }
+  .md-state-layer:active:not(:disabled):not([aria-disabled="true"])::after {
+    opacity: 0.12;
+  }
+  .md-state-layer:disabled::after,
+  .md-state-layer[aria-disabled="true"]::after {
+    opacity: 0;
+  }
+
   /* 统一页面内容容器：随视口舒适扩展，在超宽屏收口至 1480px 避免阅读行过长 */
   .page-shell {
     width: 100%;
@@ -241,49 +485,12 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+      animation-duration: 0.01ms !important;
+    }
   }
 }
 
 /* Hidden panels retain React drafts but never participate in focus or layout. */
 [hidden] { display: none !important; }
-
-.desktop-shell {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-}
-.desktop-content {
-  flex: 1;
-  min-height: 0;
-}
-
-@media (min-width: 768px) {
-  .course-page { display: flex; flex-direction: column; height: 100dvh; }
-  .desktop-shell:has(div:not([hidden]) > .course-page) { height: 100dvh; }
-  .desktop-shell:has(div:not([hidden]) > .course-page) > .desktop-content,
-  .desktop-shell:has(div:not([hidden]) > .course-page) .App,
-  .desktop-shell:has(div:not([hidden]) > .course-page) .App > div:not([hidden]) {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-  }
-  .desktop-shell:has(div:not([hidden]) > .course-page) .course-page {
-    flex: 1;
-    height: auto;
-    min-height: 0;
-  }
-  .course-page > header { flex-shrink: 0; }
-  .course-main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .course-body { flex: 1; min-height: 22rem; }
-  .course-list, .course-config { height: 100%; }
-  .course-list > div { flex-shrink: 0; }
-  .course-parameters { min-height: 10rem; }
-}
-@media (min-width: 768px) and (max-height: 700px) {
-  .course-main { padding-block: 0.75rem; }
-  .course-heading { margin-bottom: 0.75rem; }
-  .course-heading h1 { font-size: 1.25rem; }
-  .course-parameters .p-5 { padding: 1rem; }
-  .course-parameters .space-y-5 > :not([hidden]) ~ :not([hidden]) { margin-top: 1rem; }
-}

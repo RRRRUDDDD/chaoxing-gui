@@ -2,15 +2,18 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F0F4F9" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>超星学习通 · 自动化学习助手</title>
     <meta name="description" content="超星学习通自动化学习助手" />
     <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <style>
-      /* 防闪白:与 index.css 浅色/暗色画布底色一致 */
-      html { background: #f7f8fa; color-scheme: light; }
-      html[data-theme="dark"] { background: #11151e; color-scheme: dark; }
+      /* 防闪白：与 MD3 surface-container 冷启动底色及 tauri.conf.json 保持三端同步 */
+      html { background: #F0F4F9; color-scheme: light; }
+      html[data-theme="dark"] { background: #131314; color-scheme: dark; }
     </style>
     <script>
       (function () {
@@ -22,6 +25,8 @@
           var theme = isDark ? 'dark' : 'light';
           document.documentElement.dataset.theme = theme;
           document.documentElement.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#131314' : '#F0F4F9');
         } catch (e) {
           document.documentElement.dataset.theme = 'light';
           document.documentElement.style.colorScheme = 'light';

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  THEME_COLORS,
   THEME_STORAGE_KEY,
   applyThemeToDocument,
   normalizeThemePreference,
@@ -82,6 +83,41 @@ describe('theme utilities', () => {
     applyThemeToDocument('light');
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(document.documentElement.style.colorScheme).toBe('light');
+  });
+
+  it('syncs meta theme-color and guards view transition re-entry safely', () => {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = THEME_COLORS.light;
+    document.head.appendChild(meta);
+
+    try {
+      applyThemeToDocument('dark');
+      expect(meta.getAttribute('content')).toBe('#131314');
+
+      const skipFirst = vi.fn();
+      const skipSecond = vi.fn();
+      let callCount = 0;
+      document.startViewTransition = vi.fn((cb) => {
+        callCount += 1;
+        cb();
+        return {
+          finished: new Promise(() => {}),
+          skipTransition: callCount === 1 ? skipFirst : skipSecond,
+        };
+      });
+
+      applyThemeToDocument('light', { animate: true });
+      expect(meta.getAttribute('content')).toBe('#F0F4F9');
+      expect(skipFirst).not.toHaveBeenCalled();
+
+      applyThemeToDocument('dark', { animate: true });
+      expect(skipFirst).toHaveBeenCalledTimes(1);
+      expect(meta.getAttribute('content')).toBe('#131314');
+    } finally {
+      delete document.startViewTransition;
+      meta.remove();
+    }
   });
 });
 
