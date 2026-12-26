@@ -253,5 +253,5 @@ describe('shutdown on complete', () => {
       { signal: expect.any(AbortSignal) },
     ));
     await waitFor(() => expect(screen.queryByText(/系统将在 \d+ 秒后自动关机/)).toBeNull());
-  });
+  }, 10000);
 });

@@ -40,6 +40,28 @@ if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
 }
 
 if (typeof Element !== 'undefined') {
+  // Guard against nwsapi@2.2.27 + jsdom infinite recursion in matchesNative()
+  // when @floating-ui/dom's isTopLayer() queries :modal / :popover-open / :fullscreen.
+  // Because jsdom delegates Element.prototype.matches to nwsapi without installing
+  // a separate native matcher, nwsapi calls node.matches() recursively until stack
+  // overflow (~2M+ calls per Radix DropdownMenu/Popover open).
+  if (typeof Element.prototype.matches === 'function') {
+    const originalMatches = Element.prototype.matches;
+    let inMatches = false;
+    Object.defineProperty(Element.prototype, 'matches', {
+      configurable: true,
+      writable: true,
+      value(selector) {
+        if (inMatches) return false;
+        inMatches = true;
+        try {
+          return originalMatches.call(this, selector);
+        } finally {
+          inMatches = false;
+        }
+      },
+    });
+  }
   if (typeof Element.prototype.scrollIntoView !== 'function') {
     Object.defineProperty(Element.prototype, 'scrollIntoView', {
       configurable: true,

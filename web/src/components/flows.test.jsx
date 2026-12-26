@@ -419,7 +419,7 @@ describe('task navigation', () => {
     await screen.findByRole('button', { name: '返回运行任务' });
     expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(true);
     expect((await sessionStore.read()).activeTask).toEqual({ username: 'alice', taskId: 'new-task' });
-  });
+  }, 10000);
 
   it.each(['completed', 'partial', 'error', 'cancelled'])('allows a new task only after the tracked task becomes %s', async (status) => {
     services({ status });
