@@ -1,0 +1,48 @@
+import { cn } from '../../lib/utils';
+
+export function SlashCommandMenu({ items = [], activeIndex = 0, onHoverIndex, onSelect }) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+
+  return (
+    <div
+      role="listbox"
+      aria-label="斜杠快捷指令"
+      className="mb-2 overflow-hidden rounded-[16px] bg-surface-container-high p-1.5 shadow-md-2"
+    >
+      <div className="flex items-center justify-between px-3 py-1 text-[11px] font-medium text-on-surface-variant">
+        <span>快捷指令 · 点击或回车执行</span>
+        <span className="hidden sm:inline">方向键选择 · Esc 取消</span>
+      </div>
+      <div className="max-h-56 overflow-y-auto">
+        {items.map((item, idx) => {
+          const isActive = idx === activeIndex;
+          return (
+            <button
+              key={item.cmd}
+              type="button"
+              role="option"
+              aria-selected={isActive}
+              onMouseEnter={() => onHoverIndex?.(idx)}
+              onClick={() => onSelect?.(item)}
+              className={cn(
+                'md-state-layer flex w-full items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-left text-xs transition-colors',
+                isActive
+                  ? 'bg-secondary-container text-on-secondary-container'
+                  : 'text-on-surface',
+              )}
+            >
+              <div className="min-w-0">
+                <span className="font-mono font-semibold text-primary">{item.cmd}</span>
+                <span className="ml-2 font-medium">{item.label}</span>
+                <p className="mt-0.5 truncate text-[11px] text-on-surface-variant">{item.description}</p>
+              </div>
+              <span className="shrink-0 text-[11px] font-medium text-on-surface-variant">执行</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export default SlashCommandMenu;

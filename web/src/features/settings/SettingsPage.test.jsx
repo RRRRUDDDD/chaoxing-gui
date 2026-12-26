@@ -1,0 +1,341 @@
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import api from '../../api/axios';
+import { aiApi } from '../../api/aiApi';
+import { desktopBridge, isTauriDesktop } from '../../lib/desktopBridge';
+import { DesktopUpdateContext } from '../../lib/updateContext';
+import { useSessionStore, useUiStore } from '../../stores';
+import { renderWithProviders } from '../../test/renderWithProviders';
+import { SettingsPage } from './SettingsPage';
+
+vi.mock('../../api/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+
+vi.mock('../../api/aiApi', () => ({
+  aiApi: {
+    getConfig: vi.fn(),
+    saveConfig: vi.fn(),
+    listFolders: vi.fn(),
+    getServerStatus: vi.fn(),
+    toggleServer: vi.fn(),
+    testModel: vi.fn(),
+    testSearch: vi.fn(),
+    discoverPlatformModels: vi.fn(),
+    getPresetPlatforms: vi.fn(),
+  },
+}));
+
+vi.mock('../../lib/desktopBridge', () => ({
+  isTauriDesktop: vi.fn(() => false),
+  getSessionBridge: vi.fn(() => null),
+  desktopBridge: {
+    openOcsDocs: vi.fn(),
+    pickDownloadDir: vi.fn(),
+    readPreferences: vi.fn(),
+    writePreferences: vi.fn(),
+    checkUpdate: vi.fn(),
+  },
+}));
+
+function mockViewportWidth(width) {
+  window.innerWidth = width;
+  window.matchMedia = vi.fn((query) => ({
+    matches: (
+      (query === '(max-width: 599px)' && width <= 599)
+      || (query === '(min-width: 600px) and (max-width: 839px)' && width >= 600 && width <= 839)
+      || (query === '(min-width: 840px) and (max-width: 1279px)' && width >= 840 && width <= 1279)
+      || (query === '(min-width: 1280px)' && width >= 1280)
+      || (query === '(max-width: 767px)' && width <= 767)
+    ),
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+}
+
+const makeChaoxingConfig = () => ({
+  settings: {
+    speed: 1.5, jobs: 2, notopen_action: 'retry',
+    tiku_config: {
+      config: '', submit: 'save', cover_rate: 0.9, delay: 1.0, verify_ssl: true,
+      ai_enabled: false, ai_priority: 'local_ocs_ai', auto_retry_on_fail: false,
+      max_retry_attempts: 1, batch_size: 5,
+    },
+    notification_config: { provider: 'Windows' },
+    shutdown_on_complete: false, include_homework: false,
+  },
+  aiEngine: { enabled: false, priority: 'local_ocs_ai' },
+});
+
+const makeAiConfig = ({ withKey = true } = {}) => ({
+  config: {
+    presetVersion: 3,
+    platforms: [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        displayName: 'DeepSeek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiProtocol: 'openai_chat',
+        apiKey: withKey ? 'sk-test-deepseek' : '',
+        enabled: true,
+        customHeaders: {},
+        isPreset: true,
+        models: [{
+          id: 'deepseek/deepseek-flash',
+          modelId: 'deepseek-flash',
+          displayName: 'DeepSeek V4.1 Flash',
+          platformId: 'deepseek',
+          enabled: true,
+          hasVision: true,
+          enableThinking: false,
+          thinkingEffort: 'medium',
+          temperature: 0.2,
+          maxTokens: 4096,
+        }],
+      },
+      {
+        id: 'ollama',
+        name: 'Ollama',
+        displayName: 'Ollama 本地模型',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        apiProtocol: 'openai_chat',
+        apiKey: 'ollama',
+        enabled: false,
+        customHeaders: {},
+        isPreset: true,
+        models: [],
+      },
+    ],
+    selectedTextModels: withKey ? ['deepseek/deepseek-flash'] : [],
+    selectedSummaryModels: [],
+    selectedVisionModel: null,
+    selectedAgentModel: null,
+    search: { enabled: false, provider: 'tavily', tavilyApiKey: '' },
+    engine: {
+      enabled: false,
+      priority: 'local_ocs_ai',
+      autoSaveToBank: true,
+      defaultFolderId: 0,
+      enableSameQuestionCheck: true,
+      enableVisionForImages: true,
+      modelTimeout: 45,
+      modelRetryCount: 2,
+      batchSize: 5,
+      localServerEnabled: false,
+      localServerPort: 3005,
+      localServerToken: 'tok_initial_1234567890abcdef',
+    },
+  },
+  searchProviders: [
+    { id: 'tavily', name: 'Tavily', keyField: 'tavilyApiKey', website: 'https://www.tavily.com/' },
+    { id: 'brave', name: 'Brave Search', keyField: 'braveApiKey', website: 'https://brave.com/search/api/' },
+  ],
+});
+
+function renderSettings(route = '/settings/models', { updateContextValue = null } = {}) {
+  return renderWithProviders(
+    <DesktopUpdateContext.Provider value={updateContextValue}>
+      <Routes>
+        <Route path="/courses" element={<div data-testid="courses-route">选课主页面</div>} />
+        <Route path="/login" element={<div data-testid="login-route">登录页面</div>} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/settings/:tab" element={<SettingsPage />} />
+      </Routes>
+    </DesktopUpdateContext.Provider>,
+    { route },
+  );
+}
+
+describe('SettingsPage (Unified Settings Center)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockViewportWidth(1280);
+    isTauriDesktop.mockReturnValue(false);
+    useUiStore.getState().resetSettingsDirty();
+    useUiStore.getState().clearSettingsReturnTo();
+    useSessionStore.setState({
+      userInfo: { username: '13800138000', display_name: '测试同学', use_cookies: true },
+      isAuthenticated: true,
+      isLoggingOut: false,
+    });
+
+    api.get.mockResolvedValue({ data: { status: true, data: makeChaoxingConfig() } });
+    api.post.mockResolvedValue({ data: { status: true, msg: '保存成功' } });
+    aiApi.getConfig.mockResolvedValue(makeAiConfig({ withKey: true }));
+    aiApi.saveConfig.mockImplementation(async ({ config }) => ({ config }));
+    aiApi.listFolders.mockResolvedValue({ items: [{ id: 0, name: '默认文件夹' }] });
+    aiApi.getServerStatus.mockResolvedValue({
+      running: true,
+      port: 3005,
+      url: 'http://127.0.0.1:3005/query',
+      error: '',
+      ocsConfigJson: '[{"name":"内置 AI 题库","url":"http://127.0.0.1:3005/query"}]',
+    });
+    aiApi.toggleServer.mockResolvedValue({
+      running: true,
+      port: 3005,
+      url: 'http://127.0.0.1:3005/query',
+      error: '',
+      ocsConfigJson: '[{"name":"内置 AI 题库","url":"http://127.0.0.1:3005/query"}]',
+    });
+    desktopBridge.readPreferences.mockResolvedValue({
+      closeAction: 'tray',
+      appVersion: '1.6.0',
+      installMode: 'portable',
+    });
+    desktopBridge.writePreferences.mockResolvedValue({ closeAction: 'minimize' });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('switches across canonical sub-routes and hides desktop tab on Web while showing it in Tauri', async () => {
+    const { unmount } = renderSettings('/settings/models');
+    expect(await screen.findByTestId('role-overview-card')).toBeTruthy();
+
+    const nav = screen.getByRole('navigation', { name: '设置分类导航' });
+    expect(within(nav).queryByRole('button', { name: /桌面与诊断/ })).toBeNull();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /题库与查题引擎/ }));
+    expect(await screen.findByTestId('dual-bank-card')).toBeTruthy();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /偏好与通知/ }));
+    expect(await screen.findByTestId('notifications-card')).toBeTruthy();
+    unmount();
+
+    isTauriDesktop.mockReturnValue(true);
+    renderSettings('/settings/desktop');
+    expect(await screen.findByTestId('desktop-section')).toBeTruthy();
+    expect(screen.getByTestId('ddddocr-status-card')).toBeTruthy();
+    expect(await screen.findByText('便携版')).toBeTruthy();
+    expect(screen.queryByText(/ocr_config/i)).toBeNull();
+  });
+
+  it('handles Promise.allSettled concurrent save and partial-failure preservation with retry', async () => {
+    aiApi.saveConfig
+      .mockRejectedValueOnce(new Error('AI 服务暂时不可用'))
+      .mockImplementationOnce(async ({ config }) => ({ config }));
+
+    renderSettings('/settings/engine');
+    expect(await screen.findByTestId('dual-bank-card')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/外部 OCS 题库配置/), {
+      target: { value: 'https://example.com/ocs.json' },
+    });
+    fireEvent.click(screen.getByRole('switch', { name: '启用 AI 题库协同' }));
+
+    const saveBar = await screen.findByTestId('unsaved-changes-bar');
+    expect(useUiStore.getState().settingsDirtyDomains).toEqual({ chaoxing: true, ai: true });
+
+    fireEvent.click(within(saveBar).getByRole('button', { name: /保存全部设置/ }));
+    await waitFor(() => {
+      expect(within(saveBar).getByRole('alert').textContent).toContain('AI 配置保存失败：AI 服务暂时不可用');
+    });
+
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(aiApi.saveConfig).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().settingsDirtyDomains).toEqual({ chaoxing: false, ai: true });
+
+    fireEvent.click(within(saveBar).getByRole('button', { name: /重试失败项/ }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('unsaved-changes-bar')).toBeNull();
+    });
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(aiApi.saveConfig).toHaveBeenCalledTimes(2);
+    expect(useUiStore.getState().settingsDirtyCount).toBe(0);
+  });
+
+  it('requires MD3 confirmation before regenerating local OCS Token and shows remote-host warning', async () => {
+    mockViewportWidth(400);
+    renderSettings('/settings/engine');
+
+    const card = await screen.findByTestId('local-ocs-server-card');
+    expect(within(card).getByTestId('local-ocs-remote-warning').textContent).toContain(
+      '仅限本机桌面浏览器油猴脚本接入（监听 127.0.0.1）',
+    );
+    expect(within(card).getByDisplayValue('http://127.0.0.1:3005/query')).toBeTruthy();
+
+    fireEvent.click(within(card).getByRole('button', { name: /重新生成 Token/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('401');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认重置 Token' }));
+    await waitFor(() => {
+      expect(aiApi.toggleServer).toHaveBeenCalledWith(
+        expect.objectContaining({ enable: true, port: 3005, token: expect.any(String) }),
+      );
+    });
+    const sentToken = aiApi.toggleServer.mock.calls[0][0].token;
+    expect(sentToken).not.toBe('tok_initial_1234567890abcdef');
+    expect(sentToken.length).toBeGreaterThanOrEqual(24);
+  });
+
+  it('supports editing platforms[].customHeaders and persists them via AI config save', async () => {
+    renderSettings('/settings/models');
+    expect(await screen.findByTestId('provider-detail-panel')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /自定义请求头/ }));
+    const editor = await screen.findByTestId('custom-headers-editor');
+
+    fireEvent.click(within(editor).getByRole('button', { name: /添加请求头/ }));
+    fireEvent.change(within(editor).getByLabelText('请求头名称 1'), { target: { value: 'X-Gateway-Auth' } });
+    fireEvent.change(within(editor).getByLabelText('请求头值 1'), { target: { value: 'secret-token-99' } });
+
+    const saveBar = await screen.findByTestId('unsaved-changes-bar');
+    fireEvent.click(within(saveBar).getByRole('button', { name: /保存全部设置/ }));
+
+    await waitFor(() => expect(aiApi.saveConfig).toHaveBeenCalledTimes(1));
+    expect(aiApi.saveConfig.mock.calls[0][0].config.platforms[0].customHeaders).toEqual({
+      'X-Gateway-Auth': 'secret-token-99',
+    });
+  });
+
+  it('enforces 3-second read-lock ConfirmDialog for auto-submit and validates OCS JSON live', async () => {
+    renderSettings('/settings/engine');
+    expect(await screen.findByTestId('ocs-and-submit-card')).toBeTruthy();
+
+    const ocsTextarea = screen.getByLabelText(/外部 OCS 题库配置/);
+    fireEvent.change(ocsTextarea, { target: { value: '[{bad json' } });
+    expect(screen.getByTestId('ocs-validation-hint').textContent).toContain('JSON 语法错误');
+
+    fireEvent.change(ocsTextarea, { target: { value: '[{"name":"demo","url":"https://a.com"}]' } });
+    expect(screen.getByTestId('ocs-validation-hint').textContent).toContain('JSON 语法正确，共包含 1 条题库规则');
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('radio', { name: '自动提交' }));
+
+    const dialog = screen.getByRole('dialog');
+    const confirmBtn = within(dialog).getByRole('button', { name: /确认开启/ });
+    expect(confirmBtn.disabled).toBe(true);
+    expect(confirmBtn.textContent).toContain('3s');
+
+    act(() => { vi.advanceTimersByTime(3200); });
+    expect(confirmBtn.disabled).toBe(false);
+
+    fireEvent.click(confirmBtn);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('radio', { name: '自动提交' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('renders return-to-courses button when settingsReturnTo is /courses and navigates back', async () => {
+    useUiStore.getState().setSettingsReturnTo('/courses');
+    renderSettings('/settings/engine');
+
+    const backBtn = await screen.findByTestId('return-to-courses-btn');
+    fireEvent.click(backBtn);
+    expect(await screen.findByTestId('courses-route')).toBeTruthy();
+    expect(useUiStore.getState().settingsReturnTo).toBeNull();
+  });
+
+  it('shows 30-second QuickSetupCard when no AI provider API key is configured', async () => {
+    aiApi.getConfig.mockResolvedValue(makeAiConfig({ withKey: false }));
+    renderSettings('/settings/models');
+    expect(await screen.findByTestId('quick-setup-card')).toBeTruthy();
+  });
+});

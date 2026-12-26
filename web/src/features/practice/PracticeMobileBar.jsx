@@ -1,0 +1,81 @@
+import { ArrowRight, MessageSquare, SkipForward, Sparkles, Wrench } from 'lucide-react';
+import { Button } from '../../components/ui';
+import { cn } from '../../lib/utils';
+
+export function AnswerCardMatrix({ queue, records, currentIndex, onSelect }) {
+  return (
+    <div className="grid grid-cols-6 gap-1.5">
+      {queue.map((q, idx) => {
+        const rec = records[idx];
+        const isCurr = idx === currentIndex;
+        return (
+          <button
+            key={q.id ?? idx}
+            type="button"
+            aria-label={`跳到第 ${idx + 1} 题`}
+            onClick={() => onSelect(idx)}
+            className={cn(
+              'md-state-layer h-9 rounded-[10px] text-xs font-medium tnum transition-colors',
+              rec?.submitted
+                ? rec.submitted.isCorrect
+                  ? 'bg-tertiary-container text-on-tertiary-container'
+                  : 'bg-error-container text-on-error-container'
+                : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high',
+              isCurr && 'ring-2 ring-primary font-semibold text-primary',
+            )}
+          >
+            {idx + 1}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function PracticeMobileBar({
+  submitted,
+  submitting,
+  explaining,
+  canSubmit,
+  hasMultiple,
+  hasMoreInQueue,
+  onSkip,
+  onSubmit,
+  onNext,
+  onExplain,
+  onAskTutor,
+  onOpenCorrection,
+}) {
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-20 flex items-center gap-2 border-t border-outline-variant/60 bg-app-canvas px-4 py-2.5 pb-safe md:hidden">
+      {!submitted ? (
+        <>
+          <Button type="button" size="sm" variant="text" disabled={!hasMultiple} onClick={onSkip}>
+            <SkipForward className="h-4 w-4" aria-hidden="true" />
+            跳过
+          </Button>
+          <Button type="button" variant="filled" className="flex-1" loading={submitting} disabled={!canSubmit} onClick={onSubmit}>
+            提交答案
+          </Button>
+          <Button type="button" size="icon" variant="tonal" aria-label="原地修正答案" onClick={onOpenCorrection}>
+            <Wrench className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button type="button" size="sm" variant="tonal" loading={explaining} onClick={onExplain}>
+            <Sparkles className="h-4 w-4" aria-hidden="true" />
+            解析
+          </Button>
+          <Button type="button" size="icon" variant="outlined" aria-label="问 AI 助手" onClick={onAskTutor}>
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
+          </Button>
+          <Button type="button" variant="filled" className="flex-1" onClick={onNext}>
+            {hasMoreInQueue ? '下一题' : '再来一批'}
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,331 @@
+import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { aiApi } from '../../api/aiApi';
+import { ProviderDetailPanel } from './ProviderDetailPanel';
+import { ProviderListSidebar } from './ProviderListSidebar';
+import { QuickSetupCard } from './QuickSetupCard';
+import { RoleOverviewCard } from './RoleOverviewCard';
+import {
+  createCustomPlatform, createModelEntry, hasConfiguredAiKey,
+} from './settingsHelpers';
+
+function isProviderConfigured(p) {
+  if (p.enabled === false) return false;
+  if (p.id === 'ollama') return true;
+  return Boolean(String(p.apiKey || '').trim());
+}
+
+/**
+ * `/settings/models`:
+ * - 30s QuickSetupCard when no API key is configured
+ * - 4-role routing overview card (basic <=5 / summary / vision / agent)
+ * - 9 preset + custom providers list (configured pinned to top)
+ * - Desktop: split list + detail; Mobile: drill-down list -> detail subpage with back bar
+ */
+export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperation }) {
+  const platforms = useMemo(() => aiDraft?.platforms || [], [aiDraft?.platforms]);
+  const [activePlatformId, setActivePlatformId] = useState(() => platforms[0]?.id || 'deepseek');
+  const [mobileDetailId, setMobileDetailId] = useState(null);
+  const [query, setQuery] = useState('');
+  const [discoveringModels, setDiscoveringModels] = useState(false);
+  const [syncingPresets, setSyncingPresets] = useState(false);
+  const [testingModelId, setTestingModelId] = useState(null);
+  const [testResults, setTestResults] = useState({});
+
+  const selectedTextModels = aiDraft?.selectedTextModels || [];
+  const selectedSummaryModel = aiDraft?.selectedSummaryModels?.[0] || '';
+  const selectedVisionModel = aiDraft?.selectedVisionModel || '';
+  const selectedAgentModel = aiDraft?.selectedAgentModel || '';
+
+  const showQuickSetup = useMemo(() => !hasConfiguredAiKey(aiDraft), [aiDraft]);
+
+  const sortedPlatforms = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? platforms.filter(
+        (p) => (p.displayName || '').toLowerCase().includes(q) || (p.id || '').toLowerCase().includes(q),
+      )
+      : platforms;
+    return [...filtered].sort((a, b) => Number(isProviderConfigured(b)) - Number(isProviderConfigured(a)));
+  }, [platforms, query]);
+
+  const resolvedDesktopId = platforms.some((p) => p.id === activePlatformId)
+    ? activePlatformId
+    : platforms[0]?.id || '';
+  const currentId = isCompact ? mobileDetailId : resolvedDesktopId;
+  const activePlatform = useMemo(
+    () => platforms.find((p) => p.id === currentId) || null,
+    [platforms, currentId],
+  );
+
+  const allEnabledModels = useMemo(() => {
+    const out = [];
+    for (const p of platforms) {
+      if (p.enabled === false) continue;
+      for (const m of p.models || []) {
+        if (m.enabled !== false) {
+          out.push({ ...m, platformName: p.displayName, configured: isProviderConfigured(p) });
+        }
+      }
+    }
+    return out;
+  }, [platforms]);
+
+  const modelLookup = useMemo(() => {
+    const map = new Map();
+    for (const p of platforms) {
+      for (const m of p.models || []) {
+        map.set(m.id, `${p.displayName} / ${m.displayName}`);
+      }
+    }
+    return map;
+  }, [platforms]);
+
+  if (!aiDraft) return null;
+
+  const updatePlatform = (pid, patch) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      platforms: (prev.platforms || []).map((p) => (p.id === pid ? { ...p, ...patch } : p)),
+    }));
+  };
+
+  const handleAddPlatform = () => {
+    const created = createCustomPlatform();
+    onUpdateAi((prev) => ({ ...prev, platforms: [...(prev.platforms || []), created] }));
+    setQuery('');
+    setActivePlatformId(created.id);
+    if (isCompact) setMobileDetailId(created.id);
+  };
+
+  const handleDeletePlatform = (pid) => {
+    onUpdateAi((prev) => {
+      const removedIds = new Set(
+        ((prev.platforms || []).find((p) => p.id === pid)?.models || []).map((m) => m.id),
+      );
+      return {
+        ...prev,
+        platforms: (prev.platforms || []).filter((p) => p.id !== pid),
+        selectedTextModels: (prev.selectedTextModels || []).filter((id) => !removedIds.has(id)),
+        selectedSummaryModels: (prev.selectedSummaryModels || []).filter((id) => !removedIds.has(id)),
+        selectedVisionModel: removedIds.has(prev.selectedVisionModel) ? null : prev.selectedVisionModel,
+        selectedAgentModel: removedIds.has(prev.selectedAgentModel) ? null : prev.selectedAgentModel,
+      };
+    });
+    if (isCompact) setMobileDetailId(null);
+  };
+
+  const handleUpdateModel = (pid, mid, patch) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      platforms: (prev.platforms || []).map((p) => (
+        p.id === pid
+          ? { ...p, models: (p.models || []).map((m) => (m.id === mid ? { ...m, ...patch } : m)) }
+          : p
+      )),
+    }));
+  };
+
+  const handleDeleteModel = (pid, mid) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      platforms: (prev.platforms || []).map((p) => (
+        p.id === pid ? { ...p, models: (p.models || []).filter((m) => m.id !== mid) } : p
+      )),
+      selectedTextModels: (prev.selectedTextModels || []).filter((id) => id !== mid),
+      selectedSummaryModels: (prev.selectedSummaryModels || []).filter((id) => id !== mid),
+      selectedVisionModel: prev.selectedVisionModel === mid ? null : prev.selectedVisionModel,
+      selectedAgentModel: prev.selectedAgentModel === mid ? null : prev.selectedAgentModel,
+    }));
+  };
+
+  const handleAddModel = (payload) => {
+    if (!activePlatform) return;
+    const model = createModelEntry(activePlatform.id, payload);
+    updatePlatform(activePlatform.id, { models: [...(activePlatform.models || []), model] });
+  };
+
+  const toggleRoleText = (modelId) => {
+    const exists = selectedTextModels.includes(modelId);
+    if (!exists && selectedTextModels.length >= 5) {
+      toast.info('基础并发答题模型最多选择 5 个');
+      return;
+    }
+    const next = exists
+      ? selectedTextModels.filter((id) => id !== modelId)
+      : [...selectedTextModels, modelId];
+    onUpdateAi((prev) => ({ ...prev, selectedTextModels: next }));
+  };
+
+  const toggleRoleSummary = (modelId) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      selectedSummaryModels: prev.selectedSummaryModels?.[0] === modelId ? [] : [modelId],
+    }));
+  };
+
+  const toggleRoleVision = (modelId) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      selectedVisionModel: prev.selectedVisionModel === modelId ? null : modelId,
+    }));
+  };
+
+  const toggleRoleAgent = (modelId) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      selectedAgentModel: prev.selectedAgentModel === modelId ? null : modelId,
+    }));
+  };
+
+  const handleApplyQuickSetup = ({ platformId, apiKey, roles }) => {
+    onUpdateAi((prev) => ({
+      ...prev,
+      platforms: (prev.platforms || []).map((p) => (
+        p.id === platformId ? { ...p, enabled: true, apiKey } : p
+      )),
+      selectedTextModels: roles.selectedTextModels,
+      selectedSummaryModels: roles.selectedSummaryModels,
+      selectedVisionModel: roles.selectedVisionModel,
+      selectedAgentModel: roles.selectedAgentModel,
+    }));
+    onSyncCooperation?.({ enabled: true });
+    setActivePlatformId(platformId);
+  };
+
+  const handleDiscoverOllamaModels = async (platform) => {
+    if (!platform || discoveringModels) return;
+    setDiscoveringModels(true);
+    try {
+      const res = await aiApi.discoverPlatformModels({ platformId: platform.id, baseUrl: platform.baseUrl });
+      const discovered = Array.isArray(res?.models) ? res.models : [];
+      if (!discovered.length) {
+        toast.info('未检测到本地已安装的 Ollama 模型');
+        return;
+      }
+      const existingIds = new Set((platform.models || []).map((m) => m.id));
+      const added = discovered
+        .filter((item) => item?.modelId && !existingIds.has(`${platform.id}/${item.modelId}`))
+        .map((item) => createModelEntry(platform.id, {
+          rawModelId: item.modelId,
+          displayName: item.displayName || item.modelId,
+          hasVision: item.hasVision,
+          enableThinking: item.enableThinking,
+        }));
+      if (added.length > 0) {
+        updatePlatform(platform.id, { models: [...(platform.models || []), ...added] });
+        toast.success(`发现 ${discovered.length} 个本地模型，已新增 ${added.length} 个`);
+      } else {
+        toast.info(`已扫描 ${discovered.length} 个本地模型，均已在列表中`);
+      }
+    } catch (err) {
+      toast.error(err?.message || '读取本地 Ollama 模型失败');
+    } finally {
+      setDiscoveringModels(false);
+    }
+  };
+
+  const handleSyncPresetModels = async (platform) => {
+    if (!platform || syncingPresets) return;
+    setSyncingPresets(true);
+    try {
+      const res = await aiApi.getPresetPlatforms();
+      const preset = (res?.platforms || []).find((p) => p.id === platform.id);
+      const existingIds = new Set((platform.models || []).map((m) => m.id));
+      const missing = (preset?.models || []).filter((m) => !existingIds.has(m.id));
+      if (!missing.length) {
+        toast.info('当前供应商已是最新预设模型列表');
+        return;
+      }
+      updatePlatform(platform.id, { models: [...(platform.models || []), ...missing] });
+      toast.success(`已补充 ${missing.length} 个最新预设模型`);
+    } catch (err) {
+      toast.error(err?.message || '同步预设模型失败');
+    } finally {
+      setSyncingPresets(false);
+    }
+  };
+
+  const handleTestModel = async (platform, model) => {
+    setTestingModelId(model.id);
+    try {
+      const res = await aiApi.testModel({ platform, model });
+      setTestResults((prev) => ({ ...prev, [model.id]: res }));
+    } catch (err) {
+      setTestResults((prev) => ({ ...prev, [model.id]: { ok: false, error: err?.message || '测试失败' } }));
+    } finally {
+      setTestingModelId(null);
+    }
+  };
+
+  const detailProps = {
+    platform: activePlatform,
+    selectedTextModels,
+    selectedSummaryModel,
+    selectedVisionModel,
+    selectedAgentModel,
+    discoveringModels,
+    syncingPresets,
+    testingModelId,
+    testResults,
+    onUpdatePlatform: updatePlatform,
+    onDeletePlatform: handleDeletePlatform,
+    onDiscoverOllamaModels: handleDiscoverOllamaModels,
+    onSyncPresetModels: handleSyncPresetModels,
+    onTestModel: handleTestModel,
+    onUpdateModel: handleUpdateModel,
+    onDeleteModel: handleDeleteModel,
+    onAddModel: handleAddModel,
+    onToggleRoleText: toggleRoleText,
+    onToggleRoleSummary: toggleRoleSummary,
+    onToggleRoleVision: toggleRoleVision,
+    onToggleRoleAgent: toggleRoleAgent,
+  };
+
+  if (isCompact && activePlatform) {
+    return <ProviderDetailPanel {...detailProps} onBack={() => setMobileDetailId(null)} />;
+  }
+
+  return (
+    <div className="space-y-4">
+      {showQuickSetup && (
+        <QuickSetupCard platforms={platforms} onApplyQuickSetup={handleApplyQuickSetup} />
+      )}
+
+      <RoleOverviewCard
+        selectedTextModels={selectedTextModels}
+        selectedSummaryModel={selectedSummaryModel}
+        selectedVisionModel={selectedVisionModel}
+        selectedAgentModel={selectedAgentModel}
+        allEnabledModels={allEnabledModels}
+        modelLookup={modelLookup}
+        onUpdateAi={onUpdateAi}
+      />
+
+      <div className={isCompact ? 'space-y-3' : 'grid gap-4 lg:grid-cols-12'}>
+        <ProviderListSidebar
+          totalCount={platforms.length}
+          platforms={sortedPlatforms}
+          activePlatformId={activePlatform?.id || ''}
+          isCompact={isCompact}
+          query={query}
+          isProviderConfigured={isProviderConfigured}
+          onQueryChange={setQuery}
+          onSelectPlatform={(pid) => {
+            setActivePlatformId(pid);
+            if (isCompact) setMobileDetailId(pid);
+          }}
+          onAddPlatform={handleAddPlatform}
+        />
+
+        {!isCompact && activePlatform && (
+          <div className="lg:col-span-8">
+            <ProviderDetailPanel {...detailProps} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default ModelsSection;

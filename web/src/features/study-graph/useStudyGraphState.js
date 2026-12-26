@@ -1,0 +1,328 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import { aiApi } from '../../api/aiApi';
+import { queryClient, queryKeys } from '../../app/queryClient';
+import { VIEW_H, VIEW_W, computeFitTransform, layoutNodes } from './layout';
+
+export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
+  const [subjects, setSubjects] = useState([]);
+  const [activeSubjectId, setActiveSubjectId] = useState(null);
+  const [graph, setGraph] = useState(null);
+  const [folders, setFolders] = useState([]);
+  const [selectedNodeId, setSelectedNodeId] = useState(null);
+  const [autoNextDue, setAutoNextDue] = useState(true);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const [subjectDraft, setSubjectDraft] = useState(null);
+  const [savingSubject, setSavingSubject] = useState(false);
+
+  const [showGenerate, setShowGenerate] = useState(false);
+  const [genTargetSubjectId, setGenTargetSubjectId] = useState('current');
+  const [genNewSubjectName, setGenNewSubjectName] = useState('');
+  const [genTopic, setGenTopic] = useState('');
+  const [genFolderId, setGenFolderId] = useState('');
+  const [generating, setGenerating] = useState(false);
+
+  const [nodeSheetOpen, setNodeSheetOpen] = useState(false);
+  const [nodeDraft, setNodeDraft] = useState({ name: '', summary: '', parentId: '' });
+  const [savingNode, setSavingNode] = useState(false);
+  const [subjectToDelete, setSubjectToDelete] = useState(null);
+  const [nodeToDelete, setNodeToDelete] = useState(null);
+
+  const activeSubjectIdRef = useRef(activeSubjectId);
+  const pendingFocusNodeIdRef = useRef(null);
+  const prevFittedSubjectRef = useRef(null);
+  useEffect(() => { activeSubjectIdRef.current = activeSubjectId; }, [activeSubjectId]);
+
+  const notify = useCallback((message, type = 'info') => {
+    if (onToast) onToast(message, type);
+    else if (type === 'success') toast.success(message);
+    else if (type === 'error') toast.error(message);
+    else toast.info(message);
+  }, [onToast]);
+
+  const invalidateGraphQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiStudyGraph });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiSubjects });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
+    onStatsChanged?.();
+  }, [onStatsChanged]);
+
+  const applyRouteState = useCallback((state) => {
+    if (!state || typeof state !== 'object') return;
+    if (state.subjectId != null) setActiveSubjectId(Number(state.subjectId));
+    if (state.nodeId != null) {
+      pendingFocusNodeIdRef.current = Number(state.nodeId);
+      setSelectedNodeId(Number(state.nodeId));
+    }
+    if (state.openGenerate) {
+      if (state.folderId != null) setGenFolderId(String(state.folderId));
+      setGenTargetSubjectId(activeSubjectIdRef.current ? 'current' : 'new');
+      if (state.folderName) setGenNewSubjectName(state.folderName);
+      setShowGenerate(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!intent) return undefined;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) applyRouteState(intent);
+    });
+    return () => { cancelled = true; };
+  }, [intent, applyRouteState]);
+
+  const loadSubjects = useCallback(async () => {
+    const [subRes, foldRes] = await Promise.all([
+      aiApi.listSubjects(),
+      aiApi.listFolders().catch(() => ({ items: [] })),
+    ]);
+    const list = subRes?.items || [];
+    setSubjects(list);
+    setFolders(foldRes?.items || []);
+    setActiveSubjectId((prev) => (prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? null));
+    return list;
+  }, []);
+
+  const loadGraph = useCallback(async (sid) => {
+    if (!sid) { setGraph(null); return null; }
+    try {
+      const data = await aiApi.getStudyGraph(sid);
+      setGraph(data);
+      return data;
+    } catch (err) {
+      setErrorMsg(err?.message || '加载知识图谱失败');
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([aiApi.listSubjects(), aiApi.listFolders().catch(() => ({ items: [] }))])
+      .then(([subRes, foldRes]) => {
+        if (cancelled) return;
+        const list = subRes?.items || [];
+        setSubjects(list);
+        setFolders(foldRes?.items || []);
+        setActiveSubjectId((prev) => (prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? null));
+      })
+      .catch((err) => { if (!cancelled) setErrorMsg(err?.message || '加载学科失败'); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!activeSubjectId) return undefined;
+    let cancelled = false;
+    aiApi.getStudyGraph(activeSubjectId)
+      .then((data) => { if (!cancelled) setGraph(data); })
+      .catch((err) => { if (!cancelled) setErrorMsg(err?.message || '加载知识图谱失败'); });
+    return () => { cancelled = true; };
+  }, [activeSubjectId]);
+
+  const { positions, bounds } = useMemo(() => layoutNodes(graph?.nodes || []), [graph]);
+
+  useEffect(() => {
+    if (!graph?.nodes?.length) return;
+    if (prevFittedSubjectRef.current !== graph.subject?.id) {
+      prevFittedSubjectRef.current = graph.subject?.id;
+      const fit = computeFitTransform(bounds);
+      setZoom(fit.zoom);
+      setPan(fit.pan);
+    }
+    if (pendingFocusNodeIdRef.current != null && positions.has(pendingFocusNodeIdRef.current)) {
+      setSelectedNodeId(pendingFocusNodeIdRef.current);
+      pendingFocusNodeIdRef.current = null;
+    }
+  }, [graph, bounds, positions]);
+
+  const handleFitView = useCallback(() => {
+    if (!graph?.nodes?.length) { setZoom(1); setPan({ x: 0, y: 0 }); return; }
+    const fit = computeFitTransform(bounds);
+    setZoom(fit.zoom);
+    setPan(fit.pan);
+  }, [graph, bounds]);
+
+  const centerNodeInViewport = useCallback((nodeId, verticalRatio = 0.5) => {
+    const pos = positions.get(nodeId);
+    if (!pos) return;
+    setPan({
+      x: Math.round(VIEW_W / 2 - pos.x * zoom),
+      y: Math.round(VIEW_H * verticalRatio - pos.y * zoom),
+    });
+  }, [positions, zoom]);
+
+  const selectedNode = useMemo(
+    () => (graph?.nodes || []).find((n) => n.id === selectedNodeId) || null,
+    [graph, selectedNodeId],
+  );
+
+  const selectedNodeEdges = useMemo(() => {
+    if (!selectedNode || !graph?.edges) return [];
+    const byId = new Map((graph.nodes || []).map((n) => [n.id, n]));
+    return graph.edges
+      .filter((e) => e.fromId === selectedNode.id || e.toId === selectedNode.id)
+      .map((e) => ({ ...e, fromName: byId.get(e.fromId)?.name || `#${e.fromId}`, toName: byId.get(e.toId)?.name || `#${e.toId}` }));
+  }, [graph, selectedNode]);
+
+  const dueNodes = useMemo(() => (
+    [...(graph?.nodes || [])].sort((a, b) => (a.retention ?? 0) - (b.retention ?? 0)).slice(0, 8)
+  ), [graph]);
+
+  const runAction = async (fn, fallbackErr) => {
+    try { return await fn(); } catch (err) { setErrorMsg(err?.message || fallbackErr); return false; }
+  };
+
+  const handleSubmitSubject = async (e) => {
+    e.preventDefault();
+    if (!subjectDraft?.name?.trim() || savingSubject) return;
+    setSavingSubject(true);
+    await runAction(async () => {
+      const payload = { name: subjectDraft.name.trim(), description: String(subjectDraft.description || '').trim() };
+      if (subjectDraft.id != null) payload.id = subjectDraft.id;
+      const saved = await aiApi.saveSubject(payload);
+      setSubjectDraft(null);
+      await loadSubjects();
+      setActiveSubjectId(saved.id);
+      if (payload.id != null) await loadGraph(saved.id);
+      invalidateGraphQueries();
+      notify(payload.id != null ? `学科「${saved.name}」已更新` : `已创建学科「${saved.name}」`, 'success');
+    }, '保存学科失败');
+    setSavingSubject(false);
+  };
+
+  const handleConfirmDeleteSubject = () => subjectToDelete && runAction(async () => {
+    await aiApi.deleteSubject(subjectToDelete.id);
+    if (activeSubjectId === subjectToDelete.id) setGraph(null);
+    setSubjectToDelete(null);
+    setSelectedNodeId(null);
+    await loadSubjects();
+    invalidateGraphQueries();
+    notify('学科已删除', 'success');
+  }, '删除学科失败');
+
+  const handleSubmitGenerate = async (e) => {
+    e.preventDefault();
+    if (generating) return;
+    const creatingNew = !activeSubjectId || genTargetSubjectId === 'new';
+    if (creatingNew && !genNewSubjectName.trim()) { setErrorMsg('请输入新学科名称'); return; }
+    setGenerating(true);
+    setErrorMsg('');
+    await runAction(async () => {
+      let targetSid = activeSubjectId;
+      if (creatingNew) {
+        const created = await aiApi.saveSubject({ name: genNewSubjectName.trim(), description: '' });
+        targetSid = created.id;
+        setActiveSubjectId(targetSid);
+      }
+      const res = await aiApi.generateStudyGraph({
+        subjectId: targetSid,
+        topic: genTopic.trim(),
+        folderId: genFolderId === '' ? null : Number(genFolderId),
+      });
+      setGraph(res.graph);
+      prevFittedSubjectRef.current = null;
+      setShowGenerate(false);
+      setGenTopic('');
+      setGenNewSubjectName('');
+      await loadSubjects();
+      invalidateGraphQueries();
+      notify(`已生成 ${res.createdNodeCount} 个知识点（${res.modelName}）`, 'success');
+    }, '生成知识图谱失败');
+    setGenerating(false);
+  };
+
+  const handleSubmitNode = async (e) => {
+    e.preventDefault();
+    if (!activeSubjectId || !nodeDraft.name.trim() || savingNode) return;
+    setSavingNode(true);
+    await runAction(async () => {
+      await aiApi.saveGraphNode({
+        subjectId: activeSubjectId,
+        name: nodeDraft.name.trim(),
+        summary: nodeDraft.summary.trim(),
+        parentId: nodeDraft.parentId ? Number(nodeDraft.parentId) : null,
+      });
+      setNodeDraft({ name: '', summary: '', parentId: '' });
+      setNodeSheetOpen(false);
+      await Promise.all([loadGraph(activeSubjectId), loadSubjects()]);
+      invalidateGraphQueries();
+      notify('知识节点已添加', 'success');
+    }, '添加节点失败');
+    setSavingNode(false);
+  };
+
+  const handleSaveNodeEdit = (editingNode) => editingNode?.name?.trim() && activeSubjectId && runAction(async () => {
+    await aiApi.saveGraphNode({
+      id: editingNode.id,
+      subjectId: activeSubjectId,
+      name: editingNode.name.trim(),
+      summary: editingNode.summary.trim(),
+      parentId: editingNode.parentId ?? null,
+    });
+    await loadGraph(activeSubjectId);
+    invalidateGraphQueries();
+    notify('知识点已更新', 'success');
+    return true;
+  }, '更新节点失败');
+
+  const handleConfirmDeleteNode = () => nodeToDelete && runAction(async () => {
+    await aiApi.deleteGraphNode(nodeToDelete.id);
+    setNodeToDelete(null);
+    setSelectedNodeId(null);
+    await Promise.all([loadGraph(activeSubjectId), loadSubjects()]);
+    invalidateGraphQueries();
+    notify('知识点已删除', 'success');
+  }, '删除节点失败');
+
+  const handleAddEdge = (fromId, toId, relation) => activeSubjectId && runAction(async () => {
+    await aiApi.saveGraphEdge({ subjectId: activeSubjectId, fromId, toId, relation });
+    await loadGraph(activeSubjectId);
+    notify('知识连边已建立', 'success');
+    return true;
+  }, '建立连边失败');
+
+  const handleDeleteEdge = (edgeId) => runAction(async () => {
+    await aiApi.deleteGraphEdge(edgeId);
+    await loadGraph(activeSubjectId);
+    notify('连边已移除', 'info');
+  }, '移除连边失败');
+
+  const handleToggleLinkQuestion = (questionId, currentlyLinked) => selectedNode && runAction(async () => {
+    await aiApi.linkQuestionNode({ questionId, nodeId: selectedNode.id, unlink: currentlyLinked });
+    await loadGraph(activeSubjectId);
+    notify(currentlyLinked ? '已解绑该题目' : '已关联到该知识点', 'success');
+  }, '更新关联失败');
+
+  const handleReviewNode = (nodeId, quality) => runAction(async () => {
+    await aiApi.reviewGraphNode(nodeId, quality);
+    const refreshed = await loadGraph(activeSubjectId);
+    invalidateGraphQueries();
+    if (autoNextDue && selectedNodeId === nodeId && refreshed?.nodes?.length > 1) {
+      const nextDue = [...refreshed.nodes].filter((n) => n.id !== nodeId).sort((a, b) => (a.retention ?? 0) - (b.retention ?? 0))[0];
+      if (nextDue) {
+        setSelectedNodeId(nextDue.id);
+        notify(`已打卡，自动切至下一到期节点「${nextDue.name}」`, 'success');
+        return;
+      }
+    }
+    notify('已按艾宾浩斯遗忘曲线更新记忆留存率', 'success');
+  }, '打卡失败');
+
+  return {
+    subjects, activeSubjectId, setActiveSubjectId, graph, folders,
+    selectedNodeId, setSelectedNodeId, selectedNode, selectedNodeEdges, dueNodes,
+    autoNextDue, setAutoNextDue, zoom, setZoom, pan, setPan, positions,
+    errorMsg, setErrorMsg, subjectDraft, setSubjectDraft, savingSubject,
+    showGenerate, setShowGenerate, genTargetSubjectId, setGenTargetSubjectId,
+    genNewSubjectName, setGenNewSubjectName, genTopic, setGenTopic,
+    genFolderId, setGenFolderId, generating,
+    nodeSheetOpen, setNodeSheetOpen, nodeDraft, setNodeDraft, savingNode,
+    subjectToDelete, setSubjectToDelete, nodeToDelete, setNodeToDelete,
+    applyRouteState, handleFitView, centerNodeInViewport,
+    handleSubmitSubject, handleConfirmDeleteSubject, handleSubmitGenerate,
+    handleSubmitNode, handleSaveNodeEdit, handleConfirmDeleteNode,
+    handleAddEdge, handleDeleteEdge, handleToggleLinkQuestion, handleReviewNode,
+  };
+}

@@ -1,0 +1,193 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { aiApi } from '../../api/aiApi';
+import { QuestionBankPage } from './QuestionBankPage';
+
+vi.mock('../../api/aiApi', () => ({
+  aiApi: {
+    listFolders: vi.fn(),
+    createFolder: vi.fn(),
+    renameFolder: vi.fn(),
+    moveFolder: vi.fn(),
+    deleteFolder: vi.fn(),
+    clearFolder: vi.fn(),
+    listQuestions: vi.fn(),
+    saveQuestion: vi.fn(),
+    deleteQuestions: vi.fn(),
+    moveQuestions: vi.fn(),
+    setCorrection: vi.fn(),
+    importQuestions: vi.fn(),
+    exportQuestions: vi.fn(),
+    runQuery: vi.fn(),
+  },
+}));
+
+const sampleFolders = [
+  { id: 0, name: '默认文件夹', parentId: 0, questionCount: 1 },
+  { id: 1, name: '计算机网络', parentId: 0, questionCount: 2 },
+  { id: 2, name: '操作系统', parentId: 0, questionCount: 1 },
+];
+
+const sampleQuestions = [
+  {
+    id: 101,
+    question: 'TCP 建立连接需要几次握手？',
+    options: 'A. 2次\nB. 3次\nC. 4次',
+    questionType: 'single',
+    answer: '2次',
+    explanation: '',
+    folderId: 1,
+    folderName: '计算机网络',
+    isAi: true,
+    isPendingCorrection: true,
+    mastery: 1,
+    difficulty: 3,
+    importance: 3,
+  },
+  {
+    id: 102,
+    question: 'HTTP 默认端口号是多少？',
+    options: 'A. 21\nB. 80\nC. 443',
+    questionType: 'single',
+    answer: '80',
+    explanation: '',
+    folderId: 1,
+    folderName: '计算机网络',
+    isAi: false,
+    isPendingCorrection: false,
+    mastery: 3,
+    difficulty: 1,
+    importance: 1,
+  },
+];
+
+beforeEach(() => {
+  window.matchMedia = vi.fn(() => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  Object.values(aiApi).forEach((fn) => fn.mockReset());
+  aiApi.listFolders.mockResolvedValue({ items: sampleFolders });
+  aiApi.listQuestions.mockImplementation(async (params = {}) => {
+    if (params.pendingOnly) {
+      const pending = sampleQuestions.filter((q) => q.isPendingCorrection);
+      return { items: pending, total: pending.length };
+    }
+    return { items: sampleQuestions, total: sampleQuestions.length };
+  });
+  aiApi.moveFolder.mockResolvedValue({ ok: true });
+  aiApi.clearFolder.mockResolvedValue({ deleted: 2 });
+  aiApi.setCorrection.mockResolvedValue({ ok: true });
+  aiApi.runQuery.mockResolvedValue({
+    answer: '3次',
+    modelName: 'DeepSeek-V3',
+    elapsedMs: 1200,
+    reasoning: 'TCP 建立连接采用三次握手协议。',
+    searchResults: [{ title: 'TCP 三次握手' }],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('QuestionBankPage', () => {
+  it('supports difficulty and importance filters', async () => {
+    render(
+      <MemoryRouter>
+        <QuestionBankPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('TCP 建立连接需要几次握手？')).toBeTruthy();
+    expect(screen.getByText('HTTP 默认端口号是多少？')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('按难度筛选'), { target: { value: '3' } });
+    expect(screen.getByText('TCP 建立连接需要几次握手？')).toBeTruthy();
+    expect(screen.queryByText('HTTP 默认端口号是多少？')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('按难度筛选'), { target: { value: 'all' } });
+    fireEvent.change(screen.getByLabelText('按重要度筛选'), { target: { value: '1' } });
+    expect(screen.queryByText('TCP 建立连接需要几次握手？')).toBeNull();
+    expect(screen.getByText('HTTP 默认端口号是多少？')).toBeTruthy();
+  });
+
+  it('triggers folders.move and folders.clear from explicit folder menu with confirmation', async () => {
+    render(
+      <MemoryRouter>
+        <QuestionBankPage />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('TCP 建立连接需要几次握手？');
+
+    // Open explicit ... menu for 计算机网络 -> 移动到…
+    fireEvent.click(screen.getByRole('button', { name: '目录操作：计算机网络' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '移动到…' }));
+
+    const targetSelect = await screen.findByLabelText('目标上级目录');
+    fireEvent.change(targetSelect, { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认移动' }));
+
+    await waitFor(() => {
+      expect(aiApi.moveFolder).toHaveBeenCalledWith(1, 2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByLabelText('目标上级目录')).toBeNull();
+    });
+
+    // Open explicit ... menu for 计算机网络 -> 清空目录题目 -> secondary confirmation
+    fireEvent.click(screen.getByRole('button', { name: '目录操作：计算机网络' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '清空目录题目' }));
+
+    expect(await screen.findByText(/清空目录「计算机网络」内全部题目/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
+
+    await waitFor(() => {
+      expect(aiApi.clearFolder).toHaveBeenCalledWith(1);
+    });
+  });
+
+  it('enters correction triage mode, runs AI web verification, and accepts suggestion', async () => {
+    render(
+      <MemoryRouter>
+        <QuestionBankPage />
+      </MemoryRouter>,
+    );
+
+    const triageBtn = await screen.findByRole('button', { name: /逐题核对（1 题）/ });
+    fireEvent.click(triageBtn);
+
+    expect(await screen.findByText(/逐题核对 · 第 1 \/ 1 题/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 联网复核' }));
+
+    await waitFor(() => {
+      expect(aiApi.runQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'TCP 建立连接需要几次握手？',
+          allowLocal: false,
+          allowAi: true,
+        }),
+        expect.any(Object),
+      );
+    });
+
+    expect(await screen.findByText('3次')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '采纳建议并解除待修正' }));
+
+    await waitFor(() => {
+      expect(aiApi.setCorrection).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 101,
+          pending: false,
+          answer: '3次',
+        }),
+      );
+    });
+  });
+});
