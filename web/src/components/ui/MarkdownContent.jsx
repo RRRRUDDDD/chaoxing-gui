@@ -1,44 +1,6 @@
-import { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
-
-function CodeCopyButton({ text }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async (e) => {
-    e?.stopPropagation?.();
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(String(text));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = String(text);
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand('copy');
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      } finally {
-        document.body.removeChild(ta);
-      }
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-terminal-muted transition-colors hover:bg-terminal-border hover:text-terminal-ink"
-    >
-      {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-      {copied ? '已复制' : '复制'}
-    </button>
-  );
-}
+import { Check } from 'lucide-react';
+import { CopyButton } from './CopyButton';
+import { cn } from '../../lib/utils';
 
 function splitTrailingUrlPunctuation(rawUrl) {
   let url = rawUrl;
@@ -82,7 +44,7 @@ function renderInline(text, { allowLinks = true } = {}) {
       parts.push(
         <code
           key={key++}
-          className="rounded bg-soft px-1.5 py-0.5 font-mono text-[0.88em] text-brand-dark"
+          className="rounded-[4px] bg-surface-container-high px-1.5 py-0.5 font-mono text-[0.88em] text-on-primary-container"
         >
           {token.slice(1, -1)}
         </code>,
@@ -96,7 +58,7 @@ function renderInline(text, { allowLinks = true } = {}) {
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-brand underline decoration-brand/40 underline-offset-2 hover:text-brand-dark"
+            className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
           >
             {renderInline(linkMatch[1], { allowLinks: false })}
           </a>,
@@ -113,7 +75,7 @@ function renderInline(text, { allowLinks = true } = {}) {
             href={url}
             target="_blank"
             rel="noopener noreferrer"
-            className="break-all text-brand underline decoration-brand/40 underline-offset-2 hover:text-brand-dark"
+            className="break-all text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
           >
             {url}
           </a>,
@@ -124,13 +86,13 @@ function renderInline(text, { allowLinks = true } = {}) {
       }
     } else if (token.startsWith('**')) {
       parts.push(
-        <strong key={key++} className="font-semibold text-ink">
+        <strong key={key++} className="font-semibold text-on-surface">
           {renderInline(token.slice(2, -2), { allowLinks })}
         </strong>,
       );
     } else if (token.startsWith('~~')) {
       parts.push(
-        <del key={key++} className="text-faint line-through">
+        <del key={key++} className="text-on-surface-variant/75 line-through">
           {renderInline(token.slice(2, -2), { allowLinks })}
         </del>,
       );
@@ -155,21 +117,39 @@ function isTableSeparatorLine(line) {
   return cells.length >= 2 && cells.every((c) => /^\s*:?-{3,}:?\s*$/.test(c));
 }
 
+function parseTableAlignments(line) {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => {
+      const t = cell.trim();
+      const left = t.startsWith(':');
+      const right = t.endsWith(':');
+      if (left && right) return 'text-center';
+      if (right) return 'text-right';
+      return 'text-left';
+    });
+}
+
 function splitTableRow(line) {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 }
 
-/** Lightweight, zero-dependency Markdown renderer (XSS-safe JSX, no dangerouslySetInnerHTML). */
+/**
+ * Lightweight, zero-dependency, XSS-safe Markdown renderer (pure JSX, no dangerouslySetInnerHTML).
+ * Supports GFM tables (with alignment), task lists, blockquotes, and fenced code blocks with CopyButton.
+ */
 export function MarkdownContent({ content, className = '', compact = false }) {
   const raw = String(content || '');
   if (!raw.trim()) return null;
 
-  // Split by fenced code blocks first
   const segments = raw.split(/(```[\s\S]*?```)/g);
-  const rootSize = compact ? 'space-y-1.5 text-xs' : 'space-y-2 text-[13px]';
+  const rootSize = compact ? 'space-y-1.5 text-xs' : 'space-y-2 text-[14.5px]';
 
   return (
-    <div className={`${rootSize} leading-relaxed text-body ${className}`.trim()}>
+    <div className={cn('select-text selectable-content leading-relaxed text-on-surface-variant', rootSize, className)}>
       {segments.map((seg, sIdx) => {
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const inner = seg.slice(3, -3).replace(/\r\n/g, '\n');
@@ -177,12 +157,17 @@ export function MarkdownContent({ content, className = '', compact = false }) {
           const lang = firstNl >= 0 ? inner.slice(0, firstNl).trim() : '';
           const code = firstNl >= 0 ? inner.slice(firstNl + 1) : inner;
           return (
-            <div key={sIdx} className="overflow-hidden rounded-xl border border-terminal-border bg-terminal text-terminal-ink">
-              <div className="flex items-center justify-between border-b border-terminal-border px-3 py-1.5 text-[11px] text-terminal-muted">
+            <div
+              key={sIdx}
+              className="overflow-hidden rounded-[12px] bg-log-bg text-log-fg"
+            >
+              <div className="flex items-center justify-between bg-log-header px-3 py-1.5 text-xs text-log-muted">
                 <span className="font-mono">{lang || 'code'}</span>
-                <CodeCopyButton text={code} />
+                <CopyButton text={code} variant="terminal" size="xs" />
               </div>
-              <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed">{code}</pre>
+              <pre className="select-text selectable-content overflow-x-auto p-3 font-mono text-xs leading-relaxed">
+                <code>{code}</code>
+              </pre>
             </div>
           );
         }
@@ -200,24 +185,30 @@ export function MarkdownContent({ content, className = '', compact = false }) {
           blocks.push(
             <Tag
               key={`list-${blocks.length}`}
-              className={`space-y-1 ${isTaskList ? 'pl-1 list-none' : `pl-5 ${listType === 'ol' ? 'list-decimal' : 'list-disc'}`}`}
+              className={cn(
+                'space-y-1',
+                isTaskList
+                  ? 'list-none pl-1'
+                  : cn('pl-5', listType === 'ol' ? 'list-decimal' : 'list-disc'),
+              )}
             >
               {listItems.map((item, i) => {
                 const indentCls = item.indent > 0 ? 'ml-4' : '';
                 if (item.checked !== null) {
                   return (
-                    <li key={i} className={`flex items-start gap-2 ${indentCls}`}>
+                    <li key={i} className={cn('flex items-start gap-2', indentCls)}>
                       <span
                         aria-hidden="true"
-                        className={`mt-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[10px] ${
+                        className={cn(
+                          'mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border',
                           item.checked
-                            ? 'border-brand bg-brand text-white'
-                            : 'border-line bg-surface text-transparent'
-                        }`}
+                            ? 'border-primary bg-primary text-on-primary'
+                            : 'border-outline bg-transparent text-transparent',
+                        )}
                       >
-                        ✓
+                        <Check className="h-3 w-3" />
                       </span>
-                      <span className={item.checked ? 'text-faint line-through' : ''}>
+                      <span className={item.checked ? 'text-on-surface-variant/70 line-through' : ''}>
                         {renderInline(item.text)}
                       </span>
                     </li>
@@ -240,7 +231,7 @@ export function MarkdownContent({ content, className = '', compact = false }) {
           blocks.push(
             <blockquote
               key={`q-${blocks.length}`}
-              className="space-y-1 border-l-2 border-brand/40 bg-brand-soft/40 py-1 pl-3 pr-2 text-body"
+              className="space-y-1 rounded-r-[8px] border-l-2 border-primary bg-primary-container/35 py-1.5 pl-3 pr-2.5 text-on-surface-variant"
             >
               {quoteLines.map((qLine, qIdx) => (
                 <p key={qIdx}>{renderInline(qLine)}</p>
@@ -259,11 +250,12 @@ export function MarkdownContent({ content, className = '', compact = false }) {
             continue;
           }
 
-          // Markdown table detection
+          // GFM Table rendering with column alignment
           if (trimmed.includes('|') && lIdx + 1 < lines.length && isTableSeparatorLine(lines[lIdx + 1])) {
             flushList();
             flushQuote();
             const headers = splitTableRow(line);
+            const alignments = parseTableAlignments(lines[lIdx + 1]);
             const rows = [];
             lIdx += 2;
             while (lIdx < lines.length && lines[lIdx].trim() && lines[lIdx].includes('|')) {
@@ -272,22 +264,37 @@ export function MarkdownContent({ content, className = '', compact = false }) {
             }
             lIdx -= 1;
             blocks.push(
-              <div key={`tbl-${blocks.length}`} className="my-1.5 overflow-x-auto rounded-xl border border-line bg-surface">
-                <table className="w-full border-collapse text-left text-xs">
+              <div
+                key={`tbl-${blocks.length}`}
+                className="my-2 overflow-x-auto rounded-[12px] border border-outline-variant bg-app-canvas"
+              >
+                <table className="w-full border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-line bg-canvas/80 text-ink">
+                    <tr className="border-b border-outline-variant bg-surface-container-high text-on-surface">
                       {headers.map((h, hIdx) => (
-                        <th key={hIdx} className="px-3 py-2 font-semibold whitespace-nowrap">
+                        <th
+                          key={hIdx}
+                          className={cn(
+                            'whitespace-nowrap px-3 py-2 font-semibold',
+                            alignments[hIdx] || 'text-left',
+                          )}
+                        >
                           {renderInline(h)}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-line/60">
+                  <tbody className="divide-y divide-outline-variant/60">
                     {rows.map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-canvas/40">
+                      <tr key={rIdx} className="hover:bg-surface-container-low/80">
                         {headers.map((_, cIdx) => (
-                          <td key={cIdx} className="px-3 py-1.5 text-body align-top">
+                          <td
+                            key={cIdx}
+                            className={cn(
+                              'px-3 py-2 align-top text-on-surface-variant',
+                              alignments[cIdx] || 'text-left',
+                            )}
+                          >
                             {renderInline(row[cIdx] ?? '')}
                           </td>
                         ))}
@@ -303,7 +310,7 @@ export function MarkdownContent({ content, className = '', compact = false }) {
           if (/^[-*_]{3,}$/.test(trimmed)) {
             flushList();
             flushQuote();
-            blocks.push(<hr key={`hr-${lIdx}`} className="my-2 border-line" />);
+            blocks.push(<hr key={`hr-${lIdx}`} className="my-2 border-outline-variant" />);
             continue;
           }
 
@@ -315,15 +322,15 @@ export function MarkdownContent({ content, className = '', compact = false }) {
             const HeadingTag = `h${Math.min(6, Math.max(1, level))}`;
             const cls = compact
               ? level === 1
-                ? 'text-[13px] font-semibold text-ink pt-1'
+                ? 'pt-1 text-[13px] font-semibold text-on-surface'
                 : level === 2
-                  ? 'text-xs font-semibold text-ink pt-1'
-                  : 'text-xs font-medium text-ink'
+                  ? 'pt-1 text-xs font-semibold text-on-surface'
+                  : 'text-xs font-medium text-on-surface'
               : level === 1
-                ? 'text-base font-semibold text-ink pt-1'
+                ? 'pt-1 text-[18px] font-semibold text-on-surface'
                 : level === 2
-                  ? 'text-sm font-semibold text-ink pt-1'
-                  : 'text-[13px] font-semibold text-ink';
+                  ? 'pt-1 text-[15px] font-semibold text-on-surface'
+                  : 'text-sm font-semibold text-on-surface';
             blocks.push(
               <HeadingTag key={`h-${lIdx}`} className={cls}>
                 {renderInline(hMatch[2])}
@@ -379,7 +386,11 @@ export function MarkdownContent({ content, className = '', compact = false }) {
         flushList();
         flushQuote();
 
-        return <div key={sIdx} className="space-y-1.5">{blocks}</div>;
+        return (
+          <div key={sIdx} className="space-y-1.5">
+            {blocks}
+          </div>
+        );
       })}
     </div>
   );

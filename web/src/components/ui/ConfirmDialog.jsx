@@ -52,11 +52,11 @@ function ConfirmDialogModal({
   }, []);
 
   const locked = remaining > 0;
-  const confirmVariant = variant === 'danger' ? 'destructive' : 'default';
+  const confirmVariant = variant === 'danger' ? 'error' : 'filled';
   const Icon = variant === 'danger' ? ShieldAlert : AlertTriangle;
   const iconCls = variant === 'danger'
-    ? 'text-danger-ink bg-danger-soft'
-    : 'text-warning-ink bg-warning-soft';
+    ? 'bg-error-container text-on-error-container'
+    : 'bg-warning-container text-on-warning-container';
 
   const handleConfirm = () => {
     if (locked || loading) return;
@@ -95,7 +95,8 @@ function ConfirmDialogModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/55 px-4 backdrop-blur-[2px] animate-fade-in"
+      role="presentation"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-md-scrim px-4 animate-fade-in"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) handleCancel();
       }}
@@ -107,18 +108,18 @@ function ConfirmDialogModal({
         aria-labelledby={titleId}
         aria-describedby={message ? descId : undefined}
         onKeyDown={handleKeyDown}
-        className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-lift animate-pop-in"
+        className="w-full max-w-md rounded-[28px] bg-surface-container-high p-6 text-on-surface shadow-md-3 animate-pop-in"
       >
         <div className="flex items-start gap-3.5">
-          <div className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconCls}`}>
-            <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+          <div className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[16px] ${iconCls}`}>
+            <Icon className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="text-base font-semibold leading-snug text-ink">
+            <h2 id={titleId} className="text-[18px] font-semibold leading-snug text-on-surface">
               {title}
             </h2>
             {message && (
-              <div id={descId} className="mt-2 whitespace-pre-line text-sm leading-relaxed text-body">
+              <div id={descId} className="mt-2 whitespace-pre-line text-sm leading-relaxed text-on-surface-variant">
                 {message}
               </div>
             )}
@@ -126,11 +127,11 @@ function ConfirmDialogModal({
           </div>
         </div>
 
-        <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-line pt-4">
+        <div className="mt-6 flex items-center justify-end gap-2 pt-2">
           <Button
             ref={cancelBtnRef}
             type="button"
-            variant="outline"
+            variant="text"
             size="sm"
             disabled={loading}
             onClick={handleCancel}
@@ -153,13 +154,18 @@ function ConfirmDialogModal({
   );
 }
 
-export default function ConfirmDialog({
+/**
+ * MD3 Confirmation Dialog with optional read-lock countdown (`readSeconds` / `countdownSeconds`),
+ * danger/warning semantic tiers, and focus-trap management.
+ */
+export function ConfirmDialog({
   open,
   title = '请确认操作',
   message,
   confirmLabel = '确认',
   cancelLabel = '取消',
   readSeconds = 0,
+  countdownSeconds,
   variant = 'warning',
   loading = false,
   extraOption = null,
@@ -167,7 +173,7 @@ export default function ConfirmDialog({
   onCancel,
 }) {
   if (!open) return null;
-  const initialSeconds = normalizeReadSeconds(readSeconds);
+  const initialSeconds = normalizeReadSeconds(countdownSeconds ?? readSeconds);
   return (
     <ConfirmDialogModal
       key={initialSeconds}
@@ -184,3 +190,5 @@ export default function ConfirmDialog({
     />
   );
 }
+
+export default ConfirmDialog;

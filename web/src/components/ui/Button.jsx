@@ -1,44 +1,118 @@
 import React from 'react';
+import { Slot } from '@radix-ui/react-slot';
+import { cva } from 'class-variance-authority';
+import { Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
-/** 标准按钮：品牌蓝主按钮、语义表面次按钮、柔和辅助按钮 */
-const Button = React.forwardRef(({ className, variant = 'default', size = 'default', children, ...props }, ref) => {
-  const variantStyles = {
-    default: 'bg-brand text-white hover:bg-brand-dark shadow-xs',
-    primary: 'bg-brand text-white hover:bg-brand-dark shadow-xs',
-    destructive: 'bg-danger text-white hover:bg-danger/90 shadow-xs',
-    danger: 'bg-danger text-white hover:bg-danger/90 shadow-xs',
-    outline: 'border border-line bg-surface text-ink hover:bg-soft hover:border-faint/40 shadow-xs',
-    soft: 'bg-soft text-ink hover:bg-line/70',
-    ghost: 'text-body hover:bg-soft hover:text-ink',
-  };
+const buttonVariants = cva(
+  [
+    'md-state-layer inline-flex select-none items-center justify-center gap-2',
+    'rounded-full font-medium leading-none tracking-[0.01em]',
+    'transition-[background-color,color,border-color,box-shadow,opacity] duration-150 ease-md-emphasized',
+    'disabled:pointer-events-none disabled:opacity-38',
+    'aria-disabled:pointer-events-none aria-disabled:opacity-38',
+  ].join(' '),
+  {
+    variants: {
+      variant: {
+        // MD3 5 core variants + error tonal/filled
+        filled: 'bg-primary text-on-primary',
+        tonal: 'bg-secondary-container text-on-secondary-container',
+        outlined: 'border border-outline bg-transparent text-primary',
+        text: 'bg-transparent text-primary',
+        fab: 'rounded-[16px] bg-primary-container text-on-primary-container shadow-md-1',
+        error: 'bg-error text-on-error',
+        'error-tonal': 'bg-error-container text-on-error-container',
 
-  const sizeStyles = {
-    default: 'h-10 px-4',
-    sm: 'h-8 px-3 text-[13px]',
-    lg: 'h-11 px-6 text-[15px]',
-    icon: 'h-9 w-9',
-  };
+        // Backward-compatible legacy aliases
+        default: 'bg-primary text-on-primary',
+        primary: 'bg-primary text-on-primary',
+        secondary: 'bg-secondary-container text-on-secondary-container',
+        subtle: 'bg-secondary-container text-on-secondary-container',
+        soft: 'bg-surface-container-high text-on-surface',
+        outline: 'border border-outline bg-transparent text-on-surface',
+        ghost: 'bg-transparent text-on-surface-variant',
+        danger: 'bg-error text-on-error',
+        destructive: 'bg-error text-on-error',
+      },
+      size: {
+        default: 'h-10 px-5 text-[13.5px] sm:text-[13px]',
+        md: 'h-10 px-5 text-[13.5px] sm:text-[13px]',
+        sm: 'h-8 px-3.5 text-[13px]',
+        lg: 'h-11 px-6 text-sm',
+        icon: 'h-9 w-9 p-0',
+        'icon-sm': 'h-8 w-8 p-0',
+        fab: 'h-14 px-5 text-sm',
+      },
+    },
+    defaultVariants: {
+      variant: 'filled',
+      size: 'default',
+    },
+  },
+);
 
-  return (
-    <button
-      className={cn(
-        'inline-flex select-none items-center justify-center gap-2 rounded-lg text-sm font-medium',
-        'transition-colors duration-150 ease-out',
-        'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20',
-        'disabled:pointer-events-none disabled:opacity-45',
-        variantStyles[variant],
-        sizeStyles[size],
-        className
-      )}
-      ref={ref}
-      {...props}
-    >
-      {children}
-    </button>
-  );
-});
+/**
+ * MD3 Button primitive supporting 5 MD3 tiers (`filled`, `tonal`, `outlined`, `text`, `fab`),
+ * error variants, legacy variant aliases, `asChild` Slot composition, and width-preserving `loading` state.
+ */
+const Button = React.forwardRef(
+  (
+    {
+      className,
+      variant = 'default',
+      size = 'default',
+      asChild = false,
+      loading = false,
+      disabled,
+      children,
+      ...props
+    },
+    ref,
+  ) => {
+    const resolvedSize = variant === 'fab' && size === 'default' ? 'fab' : size;
+    const isDisabled = Boolean(disabled || loading);
+
+    if (asChild) {
+      return (
+        <Slot
+          ref={ref}
+          aria-disabled={isDisabled || undefined}
+          aria-busy={loading || undefined}
+          className={cn(buttonVariants({ variant, size: resolvedSize }), className)}
+          {...props}
+        >
+          {children}
+        </Slot>
+      );
+    }
+
+    return (
+      <button
+        ref={ref}
+        disabled={isDisabled}
+        aria-busy={loading || undefined}
+        className={cn(buttonVariants({ variant, size: resolvedSize }), className)}
+        {...props}
+      >
+        {loading ? (
+          <>
+            <span className="invisible inline-flex items-center justify-center gap-2">
+              {children}
+            </span>
+            <span className="pointer-events-none absolute inset-0 inline-flex items-center justify-center">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            </span>
+          </>
+        ) : (
+          children
+        )}
+      </button>
+    );
+  },
+);
 
 Button.displayName = 'Button';
 
+export { Button, buttonVariants };
 export default Button;

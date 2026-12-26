@@ -1,23 +1,32 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
 
-/** 多行文本输入：与 Input 同语义表面、描边与聚焦环 */
-const Textarea = React.forwardRef(({ className, ...props }, ref) => (
-  <textarea
-    ref={ref}
-    className={cn(
-      'flex w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink',
-      'placeholder:text-faint',
-      'transition-[border-color,box-shadow] duration-150',
-      'hover:border-faint/50',
-      'focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15',
-      'disabled:cursor-not-allowed disabled:bg-soft disabled:opacity-60',
-      className,
-    )}
-    {...props}
-  />
-));
+/**
+ * MD3 Outlined Multiline Textarea.
+ * Uses `text-base sm:text-sm` to prevent iOS Safari focus zoom.
+ */
+const Textarea = React.forwardRef(({ className, invalid = false, ...props }, ref) => {
+  const isInvalid = Boolean(invalid || props['aria-invalid'] === true || props['aria-invalid'] === 'true');
+
+  return (
+    <textarea
+      ref={ref}
+      className={cn(
+        'selectable-content flex w-full rounded-[8px] border border-outline bg-app-canvas px-3.5 py-2.5 text-base text-on-surface sm:text-sm',
+        'placeholder:text-on-surface-variant/70',
+        'transition-[border-color,box-shadow] duration-150 ease-md-emphasized',
+        'hover:border-on-surface/70',
+        'focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20',
+        'disabled:cursor-not-allowed disabled:bg-surface-container-highest/60 disabled:opacity-50',
+        isInvalid && 'border-error hover:border-error focus:border-error focus:ring-error/20',
+        className,
+      )}
+      {...props}
+    />
+  );
+});
 
 Textarea.displayName = 'Textarea';
 
+export { Textarea };
 export default Textarea;
