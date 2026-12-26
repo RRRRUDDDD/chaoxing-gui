@@ -304,6 +304,25 @@ class TestStudyWorkReviewFlow(unittest.TestCase):
         self.assertEqual(res_cli, StudyResult.SKIPPED)
         self.assertEqual(sess_cli.post.call_args.kwargs["data"]["pyFlag"], "1")
 
+    def test_review_zero_coverage_save_only_skips_without_edits_and_saves_with_edits(self):
+        # 0% coverage + save_only without manual edits -> skip empty POST
+        client_empty = self._make_client(review_handler=lambda p: {"action": "save_only", "editedAnswers": {}})
+        client_empty.tiku.query = Mock(return_value=None)
+        res_empty, sess_empty = self._run_work(client_empty)
+        self.assertEqual(res_empty, StudyResult.SKIPPED)
+        sess_empty.post.assert_not_called()
+
+        # 0% coverage + save_only WITH manual edit -> still saves edited answer
+        client_edited = self._make_client(
+            review_handler=lambda p: {"action": "save_only", "editedAnswers": {"q1": "B"}, "saveCorrections": False}
+        )
+        client_edited.tiku.query = Mock(return_value=None)
+        res_edited, sess_edited = self._run_work(client_edited)
+        self.assertEqual(res_edited, StudyResult.SKIPPED)
+        sess_edited.post.assert_called_once()
+        self.assertEqual(sess_edited.post.call_args.kwargs["data"]["pyFlag"], "1")
+        self.assertEqual(sess_edited.post.call_args.kwargs["data"]["answerq1"], "B")
+
 
 if __name__ == "__main__":
     unittest.main()

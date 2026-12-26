@@ -37,12 +37,16 @@ from api.review_sync import (
 from api.work_result import WorkResultReader
 from api.session import HTTP_TIMEOUT, SessionManager
 from api.decode import (
+    _parse_card_count_value,
+    card_page_has_attachments,
+    card_page_has_multi_tabs,
     card_page_has_payload,
     decode_course_list,
     decode_course_point,
     decode_course_card,
     decode_course_folder,
     decode_questions_info,
+    extract_card_count,
 )
 from api.faceqr import (
     fill_tokens_from_job,
@@ -653,12 +657,20 @@ class Chaoxing:
         }
 
         # Card indexes are contiguous. Stop at the first page without a card
-        # payload instead of always probing num=0..6. Seven remains the cap.
+        # payload, when cardcount confirms the final page, or when num=0 is an
+        # explicit single-tab empty page. Seven remains the cap.
+        known_card_count = None
+        if isinstance(point, dict):
+            known_card_count = _parse_card_count_value(point.get("cardcount"))
+            if known_card_count is None:
+                known_card_count = _parse_card_count_value(point.get("cardCount"))
+        pages_fetched = 0
+
         for _possible_num in range(7):
             if _is_cancelled(cancel_check):
                 return [], {}
-
-            logger.trace("开始读取章节所有任务点...")
+            if known_card_count is not None and _possible_num >= known_card_count:
+                break
 
             cards_params.update({"num": str(_possible_num)})
             _resp = self._get_past_captcha(_session, "https://mooc1.chaoxing.com/mooc-ans/knowledge/cards",
@@ -668,6 +680,7 @@ class Chaoxing:
             _resp.raise_for_status()
             if _resp.status_code != 200:
                 raise RequestException(f"任务卡片请求失败: HTTP {_resp.status_code}")
+            pages_fetched += 1
             if not card_page_has_payload(_resp.text):
                 break
 
@@ -681,6 +694,25 @@ class Chaoxing:
             passed_jobs.extend(_job_info.get('passed_jobs', []))
             job_info.update(_job_info)
 
+            page_card_count = extract_card_count(_resp.text)
+            if page_card_count is not None:
+                known_card_count = (
+                    page_card_count
+                    if known_card_count is None
+                    else max(known_card_count, page_card_count)
+                )
+            if known_card_count is not None and (_possible_num + 1) >= known_card_count:
+                break
+            if (
+                _possible_num == 0
+                and known_card_count is None
+                and not _job_list
+                and not _job_info.get("passed_jobs")
+                and card_page_has_attachments(_resp.text) is False
+                and not card_page_has_multi_tabs(_resp.text)
+            ):
+                break
+
         job_info['passed_jobs'] = passed_jobs
         if _is_cancelled(cancel_check):
             return [], {}
@@ -689,8 +721,12 @@ class Chaoxing:
             if result != StudyResult.SUCCESS:
                 raise RequestException(f"空页面任务失败: {point.get('title', point.get('id'))}")
             job_info['empty'] = True
-        # logger.trace(f"原始任务点列表内容:\n{_resp.text}")
-        logger.info("章节任务点读取成功...")
+        logger.debug(
+            "章节任务点读取完成: 页数={}, 待办={}, 已通过={}",
+            pages_fetched,
+            len(job_list),
+            len(passed_jobs),
+        )
 
         return job_list, job_info
 
@@ -1765,13 +1801,48 @@ class Chaoxing:
 
         final_resp = {}
         questions = {}
+        job_id = str(_job.get("jobid") or "")
+        chapter_id = str(_job_info.get("knowledgeid") or "")
+        chapter_title = str(_job_info.get("chapter_title") or _job.get("chapter_title") or "")
+        chapter_desc = (
+            f"{chapter_title}({chapter_id})"
+            if chapter_title and chapter_id
+            else (chapter_title or chapter_id or "-")
+        )
 
         try:
             final_resp, questions = self._fetch_work_page(_session, _url, params, cancel_check)
+        except PermissionError as e:
+            if _is_cancelled(cancel_check):
+                return StudyResult.SKIPPED
+            logger.warning(
+                "章节测验不可作答，已跳过（章节={}, jobid={}）: {}",
+                chapter_desc,
+                job_id or "-",
+                e,
+            )
+            return StudyResult.SKIPPED
+        except (AttributeError, KeyError, ValueError, TypeError) as e:
+            if _is_cancelled(cancel_check):
+                return StudyResult.SKIPPED
+            logger.error(
+                "章节测验页面解析异常（章节={}, jobid={}, {}: {}）",
+                chapter_desc,
+                job_id or "-",
+                type(e).__name__,
+                e,
+            )
+            return StudyResult.ERROR
         except Exception as e:
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
-            logger.error(f"请求失败: {e}")
+            logger.error(
+                "章节测验请求失败（章节={}, jobid={}, {}: {}）",
+                chapter_desc,
+                job_id or "-",
+                type(e).__name__,
+                e,
+            )
             return StudyResult.ERROR
 
         if _is_cancelled(cancel_check) or final_resp is None or not questions:
@@ -1796,6 +1867,7 @@ class Chaoxing:
 
         # 提交模式：save=仅保存 / review=人工核验后提交 / auto=达覆盖率自动提交
         submit_mode = self._resolve_submit_mode()
+        edited_count = 0
         if submit_mode == "review":
             review_handler = self.kwargs.get("quiz_review_handler")
             if callable(review_handler):
@@ -1827,6 +1899,10 @@ class Chaoxing:
         else:
             questions["pyFlag"] = "1"
             logger.info(f"章节检测题库覆盖率低于{self.tiku.COVER_RATE * 100:.0f}% ，不予提交")
+
+        if questions["pyFlag"] == "1" and found_answers == 0 and edited_count == 0:
+            logger.info("题库覆盖率为 0%，无有效答案可保存，已跳过保存请求")
+            return StudyResult.SKIPPED
 
         # 保留题目快照用于自动重做
         submitted_questions = list(questions["questions"])

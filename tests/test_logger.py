@@ -140,6 +140,64 @@ sys.stdout.write(text)
         self.assertNotIn("甲" * 500, info_messages[0])
         self.assertNotIn("乙" * 500, info_messages[0])
 
+    def test_get_job_list_logs_single_debug_summary_without_info_or_trace_spam(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import requests
+        from api.base import Account, Chaoxing
+        from api.logger import logger
+
+        def make_resp(text):
+            r = requests.Response()
+            r.status_code = 200
+            r.encoding = "utf-8"
+            r._content = text.encode("utf-8")
+            r.url = "https://mooc1.chaoxing.com/mooc-ans/knowledge/cards"
+            return r
+
+        page0 = "<script>mArg=" + json.dumps({
+            "attachments": [{"type": "document", "job": True, "jobid": "d1"}],
+            "defaults": {"knowledgeid": "k1"},
+        }) + ";</script>"
+        page1 = "<script>mArg=" + json.dumps({
+            "attachments": [{"type": "document", "jobid": "d2", "isPassed": True}],
+            "defaults": {"knowledgeid": "k1"},
+        }) + ";</script>"
+
+        client = Chaoxing(account=Account("logtest2", "secret"), tiku=None)
+        client.rate_limiter = Mock()
+        self.addCleanup(client.close)
+        session = SimpleNamespace(get=Mock(side_effect=[make_resp(page0), make_resp(page1), make_resp("<div></div>")]))
+
+        records = []
+        sink_id = logger.add(
+            lambda msg: records.append((msg.record["level"].name, msg.record["message"])),
+            level="TRACE",
+        )
+        try:
+            with patch.object(client.session_manager, "get_session", return_value=session):
+                jobs, info = client.get_job_list(
+                    {"courseId": "c1", "clazzId": "cl1", "cpi": "p1"},
+                    {"id": "k1", "title": "Ch1"},
+                )
+            logger.complete()
+        finally:
+            logger.remove(sink_id)
+
+        self.assertEqual([j["jobid"] for j in jobs], ["d1"])
+        self.assertEqual(len(info["passed_jobs"]), 1)
+        self.assertFalse(any("开始读取章节所有任务点" in msg for _, msg in records))
+        self.assertFalse(any(level == "INFO" and "章节任务点读取成功" in msg for level, msg in records))
+        debug_summaries = [
+            msg for level, msg in records
+            if level == "DEBUG" and "章节任务点读取完成:" in msg
+        ]
+        self.assertEqual(len(debug_summaries), 1)
+        self.assertIn("页数=3", debug_summaries[0])
+        self.assertIn("待办=1", debug_summaries[0])
+        self.assertIn("已通过=1", debug_summaries[0])
+
 
 if __name__ == "__main__":
     unittest.main()

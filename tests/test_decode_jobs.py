@@ -369,6 +369,54 @@ class DecodeJobResultIntegrationTests(unittest.TestCase):
         self.empty.assert_called_once_with(self.course, self.chapter, cancel_check=None)
         done.assert_not_called()
 
+    def test_empty_attachments_page_on_num_0_stops_without_probing_num_1(self):
+        self.set_card_pages([card_page([], knowledgeid="chapter"), "<div></div>"])
+        jobs, info = self.client.get_job_list(self.course, self.chapter)
+        self.assertEqual(jobs, [])
+        self.assertTrue(info.get("empty"))
+        self.assertEqual(self.session.get.call_count, 1)
+        self.empty.assert_called_once_with(self.course, self.chapter, cancel_check=None)
+
+    def test_single_page_with_known_cardcount_stops_without_probing_num_1(self):
+        video = {"type": "video", "job": True, "jobid": "v1", "objectId": "obj1", "mid": "m1"}
+        variants = [
+            '<input type="hidden" id="cardcount" value="1">' + card_page([video]),
+            card_page([video], cardcount=1),
+            '<div class="prev_tab"><span id="dct1">1</span></div>' + card_page([video]),
+        ]
+        for html in variants:
+            with self.subTest(html=html[:40]):
+                self.session.get.reset_mock()
+                self.empty.reset_mock()
+                self.set_card_pages([html, "<div></div>"])
+                jobs, info = self.client.get_job_list(self.course, self.chapter)
+                self.assertEqual([j["jobid"] for j in jobs], ["v1"])
+                self.assertEqual(self.session.get.call_count, 1)
+                self.empty.assert_not_called()
+
+    def test_multitab_empty_first_page_still_reads_second_page_without_overprobing(self):
+        video = {"type": "video", "job": True, "jobid": "v2", "objectId": "obj2", "mid": "m2"}
+        self.set_card_pages([
+            '<input type="hidden" id="cardcount" value="2">' + card_page([]),
+            card_page([video]),
+            "<div></div>",
+        ])
+        jobs, _ = self.client.get_job_list(self.course, self.chapter)
+        self.assertEqual([j["jobid"] for j in jobs], ["v2"])
+        self.assertEqual(self.session.get.call_count, 2)
+        self.empty.assert_not_called()
+
+    def test_multipage_cards_without_cardcount_read_all_pages_without_dropping_tasks(self):
+        jobs_per_page = [
+            [{"type": "document", "job": True, "jobid": "d1"}],
+            [{"type": "video", "job": True, "jobid": "v1", "objectId": "o1", "mid": "m1"}],
+            [{"type": "workid", "job": True, "jobid": "w1"}],
+        ]
+        self.set_card_pages([card_page(items) for items in jobs_per_page] + ["<div></div>"])
+        jobs, _ = self.client.get_job_list(self.course, self.chapter)
+        self.assertEqual([j["jobid"] for j in jobs], ["d1", "v1", "w1"])
+        self.assertEqual(self.session.get.call_count, 4)
+
 
 class CoursePointDecodeTests(unittest.TestCase):
     def test_unrecognized_point_id_is_skipped_with_a_warning(self):

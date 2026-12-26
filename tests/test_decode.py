@@ -188,6 +188,91 @@ class TestDecodeLatexFormulas(unittest.TestCase):
         self.assertEqual(parsed["form_action"], "/mooc-ans/work/addStudentWorkNewWeb")
         self.assertEqual(len(parsed["questions"]), 1)
 
+    def test_decorative_single_ques_container_without_timu_is_skipped_without_error(self):
+        html = """
+        <form id="submitForm">
+          <div class="singleQuesId group_banner" data="group-1">
+            <div class="group_header">一、单选题（共1题）</div>
+          </div>
+          <div class="singleQuesId" data="101">
+            <div class="TiMu" data="0"></div>
+            <div class="Zy_TItle">1 + 1 = ?</div>
+            <ul>
+              <li aria-label="A. 2选择"></li>
+              <li aria-label="B. 3选择"></li>
+            </ul>
+            <input type="hidden" name="answer101" value="">
+          </div>
+        </form>
+        """
+        with patch.object(decode, "logger") as mock_logger:
+            parsed = decode.decode_questions_info(html)
+
+        self.assertEqual(len(parsed["questions"]), 1)
+        self.assertEqual(parsed["questions"][0]["id"], "101")
+        self.assertEqual(parsed["answerwqbid"], "101,")
+        debug_calls = [" ".join(str(a) for a in call.args) for call in mock_logger.debug.call_args_list]
+        self.assertTrue(any("跳过无效题目容器" in msg and "group-1" in msg for msg in debug_calls))
+
+        only_decorative = """
+        <form id="submitForm">
+          <div class="singleQuesId" data="only-banner"><p>测验说明</p></div>
+        </form>
+        """
+        parsed_empty = decode.decode_questions_info(only_decorative)
+        self.assertEqual(parsed_empty["questions"], [])
+
+    def test_variant_container_without_timu_uses_answertype_and_typename(self):
+        html = """
+        <form id="submitForm">
+          <div class="singleQuesId" data="401" typename="单选题">
+            <input type="hidden" name="answertype401" value="0">
+            <div class="Zy_TItle">变体单选题？</div>
+            <ul>
+              <li aria-label="A. 甲选择"></li>
+              <li aria-label="B. 乙选择"></li>
+            </ul>
+            <input type="hidden" name="answer401" value="">
+          </div>
+          <div class="singleQuesId" data="402">
+            <input type="hidden" name="answertype402" value="3">
+          </div>
+          <div class="singleQuesId" data="403" typename="简答题">
+            <div class="Zy_TItle">请简述原因</div>
+            <textarea name="answer403"></textarea>
+          </div>
+        </form>
+        """
+        parsed = decode.decode_questions_info(html)
+        self.assertEqual([q["id"] for q in parsed["questions"]], ["401", "402", "403"])
+        self.assertEqual(parsed["questions"][0]["type"], "single")
+        self.assertEqual(parsed["questions"][0]["title"], "变体单选题？")
+        self.assertEqual(parsed["questions"][0]["options"], "A. 甲\nB. 乙")
+        self.assertEqual(parsed["questions"][0]["answerField"]["answertype401"], "0")
+        self.assertEqual(parsed["questions"][1]["type"], "judgement")
+        self.assertEqual(parsed["questions"][1]["title"], "")
+        self.assertEqual(parsed["questions"][1]["answerField"]["answertype402"], "3")
+        self.assertEqual(parsed["questions"][2]["type"], "shortanswer")
+        self.assertEqual(parsed["questions"][2]["title"], "请简述原因")
+
+    def test_unencrypted_questions_log_missing_font_at_debug_not_warning(self):
+        html = """
+        <form id="submitForm">
+          <div class="singleQuesId" data="501">
+            <div class="TiMu" data="0"></div>
+            <div class="Zy_TItle">普通未加密题目</div>
+            <ul><li aria-label="A. 对选择"></li></ul>
+          </div>
+        </form>
+        """
+        with patch.object(decode, "logger") as mock_logger:
+            parsed = decode.decode_questions_info(html)
+        self.assertEqual(len(parsed["questions"]), 1)
+        debug_messages = [" ".join(str(a) for a in call.args) for call in mock_logger.debug.call_args_list]
+        warn_messages = [" ".join(str(a) for a in call.args) for call in mock_logger.warning.call_args_list]
+        self.assertTrue(any("未找到字体文件" in msg for msg in debug_messages))
+        self.assertFalse(any("未找到字体文件" in msg for msg in warn_messages))
+
 
 if __name__ == "__main__":
     unittest.main()

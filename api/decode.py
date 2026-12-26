@@ -58,16 +58,22 @@ def decode_course_list(html_text: str) -> List[Dict[str, str]]:
         
         course_anchor = course.select_one("a")
         course_href = str(course_anchor.attrs.get("href") or "").strip() if course_anchor else ""
+        clazz_input = course.select_one("input.clazzId")
+        course_input = course.select_one("input.courseId")
+        name_span = course.select_one("span.course-name")
+        desc_node = course.select_one("p.margint10")
+        teacher_node = course.select_one("p.color3")
+        cpi_matches = re.findall(r"cpi=(.*?)&", course_href)
         course_detail = {
-            "id": course.attrs["id"],
-            "info": course.attrs["info"],
-            "roleid": course.attrs["roleid"],
-            "clazzId": course.select_one("input.clazzId").attrs["value"],
-            "courseId": course.select_one("input.courseId").attrs["value"],
-            "cpi": re.findall(r"cpi=(.*?)&", course_href)[0],
-            "title": course.select_one("span.course-name").attrs["title"],
-            "desc": course.select_one("p.margint10").attrs["title"] if course.select_one("p.margint10") else "",
-            "teacher": course.select_one("p.color3").attrs["title"]
+            "id": course.attrs.get("id", ""),
+            "info": course.attrs.get("info", ""),
+            "roleid": course.attrs.get("roleid", ""),
+            "clazzId": clazz_input.attrs.get("value", "") if clazz_input else "",
+            "courseId": course_input.attrs.get("value", "") if course_input else "",
+            "cpi": cpi_matches[0] if cpi_matches else "",
+            "title": name_span.attrs.get("title", "") if name_span else "",
+            "desc": desc_node.attrs.get("title", "") if desc_node else "",
+            "teacher": teacher_node.attrs.get("title", "") if teacher_node else "",
         }
         if course_href:
             course_detail["courseUrl"] = course_href
@@ -95,9 +101,10 @@ def decode_course_folder(html_text: str) -> List[Dict[str, str]]:
         if not course.attrs.get("fileid"):
             continue
             
+        rename_input = course.select_one("input.rename-input")
         course_folder_detail = {
             "id": course.attrs["fileid"],
-            "rename": course.select_one("input.rename-input").attrs["value"]
+            "rename": rename_input.attrs.get("value", "") if rename_input else "",
         }
         course_folder_list.append(course_folder_detail)
     
@@ -161,7 +168,7 @@ def _extract_points_from_chapter(chapter_unit) -> List[Dict[str, Any]]:
     
     for raw_point in raw_points:
         point = raw_point.div
-        if "id" not in point.attrs:
+        if point is None or "id" not in point.attrs:
             continue
 
         id_match = re.fullmatch(r"cur(\d{1,20})", point.attrs["id"])
@@ -169,7 +176,8 @@ def _extract_points_from_chapter(chapter_unit) -> List[Dict[str, Any]]:
             logger.warning("跳过未识别的章节点 id: {}", point.attrs["id"])
             continue
         point_id = id_match.group(1)
-        point_title = point.select_one("a.clicktitle").text.replace("\n", "").strip()
+        click_title = point.select_one("a.clicktitle")
+        point_title = click_title.text.replace("\n", "").strip() if click_title is not None else ""
         
         # 提取任务数量与锁定/完成状态（锁定标记与 knowledgeJobCount 独立判断）
         job_count_input = point.select_one("input.knowledgeJobCount")
@@ -192,11 +200,98 @@ def _extract_points_from_chapter(chapter_unit) -> List[Dict[str, Any]]:
 
 
 _CARD_ARG = re.compile(r"\bmArg\s*=\s*(?=\{)")
+_CARD_COUNT_INPUT_RE = re.compile(
+    r"<input\b[^>]*(?:\bid|\bname)\s*=\s*['\"]cardcount['\"][^>]*>",
+    re.IGNORECASE,
+)
+_CARD_COUNT_VALUE_RE = re.compile(r"\bvalue\s*=\s*['\"]?(\d{1,5})['\"]?", re.IGNORECASE)
+_MULTI_TAB_MARKER_RE = re.compile(
+    r"""(?:\bid\s*=\s*['"]dct[2-9]\d*['"]|changeDisplayContent\s*\(\s*[2-9]\d*)""",
+    re.IGNORECASE,
+)
+
+
+def _parse_card_count_value(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= 10000 else None
+    if isinstance(value, str):
+        raw = value.strip()
+        if re.fullmatch(r"\d{1,5}", raw):
+            parsed = int(raw)
+            return parsed if 0 <= parsed <= 10000 else None
+    return None
+
+
+def _parse_card_arg_json(html_text: str) -> Optional[Dict[str, Any]]:
+    match = _CARD_ARG.search(html_text)
+    if not match:
+        return None
+    try:
+        cards_data, _ = json.JSONDecoder().raw_decode(html_text[match.end():].lstrip())
+    except ValueError:
+        return None
+    return cards_data if isinstance(cards_data, dict) else None
 
 
 def card_page_has_payload(html_text: str) -> bool:
     """A knowledge card page exists when it carries mArg or a locked-chapter marker."""
     return "章节未开放" in html_text or _CARD_ARG.search(html_text) is not None
+
+
+def extract_card_count(html_text: str) -> Optional[int]:
+    """从卡片页或章节页 HTML 中提取明确的卡片总页数；无法确定时返回 None。"""
+    if not html_text:
+        return None
+    input_match = _CARD_COUNT_INPUT_RE.search(html_text)
+    if input_match is not None:
+        value_match = _CARD_COUNT_VALUE_RE.search(input_match.group(0))
+        if value_match is not None:
+            parsed = _parse_card_count_value(value_match.group(1))
+            if parsed is not None:
+                return parsed
+
+    cards_data = _parse_card_arg_json(html_text)
+    if cards_data is not None:
+        defaults = cards_data.get("defaults")
+        candidates = [cards_data.get("cardcount"), cards_data.get("cardCount")]
+        if isinstance(defaults, dict):
+            candidates.extend([defaults.get("cardcount"), defaults.get("cardCount")])
+        for candidate in candidates:
+            parsed = _parse_card_count_value(candidate)
+            if parsed is not None:
+                return parsed
+
+    if "prev_tab" in html_text or "tabtags" in html_text:
+        soup = BeautifulSoup(html_text, "lxml")
+        tab_container = soup.select_one(".prev_tab, .tabtags")
+        if tab_container is not None:
+            tabs = tab_container.select('span[id^="dct"]') or tab_container.select("li")
+            if tabs:
+                return len(tabs)
+    return None
+
+
+def card_page_has_attachments(html_text: str) -> Optional[bool]:
+    """返回卡片页 mArg.attachments 是否非空；缺少 attachments 字段时返回 None（不确定）。"""
+    cards_data = _parse_card_arg_json(html_text)
+    if cards_data is None or "attachments" not in cards_data:
+        return None
+    attachments = cards_data.get("attachments")
+    if not isinstance(attachments, list):
+        return None
+    return len(attachments) > 0
+
+
+def card_page_has_multi_tabs(html_text: str) -> bool:
+    """判断卡片页是否包含明确的多标签页信号。"""
+    if not html_text:
+        return False
+    card_count = extract_card_count(html_text)
+    if card_count is not None:
+        return card_count > 1
+    return _MULTI_TAB_MARKER_RE.search(html_text) is not None
 
 
 def decode_course_card(
@@ -659,7 +754,7 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
         font_decoder = FontDecoder()
         font_decoder.load_style(style_tag.text)
     else:
-        logger.warning("未找到字体文件，可能是未加密的题目不进行解密")
+        logger.debug("未找到字体文件，可能是未加密的题目不进行解密")
     
     # 处理所有问题
     questions: List[Dict[str, Any]] = []
@@ -676,8 +771,6 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
     for seq_idx, div_tag in enumerate(question_divs, 1):
         is_dowork = _is_dowork_question(div_tag)
         qid = str(div_tag.attrs.get("data") or "").strip()
-        if qid and qid not in top_question_ids:
-            top_question_ids.append(qid)
         try:
             if is_dowork:
                 parsed_items = _process_dowork_question(div_tag, font_decoder, seq_index=seq_idx)
@@ -695,7 +788,11 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
                 parsed_items = [q_item] if q_item else []
             for item in parsed_items:
                 item["undecodable"] = True
-        questions.extend(parsed_items)
+        if parsed_items:
+            effective_qid = qid or str(parsed_items[0].get("parent_id") or parsed_items[0].get("id") or "").strip()
+            if effective_qid and effective_qid not in top_question_ids:
+                top_question_ids.append(effective_qid)
+            questions.extend(parsed_items)
     if undecodable is not None:
         logger.warning("加密字体无法解码，相关题目按无答案处理: {}", undecodable)
     
@@ -785,16 +882,69 @@ def _extract_form_data(soup: BeautifulSoup, *, form_tag=None) -> Dict[str, Any]:
     return form_data
 
 
-def _process_question(div_tag, font_decoder=None) -> Dict[str, Any]:
-    """处理单个问题"""
-    # 提取问题ID和题目类型
-    question_id = div_tag.attrs.get("data", "")
-    q_type_code = div_tag.find("div", class_="TiMu").attrs.get("data", "")
-    q_type = _get_question_type(q_type_code)
-    
-    # 提取题目内容和选项
+def _process_question(div_tag, font_decoder=None) -> Optional[Dict[str, Any]]:
+    """处理单个问题；遇到非题目容器（缺少 TiMu、Zy_TItle 及作答控件）时返回 None。"""
+    if div_tag is None:
+        return None
+
+    # 提取问题ID、标题、选项和题目类型
+    question_id = str(div_tag.attrs.get("data") or "").strip()
     title_div = div_tag.find("div", class_="Zy_TItle")
-    options_list = div_tag.find("ul").find_all("li") if div_tag.find("ul") else []
+    ul_tag = div_tag.find("ul")
+    options_list = ul_tag.find_all("li") if ul_tag is not None else []
+    timu_div = div_tag.find("div", class_="TiMu")
+
+    q_type_code = ""
+    type_name = str(div_tag.attrs.get("typename") or "").strip()
+    if timu_div is not None:
+        q_type_code = str(timu_div.attrs.get("data") or "").strip()
+        if not type_name:
+            type_name = str(timu_div.attrs.get("typename") or "").strip()
+    else:
+        type_input = (
+            div_tag.find("input", attrs={"name": f"answertype{question_id}"})
+            if question_id else None
+        )
+        if type_input is None:
+            type_input = div_tag.select_one('input[name^="answertype"]')
+        if type_input is not None:
+            q_type_code = str(type_input.attrs.get("value") or "").strip()
+            if not question_id:
+                name_match = re.fullmatch(
+                    r"answertype(\d+)",
+                    str(type_input.attrs.get("name") or "").strip(),
+                )
+                if name_match:
+                    question_id = name_match.group(1)
+        if not q_type_code:
+            q_type_code = str(
+                div_tag.attrs.get("qtype") or div_tag.attrs.get("data-type") or ""
+            ).strip()
+
+        controls = div_tag.find_all(["input", "textarea", "select"])
+        has_answer_control = any(
+            tag.name in ("textarea", "select")
+            or (
+                tag.name == "input"
+                and (
+                    str(tag.attrs.get("type") or "").strip().lower() != "hidden"
+                    or "answer" in str(tag.attrs.get("name") or "").lower()
+                )
+            )
+            for tag in controls
+        )
+        if title_div is None and not has_answer_control:
+            classes = " ".join(div_tag.get("class") or ())
+            text_preview = re.sub(r"\s+", " ", div_tag.get_text(" ", strip=True))[:80]
+            logger.debug(
+                "跳过无效题目容器（缺少 TiMu、Zy_TItle 及作答控件）: id={}, class={}, text={}",
+                question_id or "<none>",
+                classes or "<none>",
+                text_preview or "<empty>",
+            )
+            return None
+
+    q_type = _get_question_type(q_type_code, type_name)
     
     # 解析题目和选项
     raw_title, image_urls = extract_image_text(title_div)

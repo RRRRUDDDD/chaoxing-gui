@@ -144,19 +144,40 @@ class StudyResultTests(unittest.TestCase):
         # must survive the refresh instead of being reset by a stale default.
         self.assertEqual(log.call_args_list[1].args[6], 91)
 
-    def exercise_work(self, *, save_only=False, expired=False, query_error=False, undecodable=False, supplied_question=None, answer="A"):
+    def exercise_work(
+        self,
+        *,
+        save_only=False,
+        expired=False,
+        query_error=False,
+        undecodable=False,
+        supplied_question=None,
+        supplied_questions=None,
+        answer="A",
+        cover_rate=0,
+    ):
         question = {'id': 'q1', 'title': 'Offline question', 'type': 'single',
                     'options': 'A. first\nB. second', 'answerField': {}}
-        if supplied_question is not None:
-            question = supplied_question
-        if undecodable:
-            question['undecodable'] = True
-        questions = {'questions': [question]}
+        if supplied_questions is not None:
+            q_list = supplied_questions
+            question = q_list[0]
+        else:
+            if supplied_question is not None:
+                question = supplied_question
+            if undecodable:
+                question['undecodable'] = True
+            q_list = [question]
+        questions = {'questions': q_list}
         provider = Mock()
         provider.DISABLE = False
-        provider.COVER_RATE = 0
+        provider.COVER_RATE = cover_rate
         provider.get_submit_params = Mock(return_value='1' if save_only else '')
-        provider.query = Mock(side_effect=RuntimeError('query failed')) if query_error else Mock(return_value=answer)
+        if query_error:
+            provider.query = Mock(side_effect=RuntimeError('query failed'))
+        elif callable(answer):
+            provider.query = Mock(side_effect=answer)
+        else:
+            provider.query = Mock(return_value=answer)
         self.client.tiku = provider
         session = Mock()
         session.get.return_value = Mock(text='<form>offline</form>', status_code=200)
@@ -175,15 +196,33 @@ class StudyResultTests(unittest.TestCase):
             result = self.client.study_work(COURSE, job, info)
         self.provider = provider
         self.question = question
-        self.posted_form = session.post.call_args.kwargs['data']
+        self.session = session
+        self.posted_form = session.post.call_args.kwargs['data'] if session.post.called else None
         return result
 
     def test_ambiguous_answer_does_not_increase_coverage(self):
         q = {'id': 'q1', 'title': 'Q', 'type': 'single',
              'options': 'A. TCP/IP' + chr(10) + 'B. UDP', 'answerField': {}}
-        self.exercise_work(save_only=True, supplied_question=q, answer='TCP')
+        res = self.exercise_work(save_only=True, supplied_question=q, answer='TCP')
+        self.assertEqual(res, StudyResult.SKIPPED)
         self.assertEqual(q['answerSourceq1'], 'random')
+        self.assertIsNone(self.posted_form)
+
+        # When another question IS covered (50% coverage), saving posts only the covered answer.
+        q1 = {'id': 'q1', 'title': 'Q1', 'type': 'single',
+              'options': 'A. TCP/IP\nB. UDP', 'answerField': {}}
+        q2 = {'id': 'q2', 'title': 'Q2', 'type': 'single',
+              'options': 'A. HTTP\nB. FTP', 'answerField': {}}
+        res_partial = self.exercise_work(
+            save_only=True,
+            supplied_questions=[q1, q2],
+            answer=lambda item: 'TCP' if item['id'] == 'q1' else 'A',
+        )
+        self.assertEqual(res_partial, StudyResult.SKIPPED)
+        self.assertIsNotNone(self.posted_form)
+        self.assertEqual(q1['answerSourceq1'], 'random')
         self.assertEqual(self.posted_form['answerq1'], '')
+        self.assertEqual(self.posted_form['answerq2'], 'A')
 
     def test_completion_answers_reach_individual_form_fields(self):
         q = {'id': 'q1', 'title': 'Q', 'type': 'completion', 'options': '',
@@ -194,7 +233,92 @@ class StudyResultTests(unittest.TestCase):
         self.assertEqual(q['answerSourceq1'], 'cover')
         self.exercise_work(save_only=True, supplied_question=q, answer='甲')
         self.assertEqual(q['answerSourceq1'], 'random')
-        self.assertEqual(self.posted_form['answerq1_0'], '')
+        self.assertIsNone(self.posted_form)
+
+    def test_zero_coverage_auto_mode_skips_empty_save_post(self):
+        q1 = {'id': 'q1', 'title': 'Q1', 'type': 'single', 'options': 'A. 1\nB. 2', 'answerField': {}}
+        q2 = {'id': 'q2', 'title': 'Q2', 'type': 'single', 'options': 'A. 3\nB. 4', 'answerField': {}}
+        with patch('api.base.logger') as mock_logger:
+            result = self.exercise_work(
+                save_only=False,
+                cover_rate=0.8,
+                supplied_questions=[q1, q2],
+                answer=None,
+            )
+        self.assertEqual(result, StudyResult.SKIPPED)
+        self.session.post.assert_not_called()
+        info_msgs = [' '.join(str(a) for a in call.args) for call in mock_logger.info.call_args_list]
+        self.assertTrue(any('题库覆盖率为 0%' in msg and '已跳过保存请求' in msg for msg in info_msgs))
+
+    def test_partial_coverage_below_threshold_still_saves_draft(self):
+        q1 = {'id': 'q1', 'title': 'Q1', 'type': 'single', 'options': 'A. 1\nB. 2', 'answerField': {}}
+        q2 = {'id': 'q2', 'title': 'Q2', 'type': 'single', 'options': 'A. 3\nB. 4', 'answerField': {}}
+        result = self.exercise_work(
+            save_only=False,
+            cover_rate=0.8,
+            supplied_questions=[q1, q2],
+            answer=lambda item: 'A' if item['id'] == 'q1' else None,
+        )
+        self.assertEqual(result, StudyResult.SKIPPED)
+        self.session.post.assert_called_once()
+        self.assertEqual(self.posted_form['pyFlag'], '1')
+        self.assertEqual(self.posted_form['answerq1'], 'A')
+        self.assertEqual(self.posted_form['answerq2'], '')
+
+    def test_unfinished_teacher_quiz_returns_skipped_and_runner_does_not_retry_five_times(self):
+        provider = Mock()
+        provider.DISABLE = False
+        self.client.tiku = provider
+        session = Mock()
+        session.get.return_value = self.response(200, '<div>教师未创建完成该测验</div>'.encode('utf-8'))
+        job = {'type': 'workid', 'jobid': 'work-unfinished', 'enc': 'tok'}
+        info = {'knowledgeid': 'k-1', 'ktoken': 'kt', 'cpi': 'cpi', 'chapter_title': '第3章'}
+
+        with patch.object(self.client.session_manager, 'get_session', return_value=session), \
+             patch('api.base.logger') as mock_logger:
+            result = self.client.study_work(COURSE, job, info)
+        self.assertEqual(result, StudyResult.SKIPPED)
+        self.assertEqual(session.get.call_count, 1)
+        warn_msgs = [' '.join(str(a) for a in call.args) for call in mock_logger.warning.call_args_list]
+        self.assertTrue(any('work-unfinished' in msg and '教师未创建完成该测验' in msg for msg in warn_msgs))
+
+        # End-to-end with StudyRunner (process_course / JobProcessor): must NOT retry 5 times.
+        session.get.reset_mock()
+        chapter = point(id='k-1', title='第3章')
+        with patch.object(self.client.session_manager, 'get_session', return_value=session), \
+             patch.object(self.client, 'get_job_list', return_value=([job], info)) as get_jobs, \
+             patch('api.study_runner.verify_course', return_value={'status': 'unknown'}):
+            outcome = main.process_course(
+                self.client,
+                COURSE,
+                config(retry_interval=0),
+                point_list={'points': [chapter]},
+            )
+        self.assertEqual(len(outcome.tasks), 1)
+        self.assertEqual(outcome.tasks[0].result, main.ChapterResult.SKIPPED)
+        self.assertEqual(outcome.tasks[0].tries, 0)
+        self.assertEqual(get_jobs.call_count, 1)
+        self.assertEqual(session.get.call_count, 1)
+
+    def test_work_page_parse_exception_logs_jobid_and_type_and_returns_error(self):
+        provider = Mock()
+        provider.DISABLE = False
+        self.client.tiku = provider
+        session = Mock()
+        session.get.return_value = self.response(200, b'<form>broken</form>')
+        job = {'jobid': 'work-parse-err', 'enc': 'tok'}
+        info = {'knowledgeid': 'k-2', 'ktoken': 'kt', 'cpi': 'cpi', 'chapter_title': '第4章'}
+
+        with patch.object(self.client.session_manager, 'get_session', return_value=session), \
+             patch('api.base.decode_questions_info', side_effect=AttributeError('unexpected attrs')), \
+             patch('api.base.logger') as mock_logger:
+            result = self.client.study_work(COURSE, job, info)
+
+        self.assertEqual(result, StudyResult.ERROR)
+        err_msgs = [' '.join(str(a) for a in call.args) for call in mock_logger.error.call_args_list]
+        self.assertTrue(
+            any('work-parse-err' in msg and 'AttributeError' in msg and 'unexpected attrs' in msg for msg in err_msgs)
+        )
 
     def test_saved_but_unsubmitted_work_is_skipped(self):
         self.assertEqual(self.exercise_work(save_only=True), StudyResult.SKIPPED)
