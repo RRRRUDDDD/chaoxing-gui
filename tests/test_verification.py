@@ -84,3 +84,135 @@ class VerificationTests(OfflineToolsCase):
         self.assertEqual(decode_job_progress(overview()), {'done': 1, 'total': 1})
         for page in ['已完成任务点: 2/1', '已完成任务点: 1/1 已完成任务点: 0/1', '<script>已完成任务点: 1/1</script>']:
             self.assertIsNone(decode_job_progress(page))
+
+    def test_workid_cards_are_verified_as_confirmed_or_pending(self):
+        done_work = {
+            'type': 'workid', 'jobid': 'work-1', 'isPassed': True,
+            'property': {'_jobid': 'work-1', 'workid': '1001', 'module': 'work'},
+        }
+        result = self.verify([overview(1, 1), '<input id="cardcount" value="1">', card_page([done_work]), overview(1, 1)])
+        self.assertEqual(result['status'], 'confirmed')
+        self.assertEqual(result['tasks_checked'], 1)
+        self.assertEqual(result['pending'], 0)
+
+        pending_work = {
+            'type': 'workid', 'job': True, 'isPassed': False,
+            'property': {'workid': '1002', 'module': 'work'},
+        }
+        result = self.verify([overview(0, 1), '<input id="cardcount" value="1">', card_page([pending_work]), overview(0, 1)])
+        self.assertEqual(result['status'], 'pending')
+        self.assertEqual(result['tasks_checked'], 1)
+        self.assertEqual(result['pending'], 1)
+
+    def test_read_card_falls_back_to_property_read_when_is_passed_missing(self):
+        done_read = {
+            'type': 'read', 'jobid': 'read-1',
+            'property': {'id': 'r-1', 'read': True, 'module': 'insertread'},
+        }
+        result = self.verify([overview(1, 1), '<input id="cardcount" value="1">', card_page([done_read]), overview(1, 1)])
+        self.assertEqual(result['status'], 'confirmed')
+        self.assertEqual(result['tasks_checked'], 1)
+
+        pending_read = {
+            'type': 'read', 'job': True, 'jobid': 'read-2',
+            'property': {'id': 'r-2', 'read': False, 'module': 'insertread'},
+        }
+        result = self.verify([overview(0, 1), '<input id="cardcount" value="1">', card_page([pending_read]), overview(0, 1)])
+        self.assertEqual(result['status'], 'pending')
+        self.assertEqual(result['pending'], 1)
+
+        # Explicit isPassed=False must not be overridden by property.read=True.
+        explicit_false = {
+            'type': 'read', 'job': True, 'jobid': 'read-3', 'isPassed': False,
+            'property': {'id': 'r-3', 'read': True},
+        }
+        result = self.verify([overview(0, 1), '<input id="cardcount" value="1">', card_page([explicit_false]), overview(0, 1)])
+        self.assertEqual(result['status'], 'pending')
+
+        # Non-read cards must not fall back to property.read.
+        video_without_passed = {
+            'type': 'video', 'job': True, 'jobid': 'vid-read', 'objectId': 'obj-r',
+            'property': {'read': True},
+        }
+        result = self.verify([overview(1, 1), '<input id="cardcount" value="1">', card_page([video_without_passed])])
+        self.assertEqual(result['status'], 'unknown')
+        self.assertIn('任务缺少明确完成状态', result['reason'])
+
+    def test_unknown_kind_error_includes_kind_module_and_redacted_chapter(self):
+        page = '已完成任务点: <span>1</span>/1' + course_page(((101, '第一章 13800138000', False),))
+        unsupported = {
+            'type': 'customWidget', 'job': True, 'jobid': 'unk-1', 'isPassed': True,
+            'property': {'module': 'customMod'},
+        }
+        result = self.verify([page, '<input id="cardcount" value="1">', card_page([unsupported])])
+        self.assertEqual(result['status'], 'unknown')
+        self.assertIn('存在未支持的任务类型', result['reason'])
+        self.assertIn('customwidget', result['reason'])
+        self.assertIn('custommod', result['reason'])
+        self.assertIn('第一章', result['reason'])
+        self.assertIn('[redacted account]', result['reason'])
+        self.assertNotIn('13800138000', result['reason'])
+
+        empty_kind = {'type': '', 'job': True, 'jobid': 'empty-1', 'isPassed': True, 'property': {}}
+        result = self.verify([overview(1, 1), '<input id="cardcount" value="1">', card_page([empty_kind])])
+        self.assertEqual(result['status'], 'unknown')
+        self.assertIn('<empty>', result['reason'])
+
+    def test_ignored_non_task_cards_are_skipped_while_job_true_still_fails(self):
+        non_task_ignored = [
+            {'type': 'chaoxingClass', 'jobid': 'cls-1', 'property': {'module': 'insertclasstask'}},
+            {'type': 'chaoxingClass', 'job': False, 'jobid': 'cls-2', 'property': {}},
+            {'type': 'interactive', 'job': False, 'jobid': 'cls-3', 'property': {'module': 'insertclasstask'}},
+        ]
+        result = self.verify([
+            overview(1, 1), '<input id="cardcount" value="1">',
+            card_page([VIDEO, *non_task_ignored]), overview(1, 1),
+        ])
+        self.assertEqual(result['status'], 'confirmed')
+        self.assertEqual(result['tasks_checked'], 1)
+
+        for strict_card, expected_kind in [
+            ({'type': 'chaoxingClass', 'job': True, 'jobid': 'cls-job', 'isPassed': True,
+              'property': {'module': 'insertclasstask'}}, 'chaoxingclass'),
+            ({'type': 'interactive', 'job': True, 'jobid': 'mod-job', 'isPassed': True,
+              'property': {'module': 'insertclasstask'}}, 'interactive'),
+        ]:
+            with self.subTest(strict_card=strict_card):
+                result = self.verify([overview(1, 1), '<input id="cardcount" value="1">', card_page([strict_card])])
+                self.assertEqual(result['status'], 'unknown')
+                self.assertIn('存在未支持的任务类型', result['reason'])
+                self.assertIn(expected_kind, result['reason'])
+
+    def test_non_task_attachment_without_is_passed_does_not_fail_and_keeps_count_check(self):
+        non_task_doc = {
+            'type': 'document', 'job': False, 'jobid': 'doc-optional',
+            'property': {'objectid': 'obj-doc', 'module': 'insertdoc'},
+        }
+        non_task_read = {
+            'type': 'read', 'job': False, 'jobid': 'read-optional',
+            'property': {'id': 'r-opt'},
+        }
+        # When platform total matches real tasks only, non-task attachments do not block confirmation.
+        result = self.verify([
+            overview(1, 1), '<input id="cardcount" value="1">',
+            card_page([VIDEO, non_task_doc, non_task_read]), overview(1, 1),
+        ])
+        self.assertEqual(result['status'], 'confirmed')
+        self.assertEqual(result['tasks_checked'], 1)
+
+        # If platform aggregate actually expects more tasks (e.g. total=2), strict reconciliation still fails closed.
+        result = self.verify([
+            overview(1, 2), '<input id="cardcount" value="1">',
+            card_page([VIDEO, non_task_doc]), overview(1, 2),
+        ])
+        self.assertEqual(result['status'], 'unknown')
+        self.assertIn('原始任务附件与平台总进度不一致', result['reason'])
+
+        # If job=True and isPassed is missing, it must still fail immediately as unknown.
+        task_missing_passed = {
+            'type': 'document', 'job': True, 'jobid': 'doc-task',
+            'property': {'objectid': 'obj-task'},
+        }
+        result = self.verify([overview(1, 1), '<input id="cardcount" value="1">', card_page([task_missing_passed])])
+        self.assertEqual(result['status'], 'unknown')
+        self.assertIn('任务缺少明确完成状态', result['reason'])
