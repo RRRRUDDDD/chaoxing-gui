@@ -113,3 +113,56 @@ class PrivacyTests(unittest.TestCase):
         ):
             with self.subTest(safe_text=safe_text):
                 self.assertEqual(privacy.redact(safe_text), safe_text)
+
+    def test_url_redaction_preserves_trailing_wrapper_punctuation(self):
+        cases = [
+            (
+                "AI 下载题目图片跳过 (https://p.ananas.chaoxing.com/foo.png): err",
+                "AI 下载题目图片跳过 (https://p.ananas.chaoxing.com/[redacted]): err",
+            ),
+            (
+                "urls=[https://p.ananas.chaoxing.com/a/b.jpg?k=secret], next",
+                "urls=[https://p.ananas.chaoxing.com/[redacted]], next",
+            ),
+            (
+                "{dest: https://example.invalid/path/secret}; done.",
+                "{dest: https://example.invalid/[redacted]}; done.",
+            ),
+            (
+                "see https://example.invalid:8443/path(1)/a:b,c;d, end.",
+                "see https://example.invalid/[redacted], end.",
+            ),
+            (
+                "failed (//p.ananas.chaoxing.com/star3/origin/img.png): 403",
+                "failed (https://p.ananas.chaoxing.com/[redacted]): 403",
+            ),
+            (
+                "访问 https://example.invalid/item/123.",
+                "访问 https://example.invalid/[redacted].",
+            ),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(privacy.redact(raw), expected)
+
+    def test_stream_name_query_param_and_case_variants_are_redacted(self):
+        cases = [
+            (
+                "HTTPSConnectionPool(host='zhibo.chaoxing.com', port=443): Max retries exceeded with url: /saveTimePc?streamName=NEWLIVE20261226ABCD",
+                "HTTPSConnectionPool(host='zhibo.chaoxing.com', port=443): Max retries exceeded with url: /saveTimePc?streamName=[redacted]",
+            ),
+            (
+                "/saveTimePc?streamName=NEWLIVE999&duration=30",
+                "/saveTimePc?streamName=[redacted]&duration=30",
+            ),
+            (
+                "/saveTimePc?streamname=lowerLive1&STREAMNAME=UPPERLIVE2&stream_name=SnakeLive3",
+                "/saveTimePc?streamname=[redacted]&STREAMNAME=[redacted]&stream_name=[redacted]",
+            ),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(privacy.redact(raw), expected)
+
+        extra = privacy.safe_extra({"streamName": "NEWLIVE_SECRET", "count": 2})
+        self.assertEqual(extra, {"streamName": "[redacted]", "count": 2})

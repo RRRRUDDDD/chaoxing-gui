@@ -16,45 +16,149 @@ _DETAIL = 'https://mooc1.chaoxing.com/mooc-ans/work/record-detail'
 # 因此判定本次提交不能只看新增序号，还要比对已有记录的分数变化。
 _RECHECK_ATTEMPTS = 3
 _RECHECK_INTERVALS = (4.0, 8.0)
-_SUBJECTIVE_RECHECK_ATTEMPTS = 2
-_SUBJECTIVE_RECHECK_INTERVALS = (2.0,)
+_SUBJECTIVE_RECHECK_ATTEMPTS = 3
+_SUBJECTIVE_RECHECK_INTERVALS = (3.0, 5.0)
 
 _ROW_CONTAINER_STOP_TAGS = frozenset({'ul', 'ol', 'table', 'tbody', 'thead', 'body', 'html', '[document]'})
-_PENDING_GRADE_RE = re.compile(r'待批阅|待批改|等待(?:教师|老师)?批阅|等待批改|批阅中')
-_UNSUBMITTED_RE = re.compile(r'未提交|未作答|未交卷|进行中|答题中')
-_COMPLETED_RE = re.compile(r'已完成|已批阅|已批改')
-_SUBMITTED_RE = re.compile(r'已提交|已交卷')
-_RECORD_TIME_RE = re.compile(
-    r'(?<!\d)(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?'
-    r'|\d{1,2}[-/.]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?)(?!\d)'
+_PENDING_GRADE_RE = re.compile(
+    r'待批阅|待批改|待评阅|待评分|待(?:教师|老师)(?:批阅|批改|评阅|评分)'
+    r'|等待(?:教师|老师)?(?:批阅|批改|评阅|评分)|批阅中|批改中|评阅中|评分中|人工批阅'
 )
+_UNSUBMITTED_RE = re.compile(r'未提交|未作答|未交卷|待提交|待作答|进行中|答题中|已保存|草稿')
+_COMPLETED_RE = re.compile(r'已完成|已批阅|已批改|已评阅|已评分')
+_SUBMITTED_RE = re.compile(r'已提交|已交卷|提交成功')
+_ATTR_PENDING_GRADE_RE = re.compile(
+    r'(?:^|[\s,;|:/])(?:pending[_-]?grade|pending|wait[_-]?mark|waiting[_-]?grade'
+    r'|to[_-]?(?:be[_-]?)?mark(?:ed)?|ungraded|unmarked|marking|grading)(?:$|[\s,;|:/])',
+    re.I,
+)
+_ATTR_UNSUBMITTED_RE = re.compile(
+    r'(?:^|[\s,;|:/])(?:unsubmitted|not[_-]?submitted|draft|doing|in[_-]?progress|answering)(?:$|[\s,;|:/])',
+    re.I,
+)
+_ATTR_COMPLETED_RE = re.compile(
+    r'(?:^|[\s,;|:/])(?:completed|graded|marked|finished|done|checked)(?:$|[\s,;|:/])',
+    re.I,
+)
+_ATTR_SUBMITTED_RE = re.compile(
+    r'(?:^|[\s,;|:/])(?:submitted|committed)(?:$|[\s,;|:/])',
+    re.I,
+)
+_STATUS_ATTRS = ('data-status', 'data-state', 'data-work-status', 'data-record-status', 'data-mark-status')
+_HINT_ATTRS = ('title', 'aria-label', 'alt')
+_TIME_ATTRS = ('data-submit-time', 'data-submittime', 'data-commit-time', 'data-update-time', 'data-time', 'datetime')
+_RECORD_TIME_RE = re.compile(
+    r'(?<!\d)(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[\sT]+\d{1,2}:\d{2}(?::\d{2})?'
+    r'|\d{1,2}[-/.]\d{1,2}[\sT]+\d{1,2}:\d{2}(?::\d{2})?'
+    r'|(?:\d{4}年)?\d{1,2}月\d{1,2}日\s*\d{1,2}:\d{2}(?::\d{2})?)(?!\d)'
+)
+_EPOCH_TIME_RE = re.compile(r'^\d{10}(?:\d{3})?$')
+
+
+def _classify_record_status(texts, *, allow_attr_tokens=False):
+    """按优先级从候选状态文本中归类单条作答记录状态。"""
+    matched = set()
+    for text in texts:
+        if not text:
+            continue
+        if _PENDING_GRADE_RE.search(text) or (allow_attr_tokens and _ATTR_PENDING_GRADE_RE.search(text)):
+            matched.add('pending_grade')
+        if _UNSUBMITTED_RE.search(text) or (allow_attr_tokens and _ATTR_UNSUBMITTED_RE.search(text)):
+            matched.add('unsubmitted')
+        if _COMPLETED_RE.search(text) or (allow_attr_tokens and _ATTR_COMPLETED_RE.search(text)):
+            matched.add('completed')
+        if _SUBMITTED_RE.search(text) or (allow_attr_tokens and _ATTR_SUBMITTED_RE.search(text)):
+            matched.add('submitted')
+    for status in ('pending_grade', 'unsubmitted', 'completed', 'submitted'):
+        if status in matched:
+            return status
+    return None
+
+
+def _iter_attr_values(nodes, attr_names):
+    for node in nodes:
+        for attr in attr_names:
+            raw = node.get(attr)
+            if raw:
+                val = str(raw).strip()
+                if val:
+                    yield val
 
 
 def _extract_record_status(row_container, score_node=None):
     """提取单条作答记录的状态标签（pending_grade / unsubmitted / completed / submitted / None）。"""
-    texts = []
+    status_nodes = []
     if row_container is not None:
-        for node in row_container.select('.viewStatus, .recordStatus, .status, .viewScore'):
-            t = node.get_text(' ', strip=True)
-            if t:
-                texts.append(t)
-        full = row_container.get_text(' ', strip=True)
-        if full:
-            texts.append(full)
-    elif score_node is not None:
-        t = score_node.get_text(' ', strip=True)
-        if t:
-            texts.append(t)
+        status_nodes.extend(
+            row_container.select('.viewStatus, .recordStatus, .workStatus, .status, .state, .viewState, .recordState, .viewScore')
+        )
+    if score_node is not None and score_node not in status_nodes:
+        status_nodes.append(score_node)
 
-    for text in texts:
-        if _PENDING_GRADE_RE.search(text):
-            return 'pending_grade'
-        if _UNSUBMITTED_RE.search(text):
-            return 'unsubmitted'
-        if _COMPLETED_RE.search(text):
-            return 'completed'
-        if _SUBMITTED_RE.search(text):
-            return 'submitted'
+    fallback = None
+
+    def _resolve(candidate):
+        nonlocal fallback
+        if not candidate:
+            return None
+        if candidate in ('pending_grade', 'completed'):
+            return candidate
+        if candidate == 'unsubmitted':
+            return None if fallback == 'submitted' else 'unsubmitted'
+        if fallback is None:
+            fallback = candidate
+        return None
+
+    # 1. 优先识别显式状态/成绩节点的文本、提示属性与结构化状态属性
+    dedicated_texts = [t for node in status_nodes if (t := node.get_text(' ', strip=True))]
+    dedicated_texts.extend(_iter_attr_values(status_nodes, _HINT_ATTRS))
+    resolved = _resolve(_classify_record_status(dedicated_texts))
+    if resolved:
+        return resolved
+    dedicated_attrs = list(_iter_attr_values(status_nodes, _STATUS_ATTRS))
+    resolved = _resolve(_classify_record_status(dedicated_attrs, allow_attr_tokens=True))
+    if resolved:
+        return resolved
+
+    if row_container is None:
+        return fallback
+
+    # 2. 检查行容器及子节点上的隐藏状态表单项与 data-status / title 等属性
+    row_nodes = [row_container, *row_container.find_all(True)]
+    attr_candidates = list(_iter_attr_values(row_nodes, _STATUS_ATTRS))
+    for inp in row_container.find_all('input'):
+        key = f"{inp.get('name') or ''} {inp.get('id') or ''}".lower()
+        if 'status' in key or 'state' in key:
+            val = str(inp.get('value') or '').strip()
+            if val:
+                attr_candidates.append(val)
+    resolved = _resolve(_classify_record_status(attr_candidates, allow_attr_tokens=True))
+    if resolved:
+        return resolved
+
+    hint_candidates = list(_iter_attr_values(row_nodes, _HINT_ATTRS))
+    resolved = _resolve(_classify_record_status(hint_candidates))
+    if resolved:
+        return resolved
+
+    # 3. 回退到行容器完整行内文本
+    full = row_container.get_text(' ', strip=True)
+    if full:
+        resolved = _resolve(_classify_record_status([full]))
+        if resolved:
+            return resolved
+    return fallback
+
+
+def _match_time_value(raw, *, allow_epoch=False):
+    text = str(raw or '').strip()
+    if not text:
+        return None
+    match = _RECORD_TIME_RE.search(text)
+    if match:
+        return match.group(0)
+    if allow_epoch and _EPOCH_TIME_RE.fullmatch(text):
+        return text
     return None
 
 
@@ -62,12 +166,51 @@ def _extract_record_submit_time(row_container):
     """提取单条作答记录中的提交时间字符串（若存在）。"""
     if row_container is None:
         return None
-    for node in row_container.select('.viewTime, .submitTime, .time'):
-        match = _RECORD_TIME_RE.search(node.get_text(' ', strip=True))
-        if match:
-            return match.group(0)
-    match = _RECORD_TIME_RE.search(row_container.get_text(' ', strip=True))
-    return match.group(0) if match else None
+    time_nodes = row_container.select('.viewTime, .submitTime, .submit-time, .commitTime, .updateTime, .recordTime, .time, time')
+    for node in time_nodes:
+        found = _match_time_value(node.get_text(' ', strip=True))
+        if found:
+            return found
+        for val in _iter_attr_values((node,), _TIME_ATTRS):
+            found = _match_time_value(val, allow_epoch=True)
+            if found:
+                return found
+        for val in _iter_attr_values((node,), _HINT_ATTRS):
+            found = _match_time_value(val)
+            if found:
+                return found
+
+    row_nodes = [row_container, *row_container.find_all(True)]
+    for val in _iter_attr_values(row_nodes, _TIME_ATTRS):
+        found = _match_time_value(val, allow_epoch=True)
+        if found:
+            return found
+    for inp in row_container.find_all('input'):
+        key = f"{inp.get('name') or ''} {inp.get('id') or ''}".lower()
+        if 'time' in key:
+            found = _match_time_value(inp.get('value'), allow_epoch=True)
+            if found:
+                return found
+    for val in _iter_attr_values(row_nodes, _HINT_ATTRS):
+        found = _match_time_value(val)
+        if found:
+            return found
+
+    return _match_time_value(row_container.get_text(' ', strip=True))
+
+
+def _records_meta_snapshot(records_meta):
+    """构建仅包含结构化安全字段的作答记录快照，用于 DEBUG 诊断日志。"""
+    if not records_meta:
+        return {}
+    return {
+        times: {
+            'score': meta.get('score'),
+            'status': meta.get('status'),
+            'submit_time': meta.get('submit_time'),
+        }
+        for times, meta in sorted(records_meta.items())
+    }
 
 
 def parse_records_meta(text):
@@ -454,7 +597,7 @@ class WorkResultReader:
                 score = records[times]
                 meta = records_meta[times]
                 is_pending_status = meta['status'] == 'pending_grade'
-                if is_pending_status and (score is None or times in meta_updated):
+                if is_pending_status and (score is None or times in meta_updated or (self.has_subjective and score == 0)):
                     result.update(
                         result_status='pending_grade',
                         score=score,
@@ -529,5 +672,11 @@ class WorkResultReader:
         if saw_matched_record:
             result['reason'] = '已定位本次提交对应的作答记录，成绩尚未生成'
         elif result['reason'] == '无法确认本次提交对应的作答记录':
+            if self.has_subjective and baseline_meta:
+                logger.debug(
+                    '主观题成绩回查未检测到作答记录变化，基线快照={}，最终快照={}',
+                    _records_meta_snapshot(baseline_meta),
+                    _records_meta_snapshot(last_records_meta),
+                )
             result['reason'] = '未见本次提交引起的作答记录变化'
         return result

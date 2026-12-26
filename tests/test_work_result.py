@@ -1,9 +1,11 @@
+import io
 import unittest
 from unittest.mock import Mock
 
 import requests
 
-from api.work_result import WorkResultReader, parse_records, parse_detail
+from api.logger import logger
+from api.work_result import WorkResultReader, parse_records, parse_records_meta, parse_detail
 
 
 def records(*rows):
@@ -297,7 +299,7 @@ class WorkResultTests(unittest.TestCase):
 
     def test_subjective_quiz_uses_shorter_recheck_and_converges_to_pending_grade(self):
         session = Mock()
-        pages = [records((1, None))] * 3
+        pages = [records((1, None))] * 4
         replies = []
         for text in pages:
             reply = requests.Response()
@@ -321,6 +323,135 @@ class WorkResultTests(unittest.TestCase):
         self.assertEqual(result['result_status'], 'pending_grade')
         self.assertIsNone(result['score'])
         self.assertIn('主观题', result['reason'])
-        self.assertEqual(wait.call_count, 1)
-        self.assertEqual(wait.call_args.args[0], 2.0)
-        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [3.0, 5.0])
+        self.assertEqual(session.get.call_count, 4)
+
+    def _subjective_reader(self, pages):
+        session = Mock()
+        replies = []
+        for text in pages:
+            reply = requests.Response()
+            reply.status_code = 200
+            reply._content = text.encode('utf8')
+            reply.encoding = 'utf8'
+            replies.append(reply)
+        session.get.side_effect = replies
+        wait = Mock(return_value=False)
+        reader = WorkResultReader(
+            session,
+            {'courseId': '1', 'clazzId': '2', 'cpi': '3'},
+            {'workId': '4', 'workAnswerId': '5'},
+            cancelled=Mock(return_value=False),
+            wait=wait,
+            rate_limit=Mock(),
+            has_subjective=True,
+        )
+        return reader, wait
+
+    def test_subjective_quiz_zero_baseline_converges_to_pending_grade_on_third_attempt(self):
+        baseline_html = (
+            '<ul><li><span class="viewNum">第1次</span>'
+            '<span class="viewScore">0.0分</span>'
+            '<span class="viewTime">2026-12-22 10:00:00</span></li></ul>'
+        )
+        pending_html = (
+            '<ul><li data-status="pending_grade"><span class="viewNum">第1次</span>'
+            '<span class="viewScore">0.0分</span>'
+            '<span class="viewTime">2026-12-22 10:00:00</span></li></ul>'
+        )
+        time_updated_html = (
+            '<ul><li><span class="viewNum">第1次</span>'
+            '<span class="viewScore">0.0分</span>'
+            '<span class="viewTime">2026-12-22 10:05:12</span></li></ul>'
+        )
+
+        # 第 1、2 次仍为 0.0 基线，第 3 次更新为 pending_grade
+        reader, wait = self._subjective_reader([baseline_html, baseline_html, baseline_html, pending_html])
+        reader.capture_baseline()
+        result = reader.check()
+        self.assertEqual(result['result_status'], 'pending_grade')
+        self.assertEqual(result['score'], 0.0)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [3.0, 5.0])
+
+        # 第 1、2 次仍为 0.0 基线，第 3 次仅 submit_time 变化
+        reader_time, wait_time = self._subjective_reader([baseline_html, baseline_html, baseline_html, time_updated_html])
+        reader_time.capture_baseline()
+        result_time = reader_time.check()
+        self.assertEqual(result_time['result_status'], 'pending_grade')
+        self.assertEqual([call.args[0] for call in wait_time.call_args_list], [3.0, 5.0])
+
+        # 第 1 次即命中 pending_grade 时提前返回，不等待
+        reader_fast, wait_fast = self._subjective_reader([baseline_html, pending_html])
+        reader_fast.capture_baseline()
+        result_fast = reader_fast.check()
+        self.assertEqual(result_fast['result_status'], 'pending_grade')
+        self.assertEqual(wait_fast.call_count, 0)
+
+    def test_parse_records_meta_extracts_extended_status_and_submit_time_fields(self):
+        html = """
+        <ul>
+            <li data-status="pending_grade" data-submit-time="1766397912000">
+                <span class="viewNum">第1次</span>
+                <span class="viewScore">0.0分</span>
+            </li>
+            <li>
+                <span class="viewNum">第2次</span>
+                <span class="viewScore">0.0分</span>
+                <span class="viewStatus">已提交</span>
+                <span class="tag" title="等待老师批改"></span>
+                <time datetime="2026-12-22T10:05:12">刚刚</time>
+            </li>
+            <li>
+                <span class="viewNum">第3次</span>
+                <span class="viewScore">0.0分</span>
+                <input type="hidden" name="recordStatus" value="ungraded">
+                <input type="hidden" id="submitTime" value="2026年12月22日 10:08:30">
+            </li>
+            <li>
+                <span class="viewNum">第4次</span>
+                <span class="viewScore">85分</span>
+                <span class="workStatus">已评阅</span>
+                <span title="提交时间：12-22 10:15">详情</span>
+            </li>
+            <li>
+                <span class="viewNum">第5次</span>
+                <span class="viewScore">0分</span>
+                <span>草稿</span>
+            </li>
+        </ul>
+        """
+        meta = parse_records_meta(html)
+        self.assertEqual(meta[1], {'score': 0.0, 'status': 'pending_grade', 'submit_time': '1766397912000'})
+        self.assertEqual(meta[2], {'score': 0.0, 'status': 'pending_grade', 'submit_time': '2026-12-22T10:05:12'})
+        self.assertEqual(meta[3], {'score': 0.0, 'status': 'pending_grade', 'submit_time': '2026年12月22日 10:08:30'})
+        self.assertEqual(meta[4], {'score': 85.0, 'status': 'completed', 'submit_time': '12-22 10:15'})
+        self.assertEqual(meta[5], {'score': 0.0, 'status': 'unsubmitted', 'submit_time': None})
+
+    def test_subjective_quiz_logs_debug_snapshot_when_unchanged(self):
+        unchanged_html = (
+            '<ul><li data-extra="raw-html-marker">'
+            '<span class="viewNum">第1次</span>'
+            '<span class="viewScore">0.0分</span>'
+            '<span class="viewStatus">未提交</span>'
+            '<span class="viewTime">2026-12-22 10:00:00</span>'
+            '</li></ul>'
+        )
+        reader, wait = self._subjective_reader([unchanged_html] * 4)
+        reader.capture_baseline()
+
+        stream = io.StringIO()
+        sink_id = logger.add(stream, level='DEBUG')
+        try:
+            result = reader.check()
+            logger.complete()
+        finally:
+            logger.remove(sink_id)
+
+        self.assertEqual(result['result_status'], 'unknown')
+        self.assertEqual(result['reason'], '未见本次提交引起的作答记录变化')
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [3.0, 5.0])
+        debug_output = stream.getvalue()
+        self.assertIn('主观题成绩回查未检测到作答记录变化', debug_output)
+        self.assertIn("'status': 'unsubmitted'", debug_output)
+        self.assertIn("'submit_time': '2026-12-22 10:00:00'", debug_output)
+        self.assertNotIn('raw-html-marker', debug_output)

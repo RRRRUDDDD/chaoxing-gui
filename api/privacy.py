@@ -10,11 +10,12 @@ _SECRETS_LIMIT = 512
 # 动态配置（订阅、cookie 等），不封顶会让每条日志的全量替换开销持续上升。
 _secrets: dict = {}
 _lock = threading.RLock()
-_FIELDS = r'(?:password|passwd|pwd|cookies?|set-cookie|authorization|api[_-]?key|key|tokens?|[a-z_]*token|secret|uuid|newuuid|produceuuid|enc|aienc|newenc|produceenc|qrccontentenc|username|account|_?uid|fid|cpi|clazzid|classid|courseid|tg_chat_id|chat_id)'
+_FIELDS = r'(?:password|passwd|pwd|cookies?|set-cookie|authorization|api[_-]?key|key|tokens?|[a-z_]*token|secret|uuid|newuuid|produceuuid|enc|aienc|newenc|produceenc|qrccontentenc|stream[_-]?name|username|account|_?uid|fid|cpi|clazzid|classid|courseid|tg_chat_id|chat_id)'
 _SENSITIVE = re.compile(_FIELDS, re.I)
 _ASSIGNMENT = re.compile(rf'''(?i)(["']?\b{_FIELDS}["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}}\]]+)''')
+_URL_TAIL_EXCLUDED = r'''\)\]\},;:.!?）】，。；：！？'''
 _URL = re.compile(
-    r'''(?:https?://[^\s<>"']+|(?<![A-Za-z0-9:/])//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d{1,5})?/[^\s<>"']*)''',
+    rf'''(?:https?://[^\s<>"']*[^\s<>"'{_URL_TAIL_EXCLUDED}]|(?<![A-Za-z0-9:/])//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{{2,}}(?::\d{{1,5}})?/(?:[^\s<>"']*[^\s<>"'{_URL_TAIL_EXCLUDED}])?)''',
     re.I,
 )
 
