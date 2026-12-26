@@ -1,0 +1,386 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
+import { Bot, MonitorPlay } from 'lucide-react';
+import { courseToolLabels } from '../../components/CourseToolSettings';
+import { Button, EmptyState, SegmentedButton } from '../../components/ui';
+import { useWindowSizeClass } from '../../hooks';
+import { isTerminalStatus } from '../../lib/taskPolling';
+import { useSessionStore, useTaskStore, useUiStore } from '../../stores';
+import { ActiveJobsCard } from './ActiveJobsCard';
+import { ChapterProgressList } from './ChapterProgressList';
+import { CourseToolMonitor } from './CourseToolMonitor';
+import { ExecutionLogViewer } from './ExecutionLogViewer';
+import {
+  makePreviewStatus,
+  PREVIEW_DETAILS,
+  PREVIEW_LOGS,
+  resolveStatusInfo,
+  TaskMonitorNotices,
+} from './TaskMonitorNotices';
+import { MobileCompactProgressCard, TaskMonitorSummary } from './TaskMonitorSummary';
+
+const TOOL_TASK_TYPES = new Set([
+  'visits', 'catalog', 'video_time', 'read_time', 'download', 'homework_list', 'homework',
+]);
+
+function RouterNavBridge({ navRef }) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    navRef.current = navigate;
+    return () => { navRef.current = null; };
+  }, [navigate, navRef]);
+  return null;
+}
+
+export function TaskMonitorPage({
+  preview: previewProp,
+  onBack,
+  onStartStudy,
+  starting: externalStarting,
+  startError: externalStartError = '',
+  actionsDisabled: externalActionsDisabled,
+  onSelectRecentTask,
+}) {
+  const inRouter = useInRouterContext();
+  const navRef = useRef(null);
+  const sizeClass = useWindowSizeClass();
+  const isCompact = sizeClass === 'compact';
+
+  const {
+    taskId: storeTaskId,
+    username: storeUsername,
+    status,
+    taskData: storeTaskData,
+    details: storeDetails,
+    logs: storeLogs,
+    logsTruncated: storeLogsTruncated,
+    finalDetailsReady,
+    recovering,
+    recoveryError,
+    pollError,
+    taskNotice,
+    starting: storeStarting,
+    startError: storeStartError,
+    stopping,
+    stopError,
+    cancellingShutdown,
+    cancelShutdownError,
+    recentTasks,
+  } = useTaskStore();
+  const sessionUser = useSessionStore((s) => s.userInfo);
+  const storePreview = useSessionStore((s) => s.previewMode);
+  const isLoggingOut = useSessionStore((s) => s.isLoggingOut);
+
+  const preview = previewProp ?? Boolean(storePreview);
+  const taskId = preview ? (storeTaskId || 'preview-task') : storeTaskId;
+  const starting = externalStarting ?? storeStarting;
+  const startError = externalStartError || storeStartError;
+  const actionsDisabled = externalActionsDisabled ?? isLoggingOut;
+
+  const [desktopTab, setDesktopTab] = useState('all');
+  const [mobileTab, setMobileTab] = useState('progress');
+  const [chapterFilter, setChapterFilter] = useState('all');
+  const [expandedCourses, setExpandedCourses] = useState(() => new Set());
+  const [previewStatusObj] = useState(() => (preview ? makePreviewStatus() : null));
+
+  // Subscribe to detail + incremental log polling on mount; preserve logs on unmount
+  useEffect(() => {
+    if (preview) return undefined;
+    useTaskStore.getState().setDetailSubscription(true);
+    return () => {
+      useTaskStore.getState().setDetailSubscription(false);
+    };
+  }, [preview]);
+
+  const username = storeUsername || sessionUser?.username || '';
+  const taskStatus = preview ? previewStatusObj : storeTaskData;
+  const taskDetails = preview ? PREVIEW_DETAILS : storeDetails;
+  const logs = preview ? PREVIEW_LOGS : storeLogs;
+  const logsTruncated = preview ? false : storeLogsTruncated;
+  const missing = !preview && status === 'missing';
+  const catalogReady = preview ? true : finalDetailsReady;
+
+  const isToolTask = TOOL_TASK_TYPES.has(taskStatus?.task_type);
+  const isCatalogLike = taskStatus?.task_type === 'catalog' || taskStatus?.task_type === 'homework_list';
+  const isHomeworkList = taskStatus?.task_type === 'homework_list';
+  const terminal = isTerminalStatus(taskStatus?.status) || missing;
+  const stopPending = stopping || taskStatus?.cancel_requested === true;
+  const canStop = !preview && !terminal && !recovering && !recoveryError
+    && ['running', 'interrupted'].includes(taskStatus?.status);
+
+  const knownTotal = Number.isFinite(taskStatus?.total) && taskStatus.total > 0;
+  const progress = knownTotal
+    ? Math.max(0, Math.min(100, ((taskStatus.progress || 0) / taskStatus.total) * 100))
+    : 0;
+
+  const rawActiveJobs = taskDetails?.active_jobs;
+  const activeJobs = useMemo(
+    () => (!terminal && rawActiveJobs ? Object.entries(rawActiveJobs) : []),
+    [terminal, rawActiveJobs],
+  );
+
+  const statusInfo = resolveStatusInfo({ recovering, recoveryError, missing, taskStatus, stopPending, isToolTask });
+  const pageTitle = isToolTask
+    ? `${taskStatus?.task_label || courseToolLabels[taskStatus?.task_type] || '课程工具'}进度`
+    : '实时任务监控';
+
+  const pendingFaceVerify = !preview && !missing && !terminal ? (taskStatus?.pending_face_verify || null) : null;
+  const pendingQuizReview = !preview && !missing && !terminal ? (taskStatus?.pending_quiz_review || null) : null;
+  const shutdownInfo = taskStatus?.shutdown || null;
+  const shutdownFlags = {
+    shutdownInfo,
+    shutdownScheduled: !missing && shutdownInfo?.state === 'scheduled',
+    shutdownCancelled: !missing && shutdownInfo?.state === 'cancelled',
+    shutdownFailed: !missing && shutdownInfo?.state === 'failed',
+    shutdownArmed: !missing && !terminal && taskStatus?.shutdown_on_complete === true && shutdownInfo?.state !== 'cancelled',
+  };
+  const catalogReadyForSelection = isCatalogLike && catalogReady && ['completed', 'partial'].includes(taskStatus?.status);
+
+  const toggleCourse = useCallback((courseId) => {
+    setExpandedCourses((prev) => {
+      const next = new Set(prev);
+      if (next.has(courseId)) next.delete(courseId);
+      else next.add(courseId);
+      return next;
+    });
+  }, []);
+
+  const handleStop = useCallback(() => { useTaskStore.getState().stopTask().catch(() => {}); }, []);
+  const handleRetryRecovery = useCallback(() => {
+    if (username) useTaskStore.getState().recoverActiveTask(username, { taskId: taskId || undefined }).catch(() => {});
+  }, [username, taskId]);
+  const handleCancelShutdown = useCallback(() => { useTaskStore.getState().cancelShutdown().catch(() => {}); }, []);
+  const handleJumpToIssues = useCallback(() => {
+    setChapterFilter('issues');
+    setDesktopTab('details');
+    setMobileTab('details');
+  }, []);
+  const handleBackNav = useCallback(() => {
+    if (onBack) onBack();
+    else if (navRef.current) navRef.current('/courses');
+    else if (typeof window !== 'undefined') window.location.hash = '#/courses';
+  }, [onBack]);
+  const handleStartFollowup = useCallback(async (payload) => {
+    if (typeof onStartStudy === 'function') {
+      return onStartStudy(payload);
+    }
+    if (preview) {
+      navRef.current?.('/monitor');
+      return { ok: true, taskId: 'preview-task' };
+    }
+    const user = sessionUser || (username ? { username, password: '', use_cookies: true } : null);
+    if (!user) return { ok: false, skipped: true };
+    const result = await useTaskStore.getState().startTask(payload, user);
+    if (result?.ok && result.taskId) {
+      navRef.current?.(`/monitor/${encodeURIComponent(result.taskId)}`);
+    }
+    return result;
+  }, [onStartStudy, preview, sessionUser, username]);
+  const handleOpenCopilot = useCallback(() => {
+    useUiStore.getState().openCopilot({
+      sourceChips: taskId
+        ? [{
+          id: `task-monitor:${taskId}`,
+          type: 'task',
+          label: `${pageTitle} · ${statusInfo.text}`,
+          payload: { taskId, status: taskStatus?.status, currentCourse: taskStatus?.current_course },
+        }]
+        : [],
+    });
+  }, [taskId, pageTitle, statusInfo.text, taskStatus?.status, taskStatus?.current_course]);
+
+  if (!preview && !taskId && !recovering) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center p-4">
+        {inRouter && <RouterNavBridge navRef={navRef} />}
+        <EmptyState
+          icon={<MonitorPlay className="h-6 w-6" />}
+          title="当前没有正在运行的任务"
+          description="前往课程与启动台选择课程或课程工具后，可在此实时查看进度与执行日志。"
+          action={<Button type="button" variant="filled" onClick={handleBackNav}>前往选择课程</Button>}
+        />
+      </div>
+    );
+  }
+
+  const noticesEl = (
+    <TaskMonitorNotices
+      recovering={recovering}
+      recoveryError={recoveryError}
+      onRetryRecovery={handleRetryRecovery}
+      taskNotice={taskNotice}
+      stopError={stopError}
+      stopPending={stopPending}
+      taskStatus={taskStatus}
+      pendingFaceVerify={pendingFaceVerify}
+      onRestoreFaceVerify={() => useTaskStore.getState().restoreFaceVerify()}
+      pendingQuizReview={pendingQuizReview}
+      onRestoreQuizReview={() => useTaskStore.getState().restoreQuizReview()}
+      shutdownFlags={shutdownFlags}
+      cancellingShutdown={cancellingShutdown}
+      cancelShutdownError={cancelShutdownError}
+      actionsDisabled={actionsDisabled}
+      onCancelShutdown={handleCancelShutdown}
+      missing={missing}
+      pollError={pollError}
+      isToolTask={isToolTask}
+      isCatalogLike={isCatalogLike}
+      isHomeworkList={isHomeworkList}
+      catalogReadyForSelection={catalogReadyForSelection}
+    />
+  );
+
+  const summaryProps = {
+    taskId,
+    taskStatus,
+    taskDetails,
+    statusInfo,
+    isToolTask,
+    isCatalogLike,
+    isHomeworkList,
+    knownTotal,
+    progress,
+    terminal,
+    stopPending,
+    onStop: handleStop,
+    onBack: handleBackNav,
+    catalogReadyForSelection,
+    onJumpToIssues: handleJumpToIssues,
+    recentTasks,
+    onSelectRecentTask,
+    shutdownFlags,
+  };
+
+  const toolMonitorEl = isToolTask ? (
+    <CourseToolMonitor
+      taskId={taskId}
+      username={username}
+      taskStatus={taskStatus}
+      tool={taskDetails?.tool}
+      catalogReady={catalogReady}
+      onStartStudy={handleStartFollowup}
+      starting={starting}
+      startError={startError}
+      disabled={actionsDisabled || recovering || Boolean(recoveryError) || missing}
+    />
+  ) : null;
+
+  const chapterListEl = (
+    <ChapterProgressList
+      courses={taskDetails?.courses || []}
+      expandedCourses={expandedCourses}
+      onToggleCourse={toggleCourse}
+      currentCourse={taskStatus?.current_course || ''}
+      currentChapter={taskStatus?.current_chapter || ''}
+      filter={chapterFilter}
+      onFilterChange={setChapterFilter}
+    />
+  );
+
+  if (isCompact) {
+    const progressText = knownTotal
+      ? `${taskStatus.progress || 0} / ${taskStatus.total} ${isToolTask ? '条目' : '课程'}`
+      : '等待进度';
+
+    return (
+      <div className="flex min-h-[calc(100dvh-132px)] flex-col gap-3 p-3">
+        {inRouter && <RouterNavBridge navRef={navRef} />}
+        <MobileCompactProgressCard
+          title={pageTitle}
+          statusInfo={statusInfo}
+          knownTotal={knownTotal}
+          progress={progress}
+          progressText={progressText}
+          currentCourse={taskStatus?.current_course}
+          currentChapter={taskStatus?.current_chapter}
+          canStop={canStop}
+          stopPending={stopPending}
+          onStop={handleStop}
+        />
+
+        <SegmentedButton
+          fullWidth
+          size="sm"
+          ariaLabel="任务视图切换"
+          value={mobileTab}
+          onChange={setMobileTab}
+          options={[
+            { value: 'progress', label: '进度' },
+            { value: 'details', label: '明细' },
+            { value: 'logs', label: `日志 (${logs.length})` },
+          ]}
+        />
+
+        {mobileTab === 'progress' && (
+          <div className="space-y-3 pb-4">
+            {noticesEl}
+            {toolMonitorEl}
+            <ActiveJobsCard activeJobs={activeJobs} />
+            <TaskMonitorSummary {...summaryProps} canStop={false} />
+          </div>
+        )}
+
+        {mobileTab === 'details' && (
+          <div className="rounded-[24px] bg-app-canvas p-4">{chapterListEl}</div>
+        )}
+
+        {mobileTab === 'logs' && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <ExecutionLogViewer logs={logs} truncated={logsTruncated} fillHeight />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4 p-4 lg:flex-row lg:items-start">
+      {inRouter && <RouterNavBridge navRef={navRef} />}
+      <div className="min-w-0 flex-1 space-y-5 rounded-[24px] bg-app-canvas p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
+              <MonitorPlay className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-lg font-semibold text-on-surface">{pageTitle}</h1>
+              <p className="truncate text-xs text-on-surface-variant">实时跟踪章节进度、活跃视频与执行日志</p>
+            </div>
+          </div>
+
+          <Button type="button" variant="tonal" size="sm" onClick={handleOpenCopilot}>
+            <Bot className="h-4 w-4" aria-hidden="true" />
+            AI 助手
+          </Button>
+        </div>
+
+        {noticesEl}
+        {toolMonitorEl}
+        <ActiveJobsCard activeJobs={activeJobs} />
+
+        <div className="space-y-4">
+          <SegmentedButton
+            size="sm"
+            ariaLabel="明细与日志切换"
+            value={desktopTab}
+            onChange={setDesktopTab}
+            options={[
+              { value: 'all', label: '全部视图' },
+              { value: 'details', label: `课程明细 (${taskDetails?.courses?.length || 0})` },
+              { value: 'logs', label: `执行日志 (${logs.length})` },
+            ]}
+          />
+
+          {(desktopTab === 'all' || desktopTab === 'details') && chapterListEl}
+          {(desktopTab === 'all' || desktopTab === 'logs') && (
+            <ExecutionLogViewer logs={logs} truncated={logsTruncated} />
+          )}
+        </div>
+      </div>
+
+      <TaskMonitorSummary {...summaryProps} canStop={canStop} />
+    </div>
+  );
+}
+
+export default TaskMonitorPage;

@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import api from '../../api/axios';
+import { sessionStore } from '../../lib/sessionStore';
+
+export const QR_POLL_INTERVAL_MS = 2000;
+export const QR_SCANNED_POLL_INTERVAL_MS = 1500;
+export const QR_RETRY_INTERVAL_MS = 2500;
+export const QR_MAX_POLL_FAILURES = 3;
+
+export const isQrSavedAccount = (value) => (
+  typeof value === 'string' && value.startsWith('UID:')
+);
+
+/**
+ * QR code login state machine:
+ * - POST `/login/qr/create` -> waiting (2s poll) -> scanned (1.5s poll) -> confirmed
+ * - Aborts and cleans up after 3 consecutive poll failures
+ * - Calls `/login/qr/cancel` on tab switch, refresh, or unmount
+ */
+export function useQrLogin({ onLoginSuccess } = {}) {
+  const [qrState, setQrState] = useState('idle');
+  const [qrImage, setQrImage] = useState('');
+  const [qrNickname, setQrNickname] = useState('');
+  const [qrError, setQrError] = useState('');
+  const [qrNotice, setQrNotice] = useState('');
+
+  const successRef = useRef(onLoginSuccess);
+  const qrGenRef = useRef(0);
+  const qrTimerRef = useRef(null);
+  const qrControllerRef = useRef(null);
+  const qrTokenRef = useRef(null);
+
+  useEffect(() => {
+    successRef.current = onLoginSuccess;
+  }, [onLoginSuccess]);
+
+  const cancelQrToken = useCallback((token) => {
+    if (!token) return;
+    try {
+      Promise.resolve(api.post('/login/qr/cancel', { qr_token: token })).catch(() => {});
+    } catch {
+      // Best-effort cleanup when closing or refreshing QR sessions.
+    }
+  }, []);
+
+  const stopQrSession = useCallback(({ resetState = true } = {}) => {
+    qrGenRef.current += 1;
+    if (qrTimerRef.current) {
+      clearTimeout(qrTimerRef.current);
+      qrTimerRef.current = null;
+    }
+    qrControllerRef.current?.abort();
+    qrControllerRef.current = null;
+    const activeToken = qrTokenRef.current;
+    qrTokenRef.current = null;
+    cancelQrToken(activeToken);
+    if (resetState) {
+      setQrState('idle');
+      setQrImage('');
+      setQrNickname('');
+      setQrError('');
+    }
+  }, [cancelQrToken]);
+
+  const startQrLogin = useCallback(async () => {
+    stopQrSession({ resetState: false });
+    const gen = qrGenRef.current;
+    const controller = new AbortController();
+    qrControllerRef.current = controller;
+    const { signal } = controller;
+    const isCurrent = () => gen === qrGenRef.current && !signal.aborted;
+
+    setQrState('loading');
+    setQrNickname('');
+    setQrError('');
+
+    let token = '';
+    try {
+      const response = await api.post('/login/qr/create', {}, { signal });
+      const payload = response.data?.data;
+      if (!isCurrent()) {
+        cancelQrToken(payload?.qr_token);
+        return;
+      }
+      if (!response.data?.status || !payload?.qr_token || !payload?.qr_image) {
+        setQrState('error');
+        setQrError(response.data?.msg || '获取登录二维码失败，请稍后重试');
+        return;
+      }
+      token = payload.qr_token;
+      qrTokenRef.current = token;
+      setQrImage(payload.qr_image);
+      setQrState('waiting');
+    } catch (err) {
+      if (!isCurrent()) return;
+      setQrState('error');
+      setQrError(err.response?.data?.msg || '无法获取登录二维码，请检查网络连接后重试');
+      return;
+    }
+
+    let consecutiveFailures = 0;
+
+    const scheduleNext = (delay) => {
+      if (!isCurrent()) return;
+      qrTimerRef.current = setTimeout(pollOnce, delay);
+    };
+
+    const pollOnce = async () => {
+      qrTimerRef.current = null;
+      if (!isCurrent()) return;
+      try {
+        const response = await api.post('/login/qr/status', { qr_token: token }, { signal });
+        if (!isCurrent()) return;
+        const body = response.data;
+        const data = body?.data;
+        if (!body?.status || !data?.state) {
+          throw new Error(body?.msg || '检查扫码状态失败');
+        }
+        consecutiveFailures = 0;
+
+        if (data.state === 'waiting') {
+          setQrState('waiting');
+          scheduleNext(QR_POLL_INTERVAL_MS);
+          return;
+        }
+
+        if (data.state === 'scanned') {
+          setQrState('scanned');
+          setQrNotice('');
+          setQrNickname(data.nickname || '');
+          scheduleNext(QR_SCANNED_POLL_INTERVAL_MS);
+          return;
+        }
+
+        if (data.state === 'confirmed') {
+          qrTokenRef.current = null;
+          const loggedInUser = typeof data.username === 'string' ? data.username.trim() : '';
+          if (!loggedInUser) {
+            setQrState('error');
+            setQrError('扫码登录未返回有效账号信息，请刷新二维码重试');
+            return;
+          }
+          const displayName = [data.display_name, data.nickname]
+            .find((value) => typeof value === 'string' && value.trim())?.trim() || '';
+          setQrState('confirmed');
+          setQrNotice('');
+          setQrNickname(displayName);
+          let persistenceError = '';
+          try {
+            await sessionStore.rememberLogin(loggedInUser);
+          } catch {
+            persistenceError = '账号记忆未能保存，刷新后可能需要重新登录';
+          }
+          const nextUser = { username: loggedInUser, password: '', use_cookies: true };
+          if (displayName) nextUser.display_name = displayName;
+          if (isCurrent()) {
+            await successRef.current?.(nextUser, persistenceError);
+          }
+          return;
+        }
+
+        if (data.state === 'expired') {
+          qrTokenRef.current = null;
+          setQrState('expired');
+          setQrError(data.msg || '二维码已失效，请点击刷新');
+          return;
+        }
+
+        if (data.state === 'cancelled') {
+          qrTokenRef.current = null;
+          setQrState('cancelled');
+          setQrError(data.msg || '已在手机端取消登录，请重新扫码');
+          return;
+        }
+
+        qrTokenRef.current = null;
+        setQrState('error');
+        setQrError(data.msg || '扫码登录失败，请重新获取二维码');
+      } catch (err) {
+        if (!isCurrent()) return;
+        consecutiveFailures += 1;
+        if (consecutiveFailures < QR_MAX_POLL_FAILURES) {
+          scheduleNext(QR_RETRY_INTERVAL_MS);
+          return;
+        }
+        const activeToken = qrTokenRef.current;
+        qrTokenRef.current = null;
+        cancelQrToken(activeToken);
+        setQrState('error');
+        setQrError(err.response?.data?.msg || '检查扫码状态失败，请刷新二维码重试');
+      }
+    };
+
+    scheduleNext(QR_POLL_INTERVAL_MS);
+  }, [stopQrSession, cancelQrToken]);
+
+  useEffect(() => () => {
+    stopQrSession({ resetState: false });
+  }, [stopQrSession]);
+
+  return {
+    qrState,
+    qrImage,
+    qrNickname,
+    qrError,
+    qrNotice,
+    setQrNotice,
+    startQrLogin,
+    stopQrSession,
+  };
+}
+
+export default useQrLogin;
