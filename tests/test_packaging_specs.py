@@ -36,7 +36,11 @@ class PackagingSpecTests(unittest.TestCase):
 
     def test_shared_resources_are_identical_and_tray_settings_do_not_leak(self):
         (gui, backend), (gui_exe, backend_exe), (_gui_args, backend_args) = self.specs()
-        self.assertEqual(gui['datas'], backend['datas'])
+        web_dist_entry = (str(ROOT / 'web/dist'), 'web/dist')
+        self.assertIn(web_dist_entry, gui['datas'])
+        self.assertNotIn(web_dist_entry, backend['datas'])
+        self.assertFalse(any(target == 'web/dist' for _src, target in backend['datas']))
+        self.assertEqual(gui['datas'], backend['datas'] + [web_dist_entry])
         self.assertIn('pystray', gui['hiddenimports'])
         self.assertNotIn('pystray', backend['hiddenimports'])
         self.assertNotIn('pystray', gui['excludes'])

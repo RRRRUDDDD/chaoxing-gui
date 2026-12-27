@@ -67,10 +67,10 @@ try {
         finally { $hasher.Dispose(); $stream.Dispose() }
         $files.Add($relative, [ordered]@{ path = $relative; length = $entry.Length; sha256 = $hash })
     }
-    foreach ($required in $rootFiles + @('backend/chaoxing-backend.exe', 'backend/_internal/web/dist/index.html')) {
+    foreach ($required in $rootFiles + @('backend/chaoxing-backend.exe')) {
         if (-not $files.ContainsKey($required) -or $files[$required].length -eq 0) { throw "Missing or empty required payload file: $required" }
     }
-    foreach ($required in @('backend', 'backend/_internal', 'backend/_internal/web/dist/assets')) {
+    foreach ($required in @('backend', 'backend/_internal')) {
         if ($required -cnotin $directories) { throw "Missing required payload directory: $required" }
     }
     foreach ($relative in $names) {
@@ -94,8 +94,12 @@ try {
     Assert-PackageManifestHeader $backendManifest 'chaoxing-backend' $packageVersion 'chaoxing-backend.exe'
     $backendInventory = Get-PackageSubtreeInventory -Inventory @{ files = @($files.Values); directories = @($directories.ToArray()) } -Prefix 'backend'
     Assert-PackageInventoryManifest $backendManifest $backendInventory
-    if (@($backendInventory.files | Where-Object { $_.path.StartsWith('_internal/web/dist/assets/', [StringComparison]::Ordinal) -and $_.length -gt 0 }).Count -eq 0) {
-        throw 'Missing embedded web resources in package.'
+    if (@($backendInventory.files | Where-Object { $_.path.StartsWith('_internal/', [StringComparison]::Ordinal) -and $_.length -gt 0 }).Count -eq 0) {
+        throw 'Missing backend _internal runtime files in package.'
+    }
+    if ('_internal/web/dist' -cin $backendInventory.directories -or
+        @($backendInventory.files | Where-Object { $_.path.StartsWith('_internal/web/dist/', [StringComparison]::Ordinal) }).Count -gt 0) {
+        throw 'Duplicate frontend assets detected in package: backend/_internal/web/dist must not be bundled.'
     }
 } finally { $zip.Dispose() }
 Write-Output "Verified portable $packageVersion ($($files.Count) files): $archivePath"

@@ -51,12 +51,12 @@ class UnixPackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="chaoxing-unix-stage-") as tmp:
             root = Path(tmp)
             src = root / "dist" / "chaoxing-backend"
-            (src / "_internal" / "web" / "dist" / "assets").mkdir(parents=True)
+            (src / "_internal" / "ddddocr").mkdir(parents=True)
             exe = src / "chaoxing-backend"
             exe.write_bytes(b"#!/bin/sh\necho ok\n")
             exe.chmod(0o755)
-            (src / "_internal" / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
-            (src / "_internal" / "web" / "dist" / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
+            (src / "_internal" / "ddddocr" / "common_old.onnx").write_bytes(b"fake-onnx")
+            (src / "_internal" / "base_library.zip").write_bytes(b"fake-stdlib")
 
             dst = root / "resources" / "backend"
             manifest_path = self.mod.stage_backend(src, dst, "1.6.0")
@@ -66,7 +66,14 @@ class UnixPackagingTests(unittest.TestCase):
             self.assertEqual(manifest["entryPoint"], "chaoxing-backend")
             paths = {entry["path"] for entry in manifest["files"]}
             self.assertIn("chaoxing-backend", paths)
-            self.assertIn("_internal/web/dist/index.html", paths)
+            self.assertIn("_internal/ddddocr/common_old.onnx", paths)
+            self.assertFalse(any(p.startswith("_internal/web/dist/") for p in paths))
+
+            # Duplicate _internal/web/dist in backend bundle must be rejected
+            (src / "_internal" / "web" / "dist").mkdir(parents=True)
+            (src / "_internal" / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Duplicate frontend assets"):
+                self.mod.stage_backend(src, dst, "1.6.0")
 
     def test_package_independent_python_writes_tar_gz_and_sha256(self):
         with tempfile.TemporaryDirectory(prefix="chaoxing-unix-py-") as tmp:

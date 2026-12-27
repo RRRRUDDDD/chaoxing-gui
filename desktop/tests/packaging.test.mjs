@@ -77,10 +77,7 @@ function fixture(t) {
   write(source, '_internal/python311.dll', 'fake python runtime');
   write(source, '_internal/base_library.zip', 'fake standard library');
   write(source, '_internal/ddddocr/模型/common.onnx', Buffer.from([0, 255, 3, 17]));
-  write(source, '_internal/web/dist/index.html', '<script src="/assets/main.js"></script><link href="/assets/main.css" rel="stylesheet">');
-  write(source, '_internal/web/dist/assets/main.js', 'console.log("packaging fixture");');
-  write(source, '_internal/web/dist/assets/main.css', 'body { color: black; }');
-  write(source, '_internal/web/dist/assets/nested 中文/lazy.js', 'export const fixture = true;');
+  write(source, '_internal/resource/fav.jpg', 'fake app icon');
   write(source, '_internal/.metadata', 'hidden-name fixture');
   fs.mkdirSync(path.join(source, '_internal/empty directory 中文'), { recursive: true });
   const destination = path.join(directory, 'staged resources 中文/backend');
@@ -183,25 +180,32 @@ windowsTest('staging preserves the complete onedir tree, hashes, empty directori
     assert.equal(file.path.includes('\\'), false);
   }
   write(f.destination, '_internal/obsolete.dll', 'stale staging');
-  write(f.source, '_internal/web/dist/assets/main.js', 'updated web build');
+  write(f.source, '_internal/resource/fav.jpg', 'updated backend resource');
   success(stage(f));
   assert.deepEqual(snapshot(f.destination), snapshot(f.source));
   assert.deepEqual(fs.readdirSync(path.dirname(f.destination)).sort(), ['backend', 'backend-manifest.json']);
 });
 
-windowsTest('missing frozen executable, _internal, HTML, assets or referenced chunks fail without replacing staging', (t) => {
+windowsTest('missing frozen executable, missing _internal, or duplicate _internal/web/dist fail without replacing staging', (t) => {
   const f = fixture(t);
   success(stage(f));
   const previous = snapshot(path.dirname(f.destination));
-  for (const missing of ['chaoxing-backend.exe', '_internal', '_internal/web/dist/index.html', '_internal/web/dist/assets', '_internal/web/dist/assets/main.js']) {
+  for (const missing of ['chaoxing-backend.exe', '_internal']) {
     const invalid = path.join(f.directory, `invalid ${missing.replaceAll('/', '-')}`);
     copyFixtureTree(f.source, invalid);
     removeWithin(invalid, path.join(invalid, missing));
     const before = snapshot(invalid);
-    failure(stage({ ...f, source: invalid }), /missing|required|resource|asset|internal|incomplete/i);
+    failure(stage({ ...f, source: invalid }), /missing|required|resource|internal|incomplete/i);
     assert.deepEqual(snapshot(path.dirname(f.destination)), previous, missing);
     assert.deepEqual(snapshot(invalid), before, missing);
   }
+  const duplicated = path.join(f.directory, 'duplicate-web-dist');
+  copyFixtureTree(f.source, duplicated);
+  write(duplicated, '_internal/web/dist/index.html', '<!doctype html>');
+  const beforeDup = snapshot(duplicated);
+  failure(stage({ ...f, source: duplicated }), /duplicate|web\/dist/i);
+  assert.deepEqual(snapshot(path.dirname(f.destination)), previous, 'duplicate _internal/web/dist');
+  assert.deepEqual(snapshot(duplicated), beforeDup, 'duplicate _internal/web/dist');
 });
 
 windowsTest('overlapping source/destination and filesystem roots are refused before mutation', (t) => {
@@ -430,13 +434,24 @@ windowsTest('Windows PowerShell portable entrypoints preserve check/start errors
   assert.equal(fs.readFileSync(path.join(portable, 'calls.txt'), 'utf8'), before, 'unsigned installer must never execute');
 });
 
-test('both Python bundles import the same resource and dependency policy', () => {
-  for (const filename of ['chaoxing.spec', 'chaoxing-backend.spec']) {
-    const source = fs.readFileSync(path.join(project, 'packaging', filename), 'utf8');
-    assert.match(source, /Path\(SPECPATH\)/);
-    assert.match(source, /from spec_common import datas, hiddenimports, excludes/);
-    assert.doesNotMatch(source, /copy_metadata|distribution\("ddddocr"\)/);
-  }
+test('both Python bundles import the same resource and dependency policy, and only standalone bundles web/dist', () => {
+  const specCommon = fs.readFileSync(path.join(project, 'packaging', 'spec_common.py'), 'utf8');
+  assert.match(specCommon, /web_dist_datas\s*=\s*\[\(str\(ROOT \/ "web\/dist"\), "web\/dist"\)\]/);
+  const sharedDatasBlock = specCommon.match(/^datas\s*=\s*\[[\s\S]*?\)\]/m);
+  assert.ok(sharedDatasBlock, 'expected shared datas tuple in spec_common.py');
+  assert.doesNotMatch(sharedDatasBlock[0], /web\/dist/);
+
+  const standaloneSpec = fs.readFileSync(path.join(project, 'packaging', 'chaoxing.spec'), 'utf8');
+  assert.match(standaloneSpec, /Path\(SPECPATH\)/);
+  assert.match(standaloneSpec, /from spec_common import datas, hiddenimports, excludes, web_dist_datas/);
+  assert.match(standaloneSpec, /datas=datas \+ web_dist_datas/);
+  assert.doesNotMatch(standaloneSpec, /copy_metadata|distribution\("ddddocr"\)/);
+
+  const backendSpec = fs.readFileSync(path.join(project, 'packaging', 'chaoxing-backend.spec'), 'utf8');
+  assert.match(backendSpec, /Path\(SPECPATH\)/);
+  assert.match(backendSpec, /from spec_common import datas, hiddenimports, excludes/);
+  assert.doesNotMatch(backendSpec, /web_dist_datas|web\/dist/);
+  assert.doesNotMatch(backendSpec, /copy_metadata|distribution\("ddddocr"\)/);
 });
 
 test('portable PowerShell 5.1 scripts are pure ASCII or start with a UTF-8 BOM', () => {
@@ -452,4 +467,20 @@ test('portable PowerShell 5.1 scripts are pure ASCII or start with a UTF-8 BOM',
       `desktop/portable/${filename} contains non-ASCII bytes without a UTF-8 BOM (risks PowerShell 5.1 mojibake)`,
     );
   }
+});
+
+test('CI workflow gates PRs, front-loads test-rust, reuses web-dist, and uploads NSIS .sha256 sidecar', () => {
+  const workflow = fs.readFileSync(path.join(project, '.github/workflows/main.yml'), 'utf8');
+  assert.match(workflow, /^\s*pull_request:\s*$/m);
+  assert.match(workflow, /^\s*test-rust:\s*$/m);
+  assert.match(workflow, /TAURI_CONFIG:\s*'\{\"bundle\":\{\"resources\":\[\]\}\}'/);
+  assert.match(workflow, /name:\s*web-dist/);
+  assert.equal((workflow.match(/npm --prefix web run build/g) || []).length, 1, 'web build should run once in test-web');
+  assert.equal((workflow.match(/download-artifact@v4/g) || []).length, 4, '3 build jobs + publish-release');
+  assert.match(workflow, /chaoxing-gui-setup-\$\{\{ env\.APP_VERSION \}\}-windows-x64\.exe\.sha256/);
+  assert.doesNotMatch(workflow, /packaging-skip/);
+
+  const buildTauri = fs.readFileSync(path.join(desktop, 'scripts/build-tauri.ps1'), 'utf8');
+  assert.match(buildTauri, /"\$setup\.sha256"/);
+  assert.doesNotMatch(buildTauri, /'-j',\s*'1'/);
 });

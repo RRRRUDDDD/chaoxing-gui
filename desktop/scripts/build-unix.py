@@ -118,10 +118,11 @@ def validate_backend_layout(backend_dir: Path) -> None:
     internal = backend_dir / "_internal"
     if not internal.is_dir():
         raise RuntimeError(f"Missing PyInstaller _internal directory: {internal}")
-    index_html = internal / "web" / "dist" / "index.html"
-    assets_dir = internal / "web" / "dist" / "assets"
-    if not index_html.is_file() or not assets_dir.is_dir():
-        raise RuntimeError(f"Frozen backend is missing embedded web/dist assets under {internal}")
+    if not any(p.is_file() and p.stat().st_size > 0 for p in internal.rglob("*")):
+        raise RuntimeError(f"Frozen backend _internal directory contains no runtime files: {internal}")
+    duplicate_web = internal / "web" / "dist"
+    if duplicate_web.exists():
+        raise RuntimeError(f"Duplicate frontend assets detected under backend _internal/web/dist: {duplicate_web}")
 
 
 def build_inventory(root: Path) -> tuple[list[dict[str, object]], list[str]]:

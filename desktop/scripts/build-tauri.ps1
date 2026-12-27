@@ -2,7 +2,8 @@
 param(
     # CI prepares/tests Python and Node in dedicated steps before this entry.
     [switch]$Prepared,
-    [string]$CertificateThumbprint = $env:CHAOXING_SIGN_CERT_THUMBPRINT
+    [string]$CertificateThumbprint = $env:CHAOXING_SIGN_CERT_THUMBPRINT,
+    [string]$CargoJobs = $(if ($env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS } else { '2' })
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -70,10 +71,11 @@ try {
     }
     Invoke-BuildCommand pwsh @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'prepare-backend.ps1'), '-Version', $version)
 
+    if ($CargoJobs -notmatch '^[1-9]\d*$') { throw "Invalid CargoJobs value: $CargoJobs" }
     Invoke-BuildCommand cargo @('fmt', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--all', '--check')
-    Invoke-BuildCommand cargo @('check', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--locked', '--all-targets', '-j', '1')
-    Invoke-BuildCommand cargo @('clippy', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--locked', '--all-targets', '-j', '1', '--', '-D', 'warnings')
-    Invoke-BuildCommand cargo @('test', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--locked', '-j', '1')
+    Invoke-BuildCommand cargo @('check', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--locked', '--all-targets', '-j', $CargoJobs)
+    Invoke-BuildCommand cargo @('clippy', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--locked', '--all-targets', '-j', $CargoJobs, '--', '-D', 'warnings')
+    Invoke-BuildCommand cargo @('test', '--manifest-path', 'desktop/src-tauri/Cargo.toml', '--locked', '-j', $CargoJobs)
 
     $release = Join-Path $crate "target/$target/release"
     $hostExe = Join-Path $release 'chaoxing-gui-tauri.exe'
@@ -97,7 +99,7 @@ try {
     }
     # Keep integration helper binaries out of both Cargo's release build and
     # Tauri's required-features-aware bundle enumeration.
-    $arguments += @('--', '--locked', '-j', '1', '--no-default-features')
+    $arguments += @('--', '--locked', '-j', $CargoJobs, '--no-default-features')
     $started = Get-Date
     Invoke-BuildCommand npm $arguments
 
@@ -130,6 +132,8 @@ try {
     $portable = Join-Path $output "chaoxing-gui-portable-$version-windows-x64.zip"
     Invoke-BuildCommand pwsh @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'verify-package.ps1'), '-PackagePath', $portable, '-Version', $version)
     Write-NsisArtifactManifest -InstallerPath $setup -PortablePath $portable -HostExpectation $hostExpectation
+    $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$setup.sha256", "$setupHash  $([System.IO.Path]::GetFileName($setup))`n", [Text.UTF8Encoding]::new($false))
     Invoke-BuildCommand pwsh @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'verify-nsis.ps1'), '-InstallerPath', $setup, '-PortablePath', $portable, '-EvidenceDirectory', (Join-Path $repoRoot 'desktop/release/verification/nsis-content'))
     Invoke-BuildCommand python @((Join-Path $PSScriptRoot 'version.py'), '--check', '--artifacts', $output)
 
@@ -138,7 +142,7 @@ try {
     if ($CertificateThumbprint) { $verifyParameters.CertificateThumbprint = $CertificateThumbprint }
     & (Join-Path $PSScriptRoot 'sign-windows.ps1') @verifyParameters
 
-    $artifactFiles = @($setup, "$setup.manifest.json", $portable, "$portable.manifest.json", "$portable.sha256")
+    $artifactFiles = @($setup, "$setup.manifest.json", "$setup.sha256", $portable, "$portable.manifest.json", "$portable.sha256")
     $artifactManifest = [ordered]@{
         version=$version; target=$target; rust=$rustVersion; tauriFramework=$tauriFramework; signed=[bool]$signing.signingAvailable
         builtAt=(Get-Date).ToUniversalTime().ToString('o')

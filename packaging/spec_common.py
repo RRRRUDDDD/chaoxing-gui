@@ -7,8 +7,12 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Standalone web UI bundle (web/dist) is added exclusively by packaging/chaoxing.spec.
+# The Tauri desktop backend (packaging/chaoxing-backend.spec) does NOT bundle web/dist
+# because Tauri already embeds web/dist inside the native host binary (frontendDist).
+web_dist_datas = [(str(ROOT / "web/dist"), "web/dist")]
+
 datas = [(str(ROOT / source), target) for source, target in (
-    ("web/dist", "web/dist"),
     ("resource", "resource"),
     ("config.ini.example", "."),
 )]

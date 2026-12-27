@@ -129,23 +129,15 @@ function Get-PackageInventory {
 
 function Assert-BackendLayout {
     param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)]$Inventory)
-    foreach ($required in @('chaoxing-backend.exe', '_internal/web/dist/index.html')) {
-        $file = @($Inventory.files | Where-Object { $_.path -ceq $required -and $_.length -gt 0 })
-        if ($file.Count -ne 1) { throw "Missing or empty required backend resource: $required" }
+    $exe = @($Inventory.files | Where-Object { $_.path -ceq 'chaoxing-backend.exe' -and $_.length -gt 0 })
+    if ($exe.Count -ne 1) { throw 'Missing or empty required backend resource: chaoxing-backend.exe' }
+    if ('_internal' -cnotin $Inventory.directories -or
+        @($Inventory.files | Where-Object { $_.path.StartsWith('_internal/', [StringComparison]::Ordinal) -and $_.length -gt 0 }).Count -eq 0) {
+        throw 'Incomplete backend: _internal directory with runtime files is required.'
     }
-    if ('_internal' -cnotin $Inventory.directories -or '_internal/web/dist/assets' -cnotin $Inventory.directories -or
-        @($Inventory.files | Where-Object { $_.path.StartsWith('_internal/web/dist/assets/', [StringComparison]::Ordinal) -and $_.length -gt 0 }).Count -eq 0) {
-        throw 'Incomplete backend: _internal and embedded web/dist/assets are required.'
-    }
-    $webRoot = Join-Path $Directory '_internal/web/dist'
-    $html = [IO.File]::ReadAllText((Join-Path $webRoot 'index.html'))
-    foreach ($match in [regex]::Matches($html, '(?i)<(?:script|link|img|source)\b[^>]*?\b(?:src|href)\s*=\s*["''](?<url>[^"''<>]+)["'']')) {
-        $url = $match.Groups['url'].Value
-        if ($url -match '^(?:[a-z][a-z0-9+.-]*:|//|#)') { continue }
-        $relative = [Uri]::UnescapeDataString(($url -split '[?#]', 2)[0]).TrimStart('/')
-        if ($relative.StartsWith('./')) { $relative = $relative.Substring(2) }
-        Assert-PackageRelativePath $relative
-        if (-not [IO.File]::Exists((Join-Path $webRoot $relative))) { throw "Missing referenced web resource: $relative" }
+    if ('_internal/web/dist' -cin $Inventory.directories -or
+        @($Inventory.files | Where-Object { $_.path.StartsWith('_internal/web/dist/', [StringComparison]::Ordinal) }).Count -gt 0) {
+        throw 'Duplicate frontend assets detected in backend: _internal/web/dist must not be bundled in chaoxing-backend.'
     }
 }
 

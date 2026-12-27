@@ -6,13 +6,13 @@ from pathlib import Path
 SPEC_DIR = Path(SPECPATH)
 ROOT = SPEC_DIR.parent
 sys.path.insert(0, str(SPEC_DIR))
-from spec_common import datas, hiddenimports, excludes
+from spec_common import datas, hiddenimports, excludes, web_dist_datas
 
 a = Analysis(
     [str(ROOT / "app.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=datas,
+    datas=datas + web_dist_datas,
     hiddenimports=hiddenimports + ["pystray"],
     hookspath=[],
     hooksconfig={},

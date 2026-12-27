@@ -34,8 +34,7 @@ async function layoutFixture(t, mode) {
     ['chaoxing-gui-tauri.exe', 'MZ inert host __TAURI_BUNDLE_TYPE_VAR_UNK; never execute'],
     ['LICENSE', 'preserved distribution license'], ['TAURI-LICENSE.txt', 'preserved Tauri license'],
     ['backend/chaoxing-backend.exe', 'inert backend; never execute'],
-    ['backend/_internal/web/dist/index.html', '<script src="/assets/app.js"></script>'],
-    ['backend/_internal/web/dist/assets/app.js', 'window.p3Fixture = true;'],
+    ['backend/_internal/ddddocr/common_old.onnx', 'inert captcha model bytes'],
     ['backend/_internal/fixture-1.0.dist-info/METADATA', 'Name: fixture\nVersion: 1.0\n'],
   ]);
   const records = () => [...contents].map(([relative, bytes]) => ({ path: relative, length: Buffer.byteLength(bytes), sha256: hash(bytes) }));
@@ -288,7 +287,7 @@ for (const mode of ['Portable', 'Installed']) {
     assert.equal(report.mode, mode);
     assert.equal(report.manifestKind, mode === 'Portable' ? 'chaoxing-gui-tauri-portable' : 'chaoxing-gui-tauri-nsis-payload');
     assert.equal(report.files, fixture.contents.size);
-    assert.equal(report.backendFiles, 4);
+    assert.equal(report.backendFiles, 3);
     if (mode === 'Installed') {
       const portableHost = fixture.portableManifest.files.find((entry) => entry.path === 'chaoxing-gui-tauri.exe');
       const installedHost = fixture.expectedManifest.files.find((entry) => entry.path === 'chaoxing-gui-tauri.exe');
