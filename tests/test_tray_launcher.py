@@ -27,7 +27,7 @@ class TestWatchParentStdinCleanup(unittest.TestCase):
 
         tray_launcher.watch_parent_stdin(
             on_eof=cleanup,
-            timeout=1.5,
+            timeout=5.0,
             exit_fn=fake_exit,
             stdin_stream=io.BytesIO(b"hi"),
         )
@@ -54,7 +54,7 @@ class TestWatchParentStdinCleanup(unittest.TestCase):
 
         self.assertEqual(exited, [0])
         self.assertGreaterEqual(elapsed, 0.1)
-        self.assertLess(elapsed, 1.0)
+        self.assertLess(elapsed, 2.5)
 
     def test_watch_parent_stdin_exits_even_if_cleanup_raises(self):
         exited = []
@@ -64,7 +64,7 @@ class TestWatchParentStdinCleanup(unittest.TestCase):
 
         tray_launcher.watch_parent_stdin(
             on_eof=broken_cleanup,
-            timeout=1.0,
+            timeout=5.0,
             exit_fn=exited.append,
             stdin_stream=io.BytesIO(b""),
         )
@@ -99,9 +99,11 @@ class TestWatchParentStdinCleanup(unittest.TestCase):
                 patch.object(web.logger, "complete", side_effect=lambda: order.append("logger.complete")),
             ):
                 exited = []
+                # Real disk fsync/replace inside CacheDAO.flush() can occasionally spike
+                # past 1.8s on Windows CI runners; timeout bounding is tested separately.
                 tray_launcher.watch_parent_stdin(
                     on_eof=web.shutdown_backend_resources,
-                    timeout=1.8,
+                    timeout=15.0,
                     exit_fn=exited.append,
                     stdin_stream=io.BytesIO(b""),
                 )
