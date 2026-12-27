@@ -76,9 +76,11 @@ class GraphRepo(BaseRepo):
                 int(r["Id"])
                 for r in conn.execute("SELECT Id FROM StudyGraphNodes WHERE SubjectId = ?", (sid,)).fetchall()
             ]
-            if node_ids:
-                ph = ",".join("?" for _ in node_ids)
-                conn.execute(f"DELETE FROM QuestionKnowledgeNodes WHERE NodeId IN ({ph})", node_ids)
+            chunk_size = 500
+            for start in range(0, len(node_ids), chunk_size):
+                chunk = node_ids[start : start + chunk_size]
+                ph = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM QuestionKnowledgeNodes WHERE NodeId IN ({ph})", chunk)
             conn.execute("DELETE FROM StudyGraphEdges WHERE SubjectId = ?", (sid,))
             conn.execute("DELETE FROM StudyGraphNodes WHERE SubjectId = ?", (sid,))
             conn.execute("DELETE FROM StudyActivity WHERE SubjectId = ?", (sid,))

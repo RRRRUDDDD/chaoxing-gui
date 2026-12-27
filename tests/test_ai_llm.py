@@ -932,6 +932,47 @@ class TestTask33PoolingAndBoundedState(unittest.TestCase):
         finally:
             hang_release.set()
 
+    def test_llm_refactored_call_once_stream_parsers_and_unified_question_types(self):
+        import api.ai.llm as llm_mod
+        from api.ai.prompts import normalize_question_type
+        from api.ai.repos.helpers import QUESTION_TYPE_ALIASES, _normalize_question_type_for_match
+
+        # 1) Dead code _strip_code_fence removed
+        self.assertFalse(hasattr(llm_mod, "_strip_code_fence"))
+
+        # 2) _call_once reuses _build_protocol_request across all 3 protocols
+        for proto, expected_suffix, resp_body in (
+            ("openai_chat", "/chat/completions", {"choices": [{"message": {"content": "chat-ok"}}]}),
+            ("openai_responses", "/responses", {"output_text": "resp-ok"}),
+            ("anthropic", "/messages", {"content": [{"type": "text", "text": "anth-ok"}]}),
+        ):
+            with self.subTest(proto=proto):
+                plat = {"id": "p", "baseUrl": "https://api.example.com/v1", "apiKey": "sk-test", "apiProtocol": proto}
+                mod = {"id": "p/m1", "modelId": "m1", "displayName": "M1"}
+                session = MagicMock()
+                session.post.return_value = _mock_response(200, resp_body)
+                res = call_model(
+                    plat,
+                    mod,
+                    [{"role": "user", "content": "hi"}],
+                    retry_count=0,
+                    session=session,
+                    rate_limiter=ProviderRateLimiter(concurrency=2),
+                )
+                self.assertTrue(res.content.endswith("-ok"))
+                called_url = session.post.call_args.args[0]
+                self.assertTrue(called_url.endswith(expected_suffix))
+
+        # 3) Per-protocol stream parsers registered and usable directly
+        self.assertEqual(set(llm_mod._STREAM_CHUNK_PARSERS.keys()), {"anthropic", "openai_responses", "openai_chat"})
+
+        # 4) Single source of truth for question type normalization between prompts and repos
+        for raw, expected in QUESTION_TYPE_ALIASES.items():
+            self.assertEqual(normalize_question_type(raw), expected)
+            self.assertEqual(_normalize_question_type_for_match(raw), expected)
+        self.assertEqual(normalize_question_type(""), "single")
+        self.assertEqual(_normalize_question_type_for_match(""), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -444,6 +444,63 @@ class TestAIDBConnectionManagement(unittest.TestCase):
                 full_list = db.list_agent_sessions(include_messages=True)
                 self.assertEqual(len(full_list[0]["messages"]), 2)
 
+    def test_chunked_in_queries_exceeding_500_ids_for_move_delete_and_subject_delete(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with AIDB(os.path.join(tmpdir, "chunked_in.db")) as db:
+                # 1) Insert 1,100 questions (> 999 SQLite legacy variable limit & > 2x 500 chunk size)
+                folder = db.create_folder("大批量目录")
+                now_ts = "2026-01-01T00:00:00Z"
+                with db._manager.write() as conn:
+                    conn.executemany(
+                        """
+                        INSERT INTO AIResponses (
+                          Question, NormQuestion, Answer, CreateTime, FolderId, FolderName
+                        ) VALUES (?, ?, ?, ?, 0, '默认文件夹')
+                        """,
+                        [(f"大批量题目 {i}", f"大批量题目{i}", f"答案 {i}", now_ts) for i in range(1100)],
+                    )
+                    q_ids = [int(r["Id"]) for r in conn.execute("SELECT Id FROM AIResponses ORDER BY Id ASC").fetchall()]
+                self.assertEqual(len(q_ids), 1100)
+
+                moved = db.move_questions(q_ids, folder["id"])
+                self.assertEqual(moved, 1100)
+                self.assertEqual(db.list_questions(folder_id=folder["id"], page_size=10)["total"], 1100)
+
+                # 2) Subject with 1,050 graph nodes linked to a question -> delete_subject chunks IN (...)
+                subj = db.save_subject(name="超大知识图谱学科")
+                with db._manager.write() as conn:
+                    conn.executemany(
+                        """
+                        INSERT INTO StudyGraphNodes (SubjectId, NodeKey, Name, Summary, Mastery, SortOrder, ForgettingStage)
+                        VALUES (?, ?, ?, '', 0, ?, 0)
+                        """,
+                        [(subj["id"], f"k_{i}", f"知识点 {i}", i) for i in range(1050)],
+                    )
+                    n_ids = [
+                        int(r["Id"])
+                        for r in conn.execute("SELECT Id FROM StudyGraphNodes WHERE SubjectId = ?", (subj["id"],)).fetchall()
+                    ]
+                    conn.executemany(
+                        "INSERT INTO QuestionKnowledgeNodes (QuestionId, NodeId) VALUES (?, ?)",
+                        [(q_ids[0], nid) for nid in n_ids],
+                    )
+                self.assertEqual(len(n_ids), 1050)
+                db.delete_subject(subj["id"])
+                with db._manager.read() as conn:
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(1) FROM QuestionKnowledgeNodes WHERE QuestionId = ?", (q_ids[0],)).fetchone()[0],
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(1) FROM StudyGraphNodes WHERE SubjectId = ?", (subj["id"],)).fetchone()[0],
+                        0,
+                    )
+
+                # 3) delete_questions chunks 1,100 IDs cleanly
+                deleted = db.delete_questions(q_ids)
+                self.assertEqual(deleted, 1100)
+                self.assertEqual(db.list_questions()["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

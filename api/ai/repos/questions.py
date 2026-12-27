@@ -294,25 +294,35 @@ class QuestionRepo(BaseRepo):
         id_list = [int(i) for i in ids if str(i).strip().isdigit()]
         if not id_list:
             return 0
-        placeholders = ",".join("?" for _ in id_list)
+        deleted = 0
+        chunk_size = 500
         with self._write() as conn:
-            conn.execute(f"DELETE FROM QuestionKnowledgeNodes WHERE QuestionId IN ({placeholders})", id_list)
-            conn.execute(f"DELETE FROM QuestionPracticeHistory WHERE QuestionId IN ({placeholders})", id_list)
-            cur = conn.execute(f"DELETE FROM AIResponses WHERE Id IN ({placeholders})", id_list)
-            return int(cur.rowcount or 0)
+            for start in range(0, len(id_list), chunk_size):
+                chunk = id_list[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM QuestionKnowledgeNodes WHERE QuestionId IN ({placeholders})", chunk)
+                conn.execute(f"DELETE FROM QuestionPracticeHistory WHERE QuestionId IN ({placeholders})", chunk)
+                cur = conn.execute(f"DELETE FROM AIResponses WHERE Id IN ({placeholders})", chunk)
+                deleted += int(cur.rowcount or 0)
+        return deleted
 
     def move_questions(self, ids: Iterable[int], target_folder_id: int) -> int:
         id_list = [int(i) for i in ids if str(i).strip().isdigit()]
         if not id_list:
             return 0
-        placeholders = ",".join("?" for _ in id_list)
+        moved = 0
+        chunk_size = 500
         with self._write() as conn:
             fid, fname = resolve_folder_name(conn, int(target_folder_id or 0))
-            cur = conn.execute(
-                f"UPDATE AIResponses SET FolderId = ?, FolderName = ? WHERE Id IN ({placeholders})",
-                [fid, fname, *id_list],
-            )
-            return int(cur.rowcount or 0)
+            for start in range(0, len(id_list), chunk_size):
+                chunk = id_list[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"UPDATE AIResponses SET FolderId = ?, FolderName = ? WHERE Id IN ({placeholders})",
+                    [fid, fname, *chunk],
+                )
+                moved += int(cur.rowcount or 0)
+        return moved
 
     def set_pending_correction(
         self,

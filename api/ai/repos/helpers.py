@@ -41,25 +41,53 @@ def _tokenize_for_recall(text: str) -> List[str]:
     return tokens[:8]
 
 
-def _normalize_question_type_for_match(raw_type: Any) -> str:
+QUESTION_TYPE_ALIASES: Dict[str, str] = {
+    "single": "single",
+    "单选题": "single",
+    "单选": "single",
+    "0": "single",
+    "multiple": "multiple",
+    "多选题": "multiple",
+    "多选": "multiple",
+    "1": "multiple",
+    "judgement": "judgement",
+    "judgment": "judgement",
+    "判断题": "judgement",
+    "判断": "judgement",
+    "3": "judgement",
+    "completion": "completion",
+    "填空题": "completion",
+    "填空": "completion",
+    "2": "completion",
+    "short": "short",
+    "shortanswer": "short",
+    "简答题": "short",
+    "简答": "short",
+    "论述题": "short",
+    "论述": "short",
+    "计算题": "short",
+    "计算": "short",
+    "4": "short",
+    "translation": "translation",
+    "翻译题": "translation",
+    "翻译": "translation",
+    "matching": "matching",
+    "连线题": "matching",
+    "连线": "matching",
+    "11": "matching",
+}
+
+
+def normalize_question_type_canonical(raw_type: Any, *, default: str = "") -> str:
+    """Single source of truth for Chaoxing/Chinese/English question type normalization."""
     val = str(raw_type or "").strip().lower()
     if not val:
-        return ""
-    if val in ("single", "单选题", "单选", "0"):
-        return "single"
-    if val in ("multiple", "多选题", "多选", "1"):
-        return "multiple"
-    if val in ("judgement", "judgment", "判断题", "判断", "3"):
-        return "judgement"
-    if val in ("completion", "填空题", "填空", "2"):
-        return "completion"
-    if val in ("short", "shortanswer", "简答题", "简答", "论述题", "论述", "计算题", "计算", "4"):
-        return "short"
-    if val in ("translation", "翻译题", "翻译"):
-        return "translation"
-    if val in ("matching", "连线题", "连线", "11"):
-        return "matching"
-    return val
+        return default
+    return QUESTION_TYPE_ALIASES.get(val, val)
+
+
+def _normalize_question_type_for_match(raw_type: Any) -> str:
+    return normalize_question_type_canonical(raw_type, default="")
 
 
 def _normalize_options_str(options: Any) -> str:

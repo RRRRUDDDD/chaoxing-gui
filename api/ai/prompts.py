@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from api.ai.repos.helpers import normalize_question_type_canonical
 from api.answer_check import match_answer, parse_options, split_answers
 from api.logger import logger
 from api.privacy import redact
@@ -103,22 +104,7 @@ MAX_CORRECTION_RETRIES = 2
 
 def normalize_question_type(raw_type: Any) -> str:
     """Normalize Chaoxing/Chinese/English question types into canonical internal names."""
-    val = str(raw_type or "").strip().lower()
-    if val in ("single", "单选题", "单选", "0"):
-        return "single"
-    if val in ("multiple", "多选题", "多选", "1"):
-        return "multiple"
-    if val in ("judgement", "judgment", "判断题", "判断", "3"):
-        return "judgement"
-    if val in ("completion", "填空题", "填空", "2"):
-        return "completion"
-    if val in ("short", "shortanswer", "简答题", "简答", "论述题", "论述", "计算题", "计算", "4"):
-        return "short"
-    if val in ("translation", "翻译题", "翻译"):
-        return "translation"
-    if val in ("matching", "连线题", "连线", "11"):
-        return "matching"
-    return val or "single"
+    return normalize_question_type_canonical(raw_type, default="single")
 
 
 def format_options_block(options: Any) -> str:
