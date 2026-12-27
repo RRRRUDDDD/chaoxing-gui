@@ -5,6 +5,7 @@
 负责按任务配置调度外部视觉 OCR、本地 PaddleOCR 与 HTTP fallback OCR，
 并提供会话隔离的内存 LRU 缓存与磁盘持久化缓存。
 """
+import atexit
 import hashlib
 import io
 import itertools
@@ -64,8 +65,43 @@ _OCR_CACHE_LOCK = threading.Lock()
 # 有界分片锁抑制相同 URL/内容的并发重复请求；不在全局缓存锁内联网。
 _OCR_URL_LOCKS = [threading.Lock() for _ in range(32)]
 _OCR_CONTENT_LOCKS = [threading.Lock() for _ in range(32)]
-# HTTP fallback OCR 与外部视觉 OCR 各自复用连接（requests.Session 官方线程安全）。
-_HTTP_OCR_SESSION = requests.Session()
+# 按线程懒创建 HTTP fallback OCR 会话（避免跨线程共享非线程安全的 requests.Session），
+# 统一登记并在退出时关闭释放连接池。
+_HTTP_OCR_SESSION_LOCAL = threading.local()
+_HTTP_OCR_SESSIONS_LOCK = threading.Lock()
+_HTTP_OCR_SESSIONS: List[requests.Session] = []
+_HTTP_OCR_SESSION_GEN = 0
+
+
+def _get_http_ocr_session() -> requests.Session:
+    cached_gen = getattr(_HTTP_OCR_SESSION_LOCAL, "gen", None)
+    session = getattr(_HTTP_OCR_SESSION_LOCAL, "session", None)
+    if session is None or cached_gen != _HTTP_OCR_SESSION_GEN:
+        session = requests.Session()
+        with _HTTP_OCR_SESSIONS_LOCK:
+            gen = _HTTP_OCR_SESSION_GEN
+            _HTTP_OCR_SESSIONS.append(session)
+        _HTTP_OCR_SESSION_LOCAL.session = session
+        _HTTP_OCR_SESSION_LOCAL.gen = gen
+    return session
+
+
+def close_http_ocr_sessions() -> None:
+    """关闭所有已创建的每线程 HTTP OCR 会话。"""
+    global _HTTP_OCR_SESSION_GEN
+    with _HTTP_OCR_SESSIONS_LOCK:
+        _HTTP_OCR_SESSION_GEN += 1
+        sessions = list(_HTTP_OCR_SESSIONS)
+        _HTTP_OCR_SESSIONS.clear()
+    _HTTP_OCR_SESSION_LOCAL.session = None
+    for session in sessions:
+        try:
+            session.close()
+        except Exception as exc:
+            logger.debug(f"关闭 HTTP OCR 会话失败: {exc}")
+
+
+atexit.register(close_http_ocr_sessions)
 
 # 会话令牌表：弱引用键随会话消亡，OCR 缓存键因此不持有已关闭 Session 的强引用，
 # id 复用也不会把一个账号的缓存命中到另一个账号。
@@ -441,7 +477,7 @@ def _call_http_ocr(ocr_endpoint: str, image_bytes: bytes, img_url: str) -> OCRRe
     ocr_resp = None
     try:
         files = {"file": ("question.png", image_bytes, "image/png")}
-        ocr_resp = _HTTP_OCR_SESSION.post(ocr_endpoint, files=files, timeout=20)
+        ocr_resp = _get_http_ocr_session().post(ocr_endpoint, files=files, timeout=20)
         if ocr_resp.status_code != 200:
             logger.debug(f"HTTP OCR 服务返回异常状态码: {ocr_resp.status_code}")
             return OCRResult()

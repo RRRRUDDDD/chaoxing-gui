@@ -81,7 +81,7 @@ class OCRConfigTests(unittest.TestCase):
         empty = Mock(status_code=200)
         empty.json.return_value = {"choices": [{"message": {"content": "[空]"}}]}
         failure = Mock(status_code=503, text="offline failure")
-        with vision.ocr_context(REMOTE_CONFIG), patch("api.vision_ocr._SESSION.post", side_effect=[empty, failure]):
+        with vision.ocr_context(REMOTE_CONFIG), patch.object(vision._get_session(), "post", side_effect=[empty, failure]):
             result = vision.vision_ocr_result(b"image")
             self.assertTrue(result.success)
             self.assertEqual(result.text, "")
@@ -282,7 +282,7 @@ class OCRPipelineTests(unittest.TestCase):
         response = Mock(status_code=200)
         response.json.return_value = {"text": ""}
         with vision.ocr_context(dict(REMOTE_CONFIG, http_endpoint="https://offline.invalid/ocr")), \
-                patch("api.ocr._HTTP_OCR_SESSION.post", return_value=response):
+                patch.object(ocr._get_http_ocr_session(), "post", return_value=response):
             self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
             self.clock[0] += ocr._OCR_FAILURE_TTL + 1
             self.assertEqual(ocr._ocr_image_to_text(IMAGE_URL), "")
@@ -403,6 +403,62 @@ class OCRParsingCompatibilityTests(unittest.TestCase):
         self.assertEqual(question["answerField"], {
             "answer42": "", "answertype42": "0", "answer42_0": "", "answer42_1": "",
         })
+
+
+class OCRSessionIsolationTests(unittest.TestCase):
+    def tearDown(self):
+        ocr.close_http_ocr_sessions()
+        vision.close_vision_ocr_sessions()
+
+    def test_http_and_vision_ocr_allocate_per_thread_sessions_and_close_all(self):
+        ocr.close_http_ocr_sessions()
+        vision.close_vision_ocr_sessions()
+        barrier = threading.Barrier(4)
+
+        def fetch_sessions(_):
+            barrier.wait(5)
+            h1 = ocr._get_http_ocr_session()
+            h2 = ocr._get_http_ocr_session()
+            v1 = vision._get_session()
+            v2 = vision._get_session()
+            self.assertIs(h1, h2)
+            self.assertIs(v1, v2)
+            return id(h1), id(v1)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pairs = list(pool.map(fetch_sessions, range(4)))
+
+        http_ids = {pair[0] for pair in pairs}
+        vision_ids = {pair[1] for pair in pairs}
+        self.assertEqual(len(http_ids), 4)
+        self.assertEqual(len(vision_ids), 4)
+
+        tracked_http = list(ocr._HTTP_OCR_SESSIONS)
+        tracked_vision = list(vision._SESSIONS)
+        self.assertEqual(len(tracked_http), 4)
+        self.assertEqual(len(tracked_vision), 4)
+
+        closed_ids = []
+        orig_close = requests.Session.close
+        with patch.object(
+            requests.Session,
+            "close",
+            autospec=True,
+            side_effect=lambda s: (closed_ids.append(id(s)), orig_close(s)),
+        ):
+            ocr.close_http_ocr_sessions()
+            vision.close_vision_ocr_sessions()
+
+        for sess in (*tracked_http, *tracked_vision):
+            self.assertIn(id(sess), closed_ids)
+        self.assertEqual(ocr._HTTP_OCR_SESSIONS, [])
+        self.assertEqual(vision._SESSIONS, [])
+
+        # Calling after close creates a fresh session rather than returning a closed one.
+        fresh_http = ocr._get_http_ocr_session()
+        fresh_vision = vision._get_session()
+        self.assertNotIn(id(fresh_http), http_ids)
+        self.assertNotIn(id(fresh_vision), vision_ids)
 
 
 if __name__ == "__main__":

@@ -383,6 +383,71 @@ class StudyResultTests(unittest.TestCase):
         self.assertNotIn('所有课程学习任务已完成', notification.send.call_args.args[0])
         client.close.assert_called_once()
 
+    def test_study_video_caps_repeated_unpassed_finish_reports(self):
+        session = SimpleNamespace(
+            get=Mock(return_value=Mock(status_code=200, json=Mock(return_value={
+                'status': 'success', 'duration': 100, 'dtoken': 'tok',
+            }))),
+            cookies=[],
+        )
+        job = {
+            'name': 'stuck-video', 'playTime': 99000, 'objectid': 'obj', 'jobid': 'j-stuck',
+            'otherinfo': '{}', 'videoFaceCaptureEnc': '', 'attDuration': 60,
+            'attDurationEnc': '', 'rt': '0.9',
+        }
+        # Advance clock past duration after the initial report so subsequent reports are at play_time == duration.
+        clock = iter([1000.0, 1000.0, 1010.0, 1010.0, 1015.0, 1020.0, 1025.0, 1030.0, 1035.0, 1040.0])
+        with patch.object(self.client.session_manager, 'get_session', return_value=session), \
+             patch.object(self.client, 'video_progress_log', return_value=(False, 200)) as log, \
+             patch('api.base.time.time', side_effect=lambda: next(clock, 1050.0)), \
+             patch('api.base.time.sleep') as sleep_mock, \
+             patch('api.base._open_progress', return_value=Mock()):
+            result = self.client.study_video(COURSE, job, {}, 1.0)
+        self.assertEqual(result, StudyResult.ERROR)
+        # 1 initial report at 99s + 5 consecutive finish reports at 100s (isdrag=4) -> aborted without infinite loop.
+        finish_calls = [c for c in log.call_args_list if c.kwargs.get('_isdrag') == 4]
+        self.assertEqual(len(finish_calls), 5)
+        self.assertTrue(sleep_mock.called)
+
+    def test_video_progress_log_aborts_immediately_on_200_login_html(self):
+        login_html = self.response(200, b'<html><form action="https://passport2.chaoxing.com/fanyalogin"></form></html>')
+        login_html.url = 'https://passport2.chaoxing.com/login'
+        session = SimpleNamespace(get=Mock(return_value=login_html), headers={}, cookies=[])
+        self.client.video_log_limiter = Mock()
+
+        for rt_val in ('0.9', ''):
+            with self.subTest(rt=rt_val):
+                session.get.reset_mock()
+                job = {
+                    'name': 'login-video', 'playTime': 0, 'objectid': 'obj', 'jobid': 'j-login',
+                    'otherinfo': '{}', 'videoFaceCaptureEnc': '', 'attDuration': 0,
+                    'attDurationEnc': '', 'rt': rt_val,
+                }
+                with patch.object(self.client, 'get_uid', return_value='uid-1'):
+                    passed, state = self.client.video_progress_log(
+                        session, COURSE, job, {}, 'dtoken', 100, 100, headers={}, _isdrag=4,
+                    )
+                self.assertFalse(passed)
+                self.assertEqual(state, 401)
+                self.assertEqual(session.get.call_count, 1)
+
+        # End-to-end study_video immediately exits with ERROR on first login-page report.
+        status_resp = Mock(status_code=200, json=Mock(return_value={
+            'status': 'success', 'duration': 100, 'dtoken': 'tok',
+        }))
+        study_session = SimpleNamespace(get=Mock(side_effect=[status_resp, login_html]), headers={}, cookies=[])
+        job = {
+            'name': 'login-video', 'playTime': 0, 'objectid': 'obj', 'jobid': 'j-login',
+            'otherinfo': '{}', 'videoFaceCaptureEnc': '', 'attDuration': 0,
+            'attDurationEnc': '', 'rt': '0.9',
+        }
+        with patch.object(self.client.session_manager, 'get_session', return_value=study_session), \
+             patch.object(self.client, 'get_uid', return_value='uid-1'), \
+             patch('api.base._open_progress', return_value=Mock()):
+            res = self.client.study_video(COURSE, job, {}, 1.0)
+        self.assertEqual(res, StudyResult.ERROR)
+        self.assertEqual(study_session.get.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

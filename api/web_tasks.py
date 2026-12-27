@@ -135,8 +135,16 @@ class StudyProgress:
         self._points = {}
 
     @staticmethod
-    def _course(task, course):
-        return next(item for item in task.details["courses"] if str(item["id"]) == str(course["courseId"]))
+    def _course_key(course):
+        return (str(course["courseId"]), str(course.get("clazzId", "")))
+
+    @classmethod
+    def _course(cls, task, course):
+        course_id, clazz_id = cls._course_key(course)
+        for item in task.details["courses"]:
+            if str(item["id"]) == course_id and str(item.get("clazz_id", "")) == clazz_id:
+                return item
+        return next(item for item in task.details["courses"] if str(item["id"]) == course_id)
 
     @staticmethod
     def _replace_chapter(task, chapter, state, counts):
@@ -154,7 +162,8 @@ class StudyProgress:
             task.status["total"] = len(courses)
             task.status["stats"]["total_courses"] = len(courses)
             task.details["courses"] = [
-                {"id": course["courseId"], "title": course["title"], "status": "pending",
+                {"id": course["courseId"], "clazz_id": str(course.get("clazzId", "")),
+                 "title": course["title"], "status": "pending",
                  "chapters": [], "homeworks": [], "start_time": None, "end_time": None}
                 for course in courses
             ]
@@ -172,7 +181,7 @@ class StudyProgress:
             raise ValueError("章节列表格式错误")
         with self.store.edit(self.task_id) as task:
             detail = self._course(task, course)
-            self._points[str(course["courseId"])] = points
+            self._points[self._course_key(course)] = points
             task.status["stats"]["total_chapters"] += len(points)
             for point in points:
                 chapter = {
@@ -197,12 +206,13 @@ class StudyProgress:
 
     def chapter_result(self, course, point, result):
         result_name = getattr(result, "name", "ERROR")
+        course_key = self._course_key(course)
         with self.store.edit(self.task_id) as task:
             detail = self._course(task, course)
             for index, chapter in enumerate(detail["chapters"]):
                 if chapter["id"] != point.get("id"):
                     continue
-                key = (str(course["courseId"]), index)
+                key = (*course_key, index)
                 if key in self._finalized:
                     return
                 state = {"SUCCESS": "completed", "EMPTY": "empty", "SKIPPED": "skipped"}.get(result_name, "error")
@@ -376,11 +386,12 @@ class StudyProgress:
             )
 
     def fail_course(self, course, error):
+        course_key = self._course_key(course)
         with self.store.edit(self.task_id) as task:
             detail = self._course(task, course)
-            points = self._points.get(str(course["courseId"]), [])
+            points = self._points.get(course_key, [])
             for index, chapter in enumerate(detail["chapters"]):
-                key = (str(course["courseId"]), index)
+                key = (*course_key, index)
                 if key not in self._finalized and not chapter["has_finished"]:
                     self._replace_chapter(task, chapter, "error", _chapter_task_stats(points[index], "ERROR"))
                     self._finalized.add(key)
@@ -399,7 +410,9 @@ class StudyProgress:
             expired = [key for key, info in active.items() if now - info["timestamp"] > 10]
             for key in expired:
                 del active[key]
-            active[f"{course['courseId']}:{job['jobid']}"] = {
+            course_id, clazz_id = self._course_key(course)
+            active_key = f"{course_id}:{clazz_id}:{job['jobid']}" if clazz_id else f"{course_id}:{job['jobid']}"
+            active[active_key] = {
                 "course_name": course["title"], "job_name": job.get("name", "未知任务"),
                 "job_type": job.get("type", "video"),
                 "current_time": current_time, "duration": duration,

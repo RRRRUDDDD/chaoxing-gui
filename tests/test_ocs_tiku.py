@@ -290,11 +290,11 @@ class CertificateTests(unittest.TestCase):
     def test_opt_out_does_not_suppress_a_concurrent_threads_warning(self):
         tiku = self.bank(verify_ssl=False)
         entered, release = threading.Event(), threading.Event()
-        def request(*args, **kwargs):
+        def request(session_self, *args, **kwargs):
             entered.set()
             release.wait(3)
             return self.answer()
-        with warnings.catch_warnings(record=True) as caught, patch.object(tiku._session, "request", side_effect=request):
+        with warnings.catch_warnings(record=True) as caught, patch.object(requests.Session, "request", autospec=True, side_effect=request):
             warnings.simplefilter("always")
             worker = threading.Thread(target=lambda: tiku._query({"title": "q"}))
             worker.start()
@@ -721,6 +721,83 @@ class AdditionalCompatibilityTests(unittest.TestCase):
         result = _result_summary({'question': 'Q', 'answer': 'A',
             'extra_data': {'ai': True, 'tags': ['bare-secret', 'https://host/?token=secret']}}, ['bare-secret'])
         self.assertNotIn('secret', str(result))
+
+    def test_concurrent_queries_isolate_sessions_diagnostics_and_close_all_sessions(self):
+        bank = TikuOcs()
+        bank.config_set({'wrappers': [_wrapper(name='并发题库')], 'verify_ssl': False})
+        bank.init_tiku()
+        self.addCleanup(bank.close)
+
+        barrier = threading.Barrier(4)
+        seen_sessions = {}
+        seen_diagnostics = {}
+        seen_verify = {}
+
+        def fake_request(session_self, method, url, **kwargs):
+            tid = threading.get_ident()
+            seen_sessions[tid] = session_self
+            seen_verify[tid] = session_self.verify
+            q_title = kwargs.get('params', {}).get('question', '')
+            barrier.wait(5)
+            resp = Mock()
+            resp.raise_for_status.return_value = None
+            resp.json.return_value = {'code': 1, 'question': q_title, 'answer': f'ans-{q_title}'}
+            return resp
+
+        def worker(idx):
+            ans = bank._query({'title': f'Q{idx}'})
+            seen_diagnostics[idx] = (ans, list(bank.query_diagnostics))
+
+        with patch.object(requests.Session, 'request', autospec=True, side_effect=fake_request):
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+
+        # All 4 worker threads must have distinct requests.Session instances with verify=False.
+        self.assertEqual(len(seen_sessions), 4)
+        self.assertEqual(len({id(s) for s in seen_sessions.values()}), 4)
+        self.assertTrue(all(v is False for v in seen_verify.values()))
+
+        # Each thread's query_diagnostics must match only its own query without cross-talk.
+        for i in range(4):
+            ans, diag = seen_diagnostics[i]
+            self.assertEqual(ans, f'ans-Q{i}')
+            self.assertEqual(len(diag), 1)
+            self.assertEqual(diag[0]['selected']['answer'], f'ans-Q{i}')
+
+        # Closing TikuOcs must close every tracked session across all threads.
+        tracked = list(bank._sessions)
+        self.assertGreaterEqual(len(tracked), 4)
+        closed_ids = []
+        orig_close = requests.Session.close
+        with patch.object(requests.Session, 'close', autospec=True, side_effect=lambda s: (closed_ids.append(id(s)), orig_close(s))):
+            bank.close()
+        for sess in tracked:
+            self.assertIn(id(sess), closed_ids)
+        self.assertEqual(bank._sessions, [])
+
+    def test_concurrent_wrapper_failures_are_lock_protected(self):
+        bank = TikuOcs()
+        bank.config_set({'wrappers': [_wrapper(name='故障题库')]})
+        bank.init_tiku()
+        self.addCleanup(bank.close)
+
+        barrier = threading.Barrier(6)
+
+        def fail_request(session_self, *args, **kwargs):
+            barrier.wait(5)
+            raise requests.Timeout('timeout')
+
+        with patch.object(requests.Session, 'request', autospec=True, side_effect=fail_request), \
+                patch('api.ocs_tiku.logger'):
+            threads = [threading.Thread(target=lambda: bank._query({'title': 'Q'})) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+        self.assertEqual(bank._wrapper_failures.get(0), 3)
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,11 +19,13 @@ None 使用 CLI 默认配置；不修改进程环境。配置环境变量：
 - CHAOXING_VISION_OCR_PROMPT: 自定义 OCR 提示词 (可选)
 """
 
+import atexit
 import base64
 import configparser
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,8 +36,42 @@ import requests
 
 from api.logger import logger
 
-# 模块级共享连接池；requests.Session 官方线程安全，各提供商跨请求复用 TLS 连接。
-_SESSION = requests.Session()
+# 按线程懒创建独立 requests.Session（requests.Session 非线程安全），退出时统一关闭。
+_SESSION_LOCAL = threading.local()
+_SESSIONS_LOCK = threading.Lock()
+_SESSIONS: list[requests.Session] = []
+_SESSION_GEN = 0
+
+
+def _get_session() -> requests.Session:
+    cached_gen = getattr(_SESSION_LOCAL, "gen", None)
+    session = getattr(_SESSION_LOCAL, "session", None)
+    if session is None or cached_gen != _SESSION_GEN:
+        session = requests.Session()
+        with _SESSIONS_LOCK:
+            gen = _SESSION_GEN
+            _SESSIONS.append(session)
+        _SESSION_LOCAL.session = session
+        _SESSION_LOCAL.gen = gen
+    return session
+
+
+def close_vision_ocr_sessions() -> None:
+    """关闭所有已创建的每线程视觉 OCR 会话。"""
+    global _SESSION_GEN
+    with _SESSIONS_LOCK:
+        _SESSION_GEN += 1
+        sessions = list(_SESSIONS)
+        _SESSIONS.clear()
+    _SESSION_LOCAL.session = None
+    for session in sessions:
+        try:
+            session.close()
+        except Exception as exc:
+            logger.debug(f"关闭视觉 OCR 会话失败: {exc}")
+
+
+atexit.register(close_vision_ocr_sessions)
 
 # ============== 配置常量 ==============
 
@@ -250,7 +286,7 @@ def _call_openai_compatible(config: Dict[str, str], image_bytes: bytes) -> OCRRe
 
     resp = None
     try:
-        resp = _SESSION.post(
+        resp = _get_session().post(
             config["endpoint"],
             headers=headers,
             json=payload,
@@ -309,7 +345,7 @@ def _call_claude(config: Dict[str, str], image_bytes: bytes) -> OCRResult:
 
     resp = None
     try:
-        resp = _SESSION.post(
+        resp = _get_session().post(
             config["endpoint"],
             headers=headers,
             json=payload,

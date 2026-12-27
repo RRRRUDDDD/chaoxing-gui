@@ -877,6 +877,12 @@ class Chaoxing:
                 if is_captcha_response(resp):
                     break
                 if resp.status_code == 200:
+                    if _is_login_page_response(resp):
+                        logger.error(
+                            "视频进度上报命中登录页，登录会话已失效，请重新登录 (jobid={})",
+                            _job.get("jobid"),
+                        )
+                        return False, 401
                     _job['rt'] = str(rt)
                     logger.trace(truncated(resp.text))
                     return self._parse_video_log_passed(resp), 200
@@ -896,6 +902,12 @@ class Chaoxing:
             return False, 403
 
         if resp.status_code == 200:
+            if _is_login_page_response(resp):
+                logger.error(
+                    "视频进度上报命中登录页，登录会话已失效，请重新登录 (jobid={})",
+                    _job.get("jobid"),
+                )
+                return False, 401
             logger.trace(truncated(resp.text))
             return self._parse_video_log_passed(resp), 200
 
@@ -1018,6 +1030,8 @@ class Chaoxing:
         try:
             forbidden_retry = 0
             max_forbidden_retry = 2
+            finish_attempts = 0
+            max_finish_attempts = 5
             passed = False
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
@@ -1027,7 +1041,8 @@ class Chaoxing:
                     return StudyResult.SKIPPED
                 # Sometimes the last request needs to be sent several times to complete the task
                 if last_log_time is None or play_time - last_log_time >= wait_time or play_time == duration:
-                    isdrag_val = 4 if play_time == duration else 3
+                    is_finish_report = play_time >= duration
+                    isdrag_val = 4 if is_finish_report else 3
                     passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration,
                                                             int(play_time), _type, headers=headers,
                                                             cancel_check=cancel_check,
@@ -1058,6 +1073,8 @@ class Chaoxing:
                                 play_time = self._get_video_resume_time_seconds(
                                     refreshed_meta["playTime"], duration
                                 )
+                            if play_time < duration:
+                                finish_attempts = 0
                             last_log_time = None
 
                             logger.debug("Refreshed token: {}, duration: {}", _dtoken, duration)
@@ -1070,6 +1087,28 @@ class Chaoxing:
                     last_log_time = play_time
                     if passed:
                         break
+                    if is_finish_report:
+                        finish_attempts += 1
+                        if finish_attempts >= max_finish_attempts:
+                            logger.error(
+                                "视频结束点连续上报 {} 次仍未通过 (isPassed=false)，终止当前任务防止死循环: {}",
+                                finish_attempts,
+                                _job["name"],
+                            )
+                            return StudyResult.ERROR
+                        backoff = min(2.0 * (2 ** (finish_attempts - 1)), 16.0)
+                        logger.warning(
+                            "视频结束点上报未通过 (第 {}/{} 次)，{}s 后重试: {}",
+                            finish_attempts,
+                            max_finish_attempts,
+                            int(backoff),
+                            _job["name"],
+                        )
+                        if _wait_for_cancel(backoff, cancel_check):
+                            logger.warning("已停止, 中断当前任务: {}", _job["name"])
+                            return StudyResult.SKIPPED
+                        last_iter = time.time()
+                        continue
 
                 dt = (time.time() - last_iter) * _speed # Since uploading the progress takes time, we assume that the video is still playing in the background, so manually calculate the time elapsed is required
                 last_iter = time.time()

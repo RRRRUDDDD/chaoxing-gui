@@ -6,12 +6,15 @@ handler 只支持文档中的常见表达式，不执行任意脚本。
 """
 from __future__ import annotations
 
+import atexit
 import json
 import re
 import sys
+import threading
 import time
 import unicodedata
 import warnings
+import weakref
 from difflib import SequenceMatcher
 from html import unescape
 from typing import Any, Callable, Mapping
@@ -760,23 +763,82 @@ def _result_summary(row, secrets=()):
             "tags": [_safe_summary(tag, secrets) for tag in tags[:10] if isinstance(tag, str)] if isinstance(tags, list) else []}
 
 
+_LIVE_OCS_TIKU_LOCK = threading.Lock()
+_LIVE_OCS_TIKU: "weakref.WeakSet[TikuOcs]" = weakref.WeakSet()
+
+
+def _close_all_ocs_tiku_sessions() -> None:
+    with _LIVE_OCS_TIKU_LOCK:
+        instances = list(_LIVE_OCS_TIKU)
+    for instance in instances:
+        try:
+            instance._close_owned_sessions()
+        except Exception as exc:
+            logger.debug("退出时关闭 OCS 题库会话失败: {}", exc)
+
+
+atexit.register(_close_all_ocs_tiku_sessions)
+
+
 class TikuOcs(Tiku):
     def __init__(self) -> None:
         super().__init__()
         self.name = "OCS题库"
         self.wrappers: list[dict[str, Any]] = []
-        # One session reuses connections across questions; Tiku.close() closes it.
-        self._session = requests.Session()
-        # 熔断计数按 wrapper 下标记录，生命周期为题库实例（即单个任务）。
+        # Per-thread lazy sessions avoid sharing non-thread-safe requests.Session
+        # across concurrent JobProcessor workers; close() and atexit release all.
+        self._verify_ssl: bool = True
+        self._session_local = threading.local()
+        self._sessions_lock = threading.Lock()
+        self._sessions: list[requests.Session] = []
+        self._session_gen: int = 0
+        # 熔断计数按 wrapper 下标记录，生命周期为题库实例（即单个任务），受锁保护。
         self._wrapper_failures: dict[int, int] = {}
+        self._failures_lock = threading.Lock()
+        with _LIVE_OCS_TIKU_LOCK:
+            _LIVE_OCS_TIKU.add(self)
+
+    def _get_session(self) -> requests.Session:
+        cached_gen = getattr(self._session_local, "gen", None)
+        session = getattr(self._session_local, "session", None)
+        if session is None or cached_gen != self._session_gen:
+            session = requests.Session()
+            with self._sessions_lock:
+                session.verify = self._verify_ssl
+                gen = self._session_gen
+                self._sessions.append(session)
+            self._session_local.session = session
+            self._session_local.gen = gen
+        return session
+
+    @property
+    def _session(self) -> requests.Session:
+        return self._get_session()
+
+    def _close_owned_sessions(self) -> None:
+        with self._sessions_lock:
+            self._session_gen += 1
+            sessions = list(self._sessions)
+            self._sessions.clear()
+        self._session_local.session = None
+        for session in sessions:
+            try:
+                session.close()
+            except Exception as exc:
+                logger.warning("关闭题库会话失败: {}", exc)
 
     def _init_tiku(self) -> None:
         conf = self._conf or {}
         try:
-            self._session.verify = verify_ssl_setting(conf)
-            if not self._session.verify:
+            verify_ssl = verify_ssl_setting(conf)
+            with self._sessions_lock:
+                self._verify_ssl = verify_ssl
+                for existing in self._sessions:
+                    existing.verify = verify_ssl
+            session = self._get_session()
+            if not session.verify:
                 logger.warning("已关闭题库 HTTPS 证书校验，请确认题库地址可信")
-            self.wrappers = load_wrappers(conf, self._session)
+            self.wrappers = load_wrappers(conf, session)
             for wrapper in self.wrappers:
                 register_config(wrapper["headers"])
                 for secret in wrapper["secret_values"]:
@@ -799,38 +861,45 @@ class TikuOcs(Tiku):
         """按结果更新熔断计数；达到上限的题库由 _query 直接跳过。"""
         status = report["status"]
         if status == "authentication_rejected":
-            self._wrapper_failures[index] = _WRAPPER_FAILURE_LIMIT
+            with self._failures_lock:
+                self._wrapper_failures[index] = _WRAPPER_FAILURE_LIMIT
             logger.error("题库 {}: 认证被拒绝，本次任务内跳过该题库", report["source"])
             return
         if status not in _BREAKER_FAILURE_STATUSES:
             # 题库在线且有正常响应（无论是否命中答案）都重置连续失败计数。
-            self._wrapper_failures.pop(index, None)
+            with self._failures_lock:
+                self._wrapper_failures.pop(index, None)
             return
-        previous = self._wrapper_failures.get(index, 0)
-        count = min(_WRAPPER_FAILURE_LIMIT, previous + 1)
-        self._wrapper_failures[index] = count
+        with self._failures_lock:
+            previous = self._wrapper_failures.get(index, 0)
+            count = min(_WRAPPER_FAILURE_LIMIT, previous + 1)
+            self._wrapper_failures[index] = count
         if count >= _WRAPPER_FAILURE_LIMIT > previous:
             logger.error("题库 {}: 连续失败 {} 次，本次任务内跳过该题库", report["source"], count)
 
     def _query(self, q_info: dict) -> str | None:
-        self.query_diagnostics = []
+        diagnostics: list[dict[str, Any]] = []
+        self.query_diagnostics = diagnostics
         try:
             env = question_env(q_info)
         except (ValueError, OSError) as exc:
-            self.query_diagnostics.append({"stage": "context", "status": "invalid_context", "error": type(exc).__name__})
+            diagnostics.append({"stage": "context", "status": "invalid_context", "error": type(exc).__name__})
             return None
         image_env = None
         image_urls = []
+        session = self._get_session()
         for index, wrapper in enumerate(self.wrappers):
-            if self._wrapper_failures.get(index, 0) >= _WRAPPER_FAILURE_LIMIT:
-                self.query_diagnostics.append({
+            with self._failures_lock:
+                circuit_open = self._wrapper_failures.get(index, 0) >= _WRAPPER_FAILURE_LIMIT
+            if circuit_open:
+                diagnostics.append({
                     "source": _safe_summary(wrapper["name"], wrapper["secret_values"]),
                     "stage": "request", "status": "circuit_open", "candidates": [], "elapsed_ms": 0,
                 })
                 continue
             started = time.monotonic()
             report = {"source": _safe_summary(wrapper["name"], wrapper["secret_values"]), "stage": "context", "status": "pending", "candidates": []}
-            self.query_diagnostics.append(report)
+            diagnostics.append(report)
             try:
                 wrapper_env = env
                 active_urls = []
@@ -845,7 +914,7 @@ class TikuOcs(Tiku):
                     active_urls = image_urls
                     wrapper_env = {**env, **{key: value for key, value in image_env.items() if key not in q_info}}
                 report["stage"] = "request"
-                payload = request_wrapper(wrapper, wrapper_env, self._session)
+                payload = request_wrapper(wrapper, wrapper_env, session)
                 report["stage"] = "handler"
                 result = wrapper["run"](payload)
                 rows = normalize_results(result)

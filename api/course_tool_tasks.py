@@ -426,7 +426,7 @@ class _Progress:
         self.completed = 0
         with self.store.edit(self.task_id) as task:
             task.status.update(current_course=course["title"], current_chapter=item.get("chapter_title", ""), current_task=item["name"])
-            _set_course_status(task.details, course["courseId"], "running")
+            _set_course_status(task.details, course["courseId"], "running", clazz_id=course.get("clazzId"))
             tool = task.details["tool"]
             tool["current"] = {"name": item["name"], "completed": 0, "total": total, "unit": unit or tool["unit"]}
 
@@ -472,13 +472,91 @@ class _Progress:
             tool["completed_units"] = self._recorded
             tool["current"] = None
             if self.kind in {"catalog", "visits", "homework_list"}:
-                _set_course_status(task.details, course["courseId"], state)
+                _set_course_status(task.details, course["courseId"], state, clazz_id=course.get("clazzId"))
             _refresh_counts(task.status, task.details)
         _checkpoint(self.store, self.task_id)
 
 
-def _set_course_status(details, course_id, state):
+def _course_key(course_or_id, clazz_id=""):
+    if isinstance(course_or_id, dict):
+        return (str(course_or_id["courseId"]), str(course_or_id.get("clazzId", "")))
+    return (str(course_or_id), str(clazz_id or ""))
+
+
+def _index_enrolled_courses(raw_courses):
+    """Index enrolled courses by (courseId, clazzId) while preserving per-courseId lists."""
+    by_key = {}
+    by_course_id = {}
+    for course in raw_courses:
+        cid = str(course["courseId"])
+        key = _course_key(course)
+        if key not in by_key:
+            by_key[key] = course
+            by_course_id.setdefault(cid, []).append(course)
+    return by_key, by_course_id
+
+
+def _lookup_enrolled(enrolled, course_id, clazz_id=""):
+    """Look up a course from either a (courseId, clazzId)-indexed dict or legacy courseId dict."""
+    cid = str(course_id)
+    zid = str(clazz_id or "")
+    if not isinstance(enrolled, dict):
+        return {}
+    if (cid, zid) in enrolled:
+        return enrolled[(cid, zid)]
+    if cid in enrolled and isinstance(enrolled[cid], dict):
+        return enrolled[cid]
+    for key, value in enrolled.items():
+        if isinstance(key, tuple) and len(key) == 2 and key[0] == cid and isinstance(value, dict):
+            return value
+    return {}
+
+
+def _select_enrolled_courses(enrolled_by_key, enrolled_by_id, course_list):
+    """Resolve course_list entries (legacy courseId strings or (courseId, clazzId) keys)."""
+    selected = []
+    seen = set()
+    for entry in course_list:
+        matched = []
+        if isinstance(entry, (tuple, list)) and len(entry) == 2:
+            key = _course_key(entry[0], entry[1])
+            if key in enrolled_by_key:
+                matched = [enrolled_by_key[key]]
+        elif isinstance(entry, dict) and "courseId" in entry:
+            cid = str(entry["courseId"])
+            zid = str(entry.get("clazzId", ""))
+            if zid:
+                key = (cid, zid)
+                if key in enrolled_by_key:
+                    matched = [enrolled_by_key[key]]
+            else:
+                matched = list(enrolled_by_id.get(cid, ()))
+        else:
+            token = str(entry)
+            if token in enrolled_by_id:
+                matched = list(enrolled_by_id[token])
+            elif ":" in token:
+                cid, zid = token.split(":", 1)
+                if (cid, zid) in enrolled_by_key:
+                    matched = [enrolled_by_key[(cid, zid)]]
+        if not matched:
+            raise ValueError("部分课程已不属于当前账号，请重新获取课程列表")
+        for course in matched:
+            key = _course_key(course)
+            if key not in seen:
+                seen.add(key)
+                selected.append({**course, "title": str(course.get("title", ""))[:120]})
+    return selected
+
+
+def _set_course_status(details, course_id, state, clazz_id=None):
     target = str(course_id)
+    target_clazz = None if clazz_id is None else str(clazz_id)
+    if target_clazz is not None:
+        for course in details.get("courses", []):
+            if str(course.get("id")) == target and str(course.get("clazz_id", "")) == target_clazz:
+                course["status"] = state
+                return
     for course in details.get("courses", []):
         if str(course.get("id")) == target:
             course["status"] = state
@@ -632,18 +710,28 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                         raise LoginError(result.get("msg", "登录失败"))
                     if cancelled():
                         return
-                    enrolled = {str(course["courseId"]): course for course in client.get_course_list()}
+                    enrolled, enrolled_by_id = _index_enrolled_courses(client.get_course_list())
                     service = create_service(client, cancelled, config["tool_options"].get("purpose", config["task_type"]))
                     if config["task_type"] == "read_time" and "urls" in config["tool_options"]:
                         url_courses = []
                         seen_courses = set()
                         for raw_url in config["tool_options"]["urls"]:
-                            course_id = parse_studentstudy_url(raw_url)["courseId"]
-                            if course_id in seen_courses:
+                            parsed_url = parse_studentstudy_url(raw_url)
+                            course_id = parsed_url["courseId"]
+                            clazz_id = parsed_url.get("clazzId", "")
+                            key = (course_id, clazz_id)
+                            if key in seen_courses:
                                 continue
-                            seen_courses.add(course_id)
-                            title = str(enrolled.get(course_id, {}).get("title") or f"课程 {course_id}")[:120]
-                            url_courses.append({"id": course_id, "title": title, "status": "pending", "chapters": []})
+                            seen_courses.add(key)
+                            matched = _lookup_enrolled(enrolled, course_id, clazz_id)
+                            title = str(matched.get("title") or f"课程 {course_id}")[:120]
+                            url_courses.append({
+                                "id": course_id,
+                                "clazz_id": clazz_id or str(matched.get("clazzId") or ""),
+                                "title": title,
+                                "status": "pending",
+                                "chapters": [],
+                            })
                         with store.edit(task_id) as task:
                             task.details["courses"] = url_courses
                         _run_read_urls(task_id, store, config, service, enrolled, progress, cancelled)
@@ -651,12 +739,22 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                         url_courses = []
                         seen_courses = set()
                         for raw_url in config["tool_options"]["urls"]:
-                            course_id = parse_homework_url(raw_url)["courseId"]
-                            if course_id in seen_courses:
+                            parsed_url = parse_homework_url(raw_url)
+                            course_id = parsed_url["courseId"]
+                            clazz_id = parsed_url.get("clazzId", "")
+                            key = (course_id, clazz_id)
+                            if key in seen_courses:
                                 continue
-                            seen_courses.add(course_id)
-                            title = str(enrolled.get(course_id, {}).get("title") or f"课程 {course_id}")[:120]
-                            url_courses.append({"id": course_id, "title": title, "status": "pending", "chapters": []})
+                            seen_courses.add(key)
+                            matched = _lookup_enrolled(enrolled, course_id, clazz_id)
+                            title = str(matched.get("title") or f"课程 {course_id}")[:120]
+                            url_courses.append({
+                                "id": course_id,
+                                "clazz_id": clazz_id or str(matched.get("clazzId") or ""),
+                                "title": title,
+                                "status": "pending",
+                                "chapters": [],
+                            })
                         with store.edit(task_id) as task:
                             task.details["courses"] = url_courses
                         if config["task_type"] == "homework_list":
@@ -671,13 +769,16 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                             )
                             _run_homework_urls(task_id, store, config, hw_service, enrolled, progress, cancelled)
                     else:
-                        if any(course_id not in enrolled for course_id in config["course_list"]):
-                            raise ValueError("部分课程已不属于当前账号，请重新获取课程列表")
-                        courses = [{**enrolled[course_id], "title": str(enrolled[course_id].get("title", ""))[:120]}
-                                   for course_id in config["course_list"]]
+                        courses = _select_enrolled_courses(enrolled, enrolled_by_id, config["course_list"])
                         with store.edit(task_id) as task:
                             task.details["courses"] = [
-                                {"id": str(course["courseId"]), "title": course["title"], "status": "pending", "chapters": []}
+                                {
+                                    "id": str(course["courseId"]),
+                                    "clazz_id": str(course.get("clazzId", "")),
+                                    "title": course["title"],
+                                    "status": "pending",
+                                    "chapters": [],
+                                }
                                 for course in courses
                             ]
                         if config["task_type"] == "homework_list":
@@ -818,13 +919,16 @@ def _run_read_urls(task_id, store, config, service, enrolled, progress, cancelle
             break
         parsed = parse_studentstudy_url(raw_url)
         course_id = parsed["courseId"]
+        clazz_id = parsed.get("clazzId", "")
         chapter_id = parsed["chapterId"]
-        course_title = str(enrolled.get(course_id, {}).get("title") or f"课程 {course_id}")[:120]
-        course = {"courseId": course_id, "title": course_title}
+        matched = _lookup_enrolled(enrolled, course_id, clazz_id)
+        course_title = str(matched.get("title") or f"课程 {course_id}")[:120]
+        course = {"courseId": course_id, "clazzId": clazz_id or str(matched.get("clazzId") or ""), "title": course_title}
         item = {"id": f"url-{index}", "name": f"章节 {chapter_id}", "chapter_title": f"章节 {chapter_id}"}
         progress.begin(course, item, seconds)
         try:
-            result = service.read_study_url(raw_url, seconds, enrolled=enrolled, on_progress=progress.update)
+            url_enrolled = {course_id: matched} if matched else {}
+            result = service.read_study_url(raw_url, seconds, enrolled=url_enrolled, on_progress=progress.update)
             message = _read_message(result)
             progress.record(course, item, "completed", result, message)
             logger.info("{}（{}）：{}", course_title, item["name"], message)
@@ -862,7 +966,12 @@ def _run_resources(task_id, store, config, service, courses, progress, cancelled
         items = [item for item in selected if item["course_id"] == str(course["courseId"]) and item["id"] not in completed]
         if not items:
             with store.edit(task_id) as task:
-                _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"]))
+                _set_course_status(
+                    task.details,
+                    course["courseId"],
+                    _course_status_from_results(task.details, course["courseId"]),
+                    clazz_id=course.get("clazzId"),
+                )
             continue
         progress.begin(course, {"name": "刷新课程资源"}, None, "章节")
         try:
@@ -874,7 +983,12 @@ def _run_resources(task_id, store, config, service, courses, progress, cancelled
                 progress.completed = 0
                 progress.record(course, item, "skipped" if cancelled() else "error", message="已停止" if cancelled() else str(exc))
             with store.edit(task_id) as task:
-                _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+                _set_course_status(
+                    task.details,
+                    course["courseId"],
+                    _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()),
+                    clazz_id=course.get("clazzId"),
+                )
             if not cancelled():
                 logger.error("刷新课程资源失败：{}", exc)
             continue
@@ -930,7 +1044,12 @@ def _run_resources(task_id, store, config, service, courses, progress, cancelled
                 else:
                     break
         with store.edit(task_id) as task:
-            _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+            _set_course_status(
+                task.details,
+                course["courseId"],
+                _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()),
+                clazz_id=course.get("clazzId"),
+            )
 
 
 def _run_full_video_time(task_id, store, config, service, courses, progress, cancelled):
@@ -961,7 +1080,7 @@ def _run_full_video_time(task_id, store, config, service, courses, progress, can
                     "未找到可播放的音视频资源",
                 )
                 with store.edit(task_id) as task:
-                    _set_course_status(task.details, course["courseId"], "completed")
+                    _set_course_status(task.details, course["courseId"], "completed", clazz_id=course.get("clazzId"))
                 logger.info("{}：未找到可播放的音视频资源", course["title"])
                 continue
             scanned_courses.append((course, watchable))
@@ -979,7 +1098,12 @@ def _run_full_video_time(task_id, store, config, service, courses, progress, can
                 message="已停止" if cancelled() else str(exc),
             )
             with store.edit(task_id) as task:
-                _set_course_status(task.details, course["courseId"], "cancelled" if cancelled() else "error")
+                _set_course_status(
+                    task.details,
+                    course["courseId"],
+                    "cancelled" if cancelled() else "error",
+                    clazz_id=course.get("clazzId"),
+                )
             if not cancelled():
                 logger.error("{}扫描音视频失败：{}", course["title"], exc)
             else:
@@ -1035,6 +1159,7 @@ def _run_full_video_time(task_id, store, config, service, courses, progress, can
                 task.details,
                 course["courseId"],
                 _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()),
+                clazz_id=course.get("clazzId"),
             )
 
 
@@ -1126,7 +1251,12 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
             items = [item for item in selected if item["course_id"] == str(course["courseId"]) and item["id"] not in completed]
             if not items:
                 with store.edit(task_id) as task:
-                    _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"]))
+                    _set_course_status(
+                        task.details,
+                        course["courseId"],
+                        _course_status_from_results(task.details, course["courseId"]),
+                        clazz_id=course.get("clazzId"),
+                    )
                 continue
 
             progress.begin(course, {"name": "刷新课程作业列表"}, None, "页")
@@ -1147,7 +1277,12 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
                     progress.completed = 0
                     progress.record(course, item, "skipped" if cancelled() else "error", message="已停止" if cancelled() else str(exc))
                 with store.edit(task_id) as task:
-                    _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+                    _set_course_status(
+                        task.details,
+                        course["courseId"],
+                        _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()),
+                        clazz_id=course.get("clazzId"),
+                    )
                 if not cancelled():
                     logger.error("刷新课程作业列表失败：{}", exc)
                 continue
@@ -1211,7 +1346,12 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
                         break
 
             with store.edit(task_id) as task:
-                _set_course_status(task.details, course["courseId"], _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()))
+                _set_course_status(
+                    task.details,
+                    course["courseId"],
+                    _course_status_from_results(task.details, course["courseId"], partial_run=cancelled()),
+                    clazz_id=course.get("clazzId"),
+                )
     finally:
         if hasattr(tiku, "close"):
             try:
@@ -1222,7 +1362,7 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
 
 def _course_from_homework_url(parsed, enrolled):
     course_id = parsed["courseId"]
-    base = enrolled.get(course_id) or {}
+    base = _lookup_enrolled(enrolled, course_id, parsed.get("clazzId", ""))
     return {
         **base,
         "courseId": course_id,

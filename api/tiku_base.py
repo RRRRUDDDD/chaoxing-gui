@@ -310,6 +310,7 @@ class Tiku:
     BATCH_SIZE = 5
 
     def __init__(self) -> None:
+        self._diagnostics_local = threading.local()
         self.query_diagnostics = []
         self._name = None
         self._conf = None
@@ -318,6 +319,33 @@ class Tiku:
         # 判断题映射表由 init_tiku() 按配置填充；放实例属性避免各题库实例共享可变默认值。
         self.true_list: list[str] = []
         self.false_list: list[str] = []
+
+    @property
+    def query_diagnostics(self) -> list:
+        diag = getattr(self._diagnostics_local, "diagnostics", None)
+        if diag is None:
+            diag = []
+            self._diagnostics_local.diagnostics = diag
+        return diag
+
+    @query_diagnostics.setter
+    def query_diagnostics(self, value: list) -> None:
+        self._diagnostics_local.diagnostics = value
+
+    def _close_owned_sessions(self) -> None:
+        closed = set()
+        for name in ("_session",):
+            if name not in self.__dict__:
+                continue
+            resource = self.__dict__.get(name)
+            self.__dict__[name] = None
+            if resource is None or id(resource) in closed:
+                continue
+            closed.add(id(resource))
+            try:
+                resource.close()
+            except Exception as exc:
+                logger.warning("关闭题库 {} 失败: {}", name, exc)
 
     def close(self) -> bool:
         """任务线程退出后调用：flush 答案并关闭本题库拥有的网络资源。"""
@@ -328,19 +356,7 @@ class Tiku:
             except Exception as exc:
                 logger.warning("关闭题库时缓存 flush 失败: {}", exc)
                 flushed = False
-            closed = set()
-            for name in ("_session",):
-                resource = getattr(self, name, None)
-                if resource is None:
-                    continue
-                setattr(self, name, None)
-                if id(resource) in closed:
-                    continue
-                closed.add(id(resource))
-                try:
-                    resource.close()
-                except Exception as exc:
-                    logger.warning("关闭题库 {} 失败: {}", name, exc)
+            self._close_owned_sessions()
             return flushed
 
     @property
