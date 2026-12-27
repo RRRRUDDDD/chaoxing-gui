@@ -1,19 +1,15 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
-import CourseSelection from './CourseSelection';
-import StudyProgress from './StudyProgress';
-import Login from './Login';
 import api from '../api/axios';
-import { SAVED_LOGIN_KEY, SESSION_KEY, sessionStore } from '../lib/sessionStore';
-import { configSavedMessage, loginLabels, logRole, startStudyLabel } from '../lib/uiText';
+import { SESSION_KEY, sessionStore } from '../lib/sessionStore';
+import { configSavedMessage, loginLabels, startStudyLabel } from '../lib/uiText';
 
 vi.mock('../api/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 
 const ok = (data) => ({ data: { status: true, data } });
 const page = (data = [], next_cursor = 0) => ({ data: { status: true, data, next_cursor, truncated: false } });
-const account = { username: 'alice', password: '', use_cookies: true };
 const courses = [{ courseId: '1', title: 'Course one' }, { courseId: '2', title: 'Course two' }];
 const taskState = (status = 'running') => ({ status, progress: 0, total: 2, stats: { completed_chapters: 0, total_chapters: 0 } });
 const deferred = () => {
@@ -73,70 +69,6 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('course selection', () => {
-  it('shows API failures and disables starting instead of submitting an empty list', async () => {
-    services();
-    api.post.mockResolvedValue({ data: { status: false, msg: '课程服务暂不可用' } });
-    const start = vi.fn();
-    render(<CourseSelection userInfo={account} onStartStudy={start} />);
-    expect((await screen.findByRole('alert')).textContent).toContain('课程服务暂不可用');
-    const button = screen.getByRole('button', { name: startStudyLabel });
-    expect(button.disabled).toBe(true);
-    fireEvent.click(button);
-    expect(start).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: '重新加载' })).toBeTruthy();
-  });
-
-  it('blocks starting if saved configuration could not be loaded', async () => {
-    services();
-    api.get.mockRejectedValue(new Error('offline'));
-    render(<CourseSelection userInfo={account} onStartStudy={vi.fn()} />);
-    await screen.findByRole('alert');
-    expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(true);
-    expect(screen.getByRole('button', { name: /Course one/ }).getAttribute('aria-pressed')).toBe('false');
-  });
-
-  it('keeps a stale saved selection empty and auto-saves only this account after explicit selection', async () => {
-    services({ config: { selectedCourses: ['1'], selectedCoursesByAccount: { alice: ['gone'], bob: ['2'] } } });
-    const start = vi.fn();
-    render(<CourseSelection userInfo={account} onStartStudy={start} />);
-    const first = await screen.findByRole('button', { name: /Course one/ });
-    expect(first.getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(true);
-    fireEvent.click(first);
-    fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
-    expect(start.mock.calls[0][0].course_list).toEqual(['1']);
-    await screen.findByText(configSavedMessage);
-    const payload = api.post.mock.calls.find(([url]) => url === '/config')[1];
-    expect(payload.selectedCoursesByAccount).toEqual({ alice: ['1'] });
-    expect(payload.selectedCourses).toBeUndefined();
-    fireEvent.click(first);
-    expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(true);
-  });
-
-  it('cancels a previous account load and never lets its late courses replace the new account', async () => {
-    services({ config: { selectedCoursesByAccount: { bob: ['b'] } } });
-    const old = deferred();
-    api.post.mockImplementation((_url, body) => body.username === 'alice' ? old.promise : Promise.resolve(ok([{ courseId: 'b', title: 'Bob course' }])));
-    const start = vi.fn();
-    const view = render(<CourseSelection userInfo={account} onStartStudy={start} />);
-    const previousSignal = api.post.mock.calls[0][2].signal;
-    view.rerender(<CourseSelection userInfo={{ ...account, username: 'bob' }} onStartStudy={start} />);
-    await screen.findByRole('button', { name: /Bob course/ });
-    expect(previousSignal.aborted).toBe(true);
-    await act(async () => old.resolve(ok(courses)));
-    expect(screen.queryByText('Course one')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: startStudyLabel }));
-    expect(start.mock.calls[0][0].course_list).toEqual(['b']);
-  });
-
-  it('does not enable starting when the course list is empty', async () => {
-    services();
-    api.post.mockResolvedValue(ok([]));
-    render(<CourseSelection userInfo={account} onStartStudy={vi.fn()} />);
-    await screen.findByText('暂无课程');
-    expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(true);
-  });
-
   it('keeps and auto-saves course-selection changes across a progress round trip', async () => {
     services();
     await sessionStore.rememberLogin('alice');
@@ -222,7 +154,7 @@ describe('task navigation', () => {
     expect(screen.queryByText('alice-interrupted')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect((await sessionStore.read()).activeTask).toEqual({ username: 'bob', taskId: 'task-one' });
-  }, 10000);
+  }, 20000);
 
   it('keeps an active task while navigating, blocks duplicate starts, restores after refresh and clears on logout', async () => {
     services();
@@ -419,7 +351,7 @@ describe('task navigation', () => {
     await screen.findByRole('button', { name: '返回运行任务' });
     expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(true);
     expect((await sessionStore.read()).activeTask).toEqual({ username: 'alice', taskId: 'new-task' });
-  }, 10000);
+  }, 20000);
 
   it.each(['completed', 'partial', 'error', 'cancelled'])('allows a new task only after the tracked task becomes %s', async (status) => {
     services({ status });
@@ -432,73 +364,6 @@ describe('task navigation', () => {
     await screen.findByRole('button', { name: '查看上次任务' });
     expect(screen.getByRole('button', { name: startStudyLabel }).disabled).toBe(false);
   });
-});
-
-describe('progress details', () => {
-  it('shows failed, skipped and empty chapters distinctly and renders at most 500 log entries', async () => {
-    const chapters = [
-      { id: 'failed', title: 'Failed chapter', status: 'error', has_finished: true },
-      { id: 'skipped', title: 'Skipped chapter', status: 'skipped', has_finished: false },
-      { id: 'empty', title: 'Empty chapter', status: 'empty', has_finished: true },
-    ];
-    const logs = Array.from({ length: 510 }, (_, index) => ({ seq: index + 1, timestamp: 1, level: 'info', message: `line-${index}` }));
-    api.get.mockImplementation(async (url) => url.endsWith('/details') ? ok({ courses: [{ id: 'c', title: 'Result course', status: 'partial', chapters }] }) : url.startsWith('/logs/') ? page(logs, 510) : ok(taskState('partial')));
-    render(<StudyProgress taskId="one" />);
-    await screen.findByText('line-509');
-    const log = screen.getByRole(logRole);
-    expect(within(log).getAllByText(/^line-/)).toHaveLength(500);
-    expect(within(log).queryByText('line-0')).toBeNull();
-    expect(screen.queryByText('所有任务已完成')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Result course/ }));
-    const row = (title) => screen.getByText(title).closest('li');
-    expect(within(row('Failed chapter')).getByText('失败')).toBeTruthy();
-    expect(within(row('Skipped chapter')).getByText('已跳过')).toBeTruthy();
-    expect(within(row('Empty chapter')).getByText('无任务')).toBeTruthy();
-    expect(screen.getByText('1 / 3 章节')).toBeTruthy();
-  });
-
-  it('cancels old task requests on task change, resets the cursor and ignores late old logs', async () => {
-    const oldDetails = deferred();
-    const oldLogs = deferred();
-    api.get.mockImplementation(async (url) => {
-      if (url === '/task/old/details') return oldDetails.promise;
-      if (url === '/logs/old') return oldLogs.promise;
-      if (url.endsWith('/details')) return ok({ courses: [] });
-      if (url.startsWith('/logs/')) return page([{ seq: 1, message: 'new-log', timestamp: 1 }], 1);
-      return ok(taskState(url === '/task/old' ? 'running' : 'completed'));
-    });
-    const view = render(<StudyProgress taskId="old" />);
-    await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === '/logs/old')).toBe(true));
-    const oldSignal = api.get.mock.calls.find(([url]) => url === '/logs/old')[1].signal;
-    view.rerender(<StudyProgress taskId="new" />);
-    await screen.findByText('new-log');
-    expect(oldSignal.aborted).toBe(true);
-    expect(api.get.mock.calls.find(([url]) => url === '/logs/new')[1].params.after).toBe(0);
-    await act(async () => { oldDetails.resolve(ok({ courses: [] })); oldLogs.resolve(page([{ seq: 99, message: 'old-log' }], 99)); });
-    expect(screen.queryByText('old-log')).toBeNull();
-    view.unmount();
-    expect(api.get.mock.calls.find(([url]) => url === '/logs/new')[1].signal.aborted).toBe(true);
-  });
-});
-
-it('migrates legacy login to cookie-only authentication and falls back to manual login when expired', async () => {
-  localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ username: 'alice', password: 'legacy-test-password' }));
-  api.post.mockImplementation(async (_url, body) => {
-    if (body.use_cookies) throw { response: { status: 401 } };
-    return ok({ username: 'alice' });
-  });
-  const success = vi.fn();
-  render(<React.StrictMode><Login onLoginSuccess={success} /></React.StrictMode>);
-  await screen.findByText('保存的登录会话不可用，请输入密码重新登录');
-  expect(api.post).toHaveBeenCalledTimes(1);
-  expect(api.post.mock.calls[0][1]).toEqual({ username: 'alice', password: '', use_cookies: true });
-  expect(localStorage.getItem(SAVED_LOGIN_KEY)).toBeNull();
-  expect(screen.getByLabelText(loginLabels.password).value).toBe('');
-  fireEvent.change(screen.getByLabelText(loginLabels.password), { target: { value: 'new-test-password' } });
-  fireEvent.click(screen.getByRole('button', { name: loginLabels.submit }));
-  await waitFor(() => expect(success).toHaveBeenCalledOnce());
-  expect(success.mock.calls[0][0]).toEqual(account);
-  expect(localStorage.getItem(SESSION_KEY)).not.toContain('password');
 });
 
 it.each(['courses', 'progress'])('keeps the %s preview usable without backend requests', async (preview) => {

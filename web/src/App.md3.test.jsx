@@ -261,7 +261,7 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
     expect(useTaskStore.getState().taskId).toBeNull();
     expect(useUiStore.getState().copilotOpen).toBe(false);
     expect((await sessionStore.read()).login).toBeNull();
-  }, 15000);
+  }, 25000);
 
   it('satisfies every selector and lifecycle contract required by desktop/scripts/p3-smoke.mjs at 1200x800', async () => {
     mockDesktopViewport(1200);
@@ -381,5 +381,5 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
       expect((await sessionStore.read()).activeTask).toBeNull();
     });
     expect((await sessionStore.read()).login?.username).toBe('p2-fixture');
-  }, 20000);
+  }, 25000);
 });

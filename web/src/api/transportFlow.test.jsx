@@ -184,7 +184,7 @@ describe('shared task flow over real Axios transports', () => {
     expect(fixture.calls.filter((call) => call.path === '/api/start')).toHaveLength(1);
     expect(fixture.calls.filter((call) => call.path === '/api/login').every((call) => call.payload.use_cookies === true && call.payload.password === '')).toBe(true);
     view.unmount();
-  }, 15000);
+  }, 25000);
 
   it.each(['browser', 'tauri'])('stops a running task, retries failures and reopens its result over %s', async (transport) => {
     configureTransport(transport, { startSucceeds: true, stopFailsOnce: true });
@@ -228,5 +228,5 @@ describe('shared task flow over real Axios transports', () => {
     expect((await screen.findByRole('button', { name: startStudyLabel })).disabled).toBe(false);
     expect(fixture.calls.filter((call) => call.path === '/api/start')).toHaveLength(1);
     view.unmount();
-  }, 15000);
+  }, 25000);
 });

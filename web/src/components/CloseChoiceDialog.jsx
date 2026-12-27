@@ -70,30 +70,35 @@ export function CloseChoiceDialog() {
     }
   }, [busy, remember]);
 
-  const onKeyDown = (event) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      void choose('cancel');
-      return;
-    }
-    if (event.key !== 'Tab' || !dialogRef.current) return;
-    const focusable = [
-      ...dialogRef.current.querySelectorAll('button, input, a[href], select, textarea, [tabindex]:not([tabindex="-1"])'),
-    ].filter((node) => !node.disabled);
-    if (!focusable.length) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (!dialogRef.current.contains(document.activeElement)) {
-      event.preventDefault();
-      first.focus();
-    } else if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
+  useEffect(() => {
+    if (promptId === null) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        void choose('cancel');
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = [
+        ...dialogRef.current.querySelectorAll('button, input, a[href], select, textarea, [tabindex]:not([tabindex="-1"])'),
+      ].filter((node) => !node.disabled);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!dialogRef.current.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [promptId, choose]);
 
   if (promptId === null) return null;
 
@@ -101,6 +106,7 @@ export function CloseChoiceDialog() {
 
   return (
     <div
+      role="presentation"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-md-scrim px-4 animate-fade-in"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) void choose('cancel');
@@ -111,7 +117,6 @@ export function CloseChoiceDialog() {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onKeyDown={onKeyDown}
         className="w-full max-w-sm rounded-[28px] bg-surface-container-high p-6 text-on-surface shadow-md-3 animate-pop-in"
       >
         <h2 id={titleId} className="text-[18px] font-semibold leading-[1.35] tracking-[-0.01em] text-on-surface">

@@ -17,7 +17,7 @@ export function ThemeToggle({ compact = true, className = '' }) {
         role="group"
         aria-label="外观主题"
         className={cn(
-          'inline-flex items-center rounded-lg border border-line/80 bg-soft/80 p-0.5',
+          'inline-flex items-center rounded-lg border border-outline-variant bg-surface-container-high p-0.5',
           className,
         )}
       >
@@ -33,10 +33,10 @@ export function ThemeToggle({ compact = true, className = '' }) {
               onClick={() => setPreference(value)}
               className={cn(
                 'inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-150',
-                'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                 active
-                  ? 'bg-surface text-brand shadow-xs'
-                  : 'text-faint hover:text-ink',
+                  ? 'bg-surface-container-lowest text-primary shadow-md-1'
+                  : 'text-on-surface-variant hover:text-on-surface',
               )}
             >
               <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -64,10 +64,10 @@ export function ThemeToggle({ compact = true, className = '' }) {
               onClick={() => setPreference(value)}
               className={cn(
                 'flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors duration-150',
-                'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand/20',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                 active
-                  ? 'border-brand bg-brand-soft text-brand'
-                  : 'border-line bg-surface text-body hover:bg-soft hover:text-ink',
+                  ? 'border-primary bg-primary-container text-on-primary-container'
+                  : 'border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface',
               )}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -76,7 +76,7 @@ export function ThemeToggle({ compact = true, className = '' }) {
           );
         })}
       </div>
-      <p className="text-xs text-faint">
+      <p className="text-xs text-on-surface-variant">
         当前显示：{resolvedTheme === 'dark' ? '暗色' : '浅色'}
         {preference === 'system' ? '（跟随系统偏好）' : ''}
       </p>

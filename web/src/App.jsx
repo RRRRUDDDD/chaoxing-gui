@@ -88,6 +88,11 @@ function AppRouterContent({ queryClient, initialSearch }) {
  * Outer lifecycle in `main.jsx` stays strictly intact:
  * `ThemeProvider -> ErrorBoundary -> CloseChoice -> DesktopStartup -> App`.
  */
+const ROUTER_FUTURE_FLAGS = Object.freeze({
+  v7_startTransition: true,
+  v7_relativeSplatPath: true,
+});
+
 function App() {
   const [queryClient] = useState(() => createAppQueryClient());
   const [initialSearch] = useState(() => {
@@ -111,7 +116,7 @@ function App() {
   return (
     <div className="App">
       <AppProviders queryClient={queryClient}>
-        <HashRouter>
+        <HashRouter future={ROUTER_FUTURE_FLAGS}>
           <AppRouterContent queryClient={queryClient} initialSearch={initialSearch} />
         </HashRouter>
       </AppProviders>

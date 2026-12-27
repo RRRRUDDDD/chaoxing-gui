@@ -16,7 +16,7 @@ export default function ExternalLink({ href, openDesktop, children, errorMessage
       <a {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={open} onAuxClick={open}>
         {children}
       </a>
-      {error && <span role="alert" className="max-w-48 text-xs text-danger">{error}</span>}
+      {error && <span role="alert" className="max-w-48 text-xs text-error">{error}</span>}
     </>
   );
 }

@@ -1,7 +1,7 @@
 import { memo, useState } from 'react';
 import { AlertCircle, ArrowLeft, ChevronDown, Clock, History } from 'lucide-react';
 import CountUp from '../../components/CountUp';
-import { courseToolLabels } from '../../components/CourseToolSettings';
+import { courseToolLabels } from '../../lib/courseTools';
 import { ShutdownStatusText } from '../../components/ShutdownBanner';
 import {
   Badge,

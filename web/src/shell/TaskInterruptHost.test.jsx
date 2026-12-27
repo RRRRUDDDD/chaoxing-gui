@@ -43,7 +43,7 @@ function mockViewportWidth(width) {
 
 function renderShellAt(route) {
   return render(
-    <MemoryRouter initialEntries={[route]}>
+    <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/courses" element={<div data-testid="page-courses">课程页</div>} />

@@ -36,15 +36,15 @@ class ErrorBoundary extends React.Component {
       <section
         role="alert"
         aria-live="assertive"
-        className="w-full max-w-md rounded-2xl border border-line bg-surface p-8 text-center shadow-lift"
+        className="w-full max-w-md rounded-2xl border border-outline-variant bg-surface-container-lowest p-8 text-center shadow-md-3"
       >
-        <AlertCircle className="mx-auto mb-4 h-8 w-8 text-danger" aria-hidden="true" />
-        <h1 className="text-lg font-semibold text-ink">界面遇到意外错误</h1>
-        <p className="mt-2 text-sm leading-relaxed text-body">
+        <AlertCircle className="mx-auto mb-4 h-8 w-8 text-error" aria-hidden="true" />
+        <h1 className="text-lg font-semibold text-on-surface">界面遇到意外错误</h1>
+        <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">
           请刷新页面重新加载；后台正在运行的学习任务不会因此中断，刷新后可自动恢复查看。
         </p>
         {message && (
-          <p className="mt-3 break-words rounded-lg bg-danger/5 px-3 py-2 text-left font-mono text-xs leading-relaxed text-danger">
+          <p className="mt-3 break-words rounded-lg bg-error-container px-3 py-2 text-left font-mono text-xs leading-relaxed text-on-error-container">
             {message}
           </p>
         )}
@@ -72,7 +72,7 @@ class ErrorBoundary extends React.Component {
     }
 
     return (
-      <main className="flex min-h-screen items-center justify-center bg-canvas px-[clamp(1rem,4vw,4rem)] py-12">
+      <main className="flex min-h-screen items-center justify-center bg-surface-container px-[clamp(1rem,4vw,4rem)] py-12">
         {card}
       </main>
     );

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, FolderOpen, Loader2 } from 'lucide-react';
 import api from '../../api/axios';
-import { courseToolLabels } from '../../components/CourseToolSettings';
+import { courseToolLabels } from '../../lib/courseTools';
 import { Badge, Button, Progress } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
 import { validTaskId } from '../../lib/sessionStore';

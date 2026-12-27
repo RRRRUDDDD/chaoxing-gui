@@ -8,7 +8,7 @@ import {
   MonitorPlay,
   Search,
 } from 'lucide-react';
-import { validateMinutes } from '../../components/CourseToolSettings';
+import { validateMinutes } from '../../lib/courseTools';
 import { Badge, Button, FilterChip, Input, Label, Switch } from '../../components/ui';
 import { loadDownloadDir } from '../../lib/downloadDir';
 import { validTaskId } from '../../lib/sessionStore';

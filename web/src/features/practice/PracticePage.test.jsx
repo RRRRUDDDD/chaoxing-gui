@@ -94,7 +94,7 @@ describe('PracticePage', () => {
 
     render(
       <AppProviders queryClient={qc}>
-        <MemoryRouter initialEntries={['/practice']}>
+        <MemoryRouter initialEntries={['/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <Routes>
             <Route path="/practice" element={<PracticePage />} />
             <Route path="/graph" element={<GraphRouteEcho />} />
@@ -134,7 +134,7 @@ describe('PracticePage', () => {
     const qc = createAppQueryClient();
     render(
       <AppProviders queryClient={qc}>
-        <MemoryRouter initialEntries={['/practice']}>
+        <MemoryRouter initialEntries={['/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <PracticePage />
         </MemoryRouter>
       </AppProviders>,
@@ -195,7 +195,7 @@ describe('PracticePage', () => {
 
     render(
       <AppProviders queryClient={qc}>
-        <MemoryRouter initialEntries={['/practice']}>
+        <MemoryRouter initialEntries={['/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <PracticePage />
         </MemoryRouter>
       </AppProviders>,

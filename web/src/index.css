@@ -102,47 +102,6 @@
     --md-sys-elevation-2: 0 4px 16px rgba(0, 0, 0, 0.12);
     --md-sys-elevation-3: 0 8px 28px rgba(0, 0, 0, 0.14);
 
-    /* =====================================================================
-     * Legacy Token 别名映射（过渡期映射至 MD3 色值，确保现有旧组件 0 样式断裂）
-     * ===================================================================== */
-    --ink: 0 0% 12%;           /* #1F1F1F on-surface */
-    --body: 160 2% 27%;        /* #444746 on-surface-variant */
-    --faint: 140 2% 46%;       /* #747775 outline */
-    --canvas: 213 43% 96%;     /* #F0F4F9 surface-container */
-    --surface: 0 0% 100%;      /* #FFFFFF surface-container-lowest */
-    --soft: 217 42% 94%;       /* #E9EEF6 surface-container-high */
-    --line: 212 24% 89%;       /* #DDE3EA surface-container-highest */
-    --scrim: 222 47% 11%;      /* #0F172A scrim base */
-
-    --brand: 217 90% 43%;      /* #0B57D0 primary */
-    --brand-dark: 217 90% 33%; /* #0842A0 */
-    --brand-soft: 217 91% 91%; /* #D3E3FD primary-container */
-
-    --accent: 217 90% 43%;     /* #0B57D0 primary */
-    --accent-soft: 217 91% 91%;/* #D3E3FD primary-container */
-    --accent-ink: 217 90% 15%; /* #041E49 on-primary-container */
-
-    --success: 138 69% 25%;    /* #146C2E tertiary */
-    --success-soft: 137 57% 85%;/* #C4EED0 tertiary-container */
-    --success-ink: 139 70% 9%; /* #072711 on-tertiary-container */
-
-    --danger: 3 71% 41%;       /* #B3261E error */
-    --danger-soft: 4 73% 92%;  /* #F9DEDC error-container */
-    --danger-ink: 3 71% 15%;   /* #410E0B on-error-container */
-
-    --warning: 34 100% 27%;    /* #8C5000 warning */
-    --warning-soft: 39 100% 91%;/* #FFEFD2 warning-container */
-    --warning-ink: 32 100% 15%;/* #4E2A00 on-warning-container */
-
-    --terminal: 210 3% 12%;    /* #1E1F20 md-log-bg */
-    --terminal-border: 210 4% 21%;/* #333537 */
-    --terminal-ink: 0 0% 89%;  /* #E3E3E3 md-log-fg */
-    --terminal-muted: 210 6% 63%;/* #9AA0A6 md-log-muted */
-
-    --shadow-xs: 0 1px 2px 0 rgb(15 23 42 / 0.05);
-    --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.04), 0 1px 3px 0 rgb(15 23 42 / 0.06);
-    --shadow-lift: var(--md-sys-elevation-3);
-
     /* 知识图谱 SVG 语义色（对齐 MD3 角色） */
     --graph-edge: var(--md-sys-color-outline-variant);
     --graph-edge-active: var(--md-sys-color-primary);
@@ -244,47 +203,6 @@
     --md-sys-elevation-2: 0 4px 18px rgba(0, 0, 0, 0.44);
     --md-sys-elevation-3: 0 12px 36px rgba(0, 0, 0, 0.55);
 
-    /* =====================================================================
-     * Legacy Token 别名映射（Dark · 兼顾旧按钮 text-white 对比度与 MD3 色调一致）
-     * ===================================================================== */
-    --ink: 0 0% 89%;           /* #E3E3E3 on-surface */
-    --body: 140 3% 77%;        /* #C4C7C5 on-surface-variant */
-    --faint: 140 2% 56%;       /* #8E918F outline */
-    --canvas: 240 3% 8%;       /* #131314 surface-container */
-    --surface: 210 3% 12%;     /* #1E1F20 surface-container-low */
-    --soft: 210 5% 16%;        /* #282A2C surface-container-high */
-    --line: 160 2% 27%;        /* #444746 outline-variant */
-    --scrim: 0 0% 0%;          /* #000000 */
-
-    --brand: 214 82% 51%;      /* #1A73E8 兼顾旧组件 bg-brand text-white 对比度 */
-    --brand-dark: 217 90% 43%; /* #0B57D0 */
-    --brand-soft: 217 90% 33%; /* #0842A0 primary-container */
-
-    --accent: 217 89% 82%;     /* #A8C7FA primary */
-    --accent-soft: 203 100% 23%;/* #004A77 secondary-container */
-    --accent-ink: 204 100% 88%;/* #C2E7FF on-secondary-container */
-
-    --success: 139 55% 63%;    /* #6DD58C tertiary */
-    --success-soft: 138 69% 19%;/* #0F5223 tertiary-container */
-    --success-ink: 137 57% 85%;/* #C4EED0 on-tertiary-container */
-
-    --danger: 4 71% 50%;       /* #D93025 兼顾旧组件 bg-danger text-white 对比度 */
-    --danger-soft: 3 71% 32%;  /* #8C1D18 error-container */
-    --danger-ink: 4 73% 92%;   /* #F9DEDC on-error-container */
-
-    --warning: 38 94% 63%;     /* #F9B84A warning */
-    --warning-soft: 35 100% 18%;/* #5C3600 warning-container */
-    --warning-ink: 39 100% 91%;/* #FFEFD2 on-warning-container */
-
-    --terminal: 240 7% 6%;     /* #0E0E10 md-log-bg */
-    --terminal-border: 210 4% 21%;/* #333537 */
-    --terminal-ink: 0 0% 89%;  /* #E3E3E3 md-log-fg */
-    --terminal-muted: 140 2% 56%;/* #8E918F md-log-muted */
-
-    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.32);
-    --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.35), 0 1px 3px 0 rgb(0 0 0 / 0.4);
-    --shadow-lift: var(--md-sys-elevation-3);
-
     /* 知识图谱 SVG 语义色（暗色，对齐 MD3 角色） */
     --graph-edge: var(--md-sys-color-outline-variant);
     --graph-edge-active: var(--md-sys-color-primary);
@@ -310,7 +228,7 @@
   }
 
   * {
-    @apply border-line;
+    @apply border-outline-variant;
   }
 
   html {
@@ -323,7 +241,7 @@
   }
 
   body {
-    @apply bg-canvas text-ink font-sans;
+    @apply bg-surface-container text-on-surface font-sans;
     min-width: 320px;
     min-height: 100vh;
     overflow-x: hidden;

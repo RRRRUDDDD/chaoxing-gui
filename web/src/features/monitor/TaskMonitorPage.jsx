@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInRouterContext, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { Bot, MonitorPlay } from 'lucide-react';
-import { courseToolLabels } from '../../components/CourseToolSettings';
+import { courseToolLabels } from '../../lib/courseTools';
 import { Button, EmptyState, SegmentedButton } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
 import { validTaskId } from '../../lib/sessionStore';

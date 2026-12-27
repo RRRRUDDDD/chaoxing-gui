@@ -164,7 +164,7 @@ describe('GraphCanvas & StudyGraphPage', () => {
 
     render(
       <AppProviders queryClient={qc}>
-        <MemoryRouter>
+        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <StudyGraphPage />
         </MemoryRouter>
       </AppProviders>,

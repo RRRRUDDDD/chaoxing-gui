@@ -18,6 +18,11 @@ export function createTestQueryClient(options = {}) {
   });
 }
 
+export const TEST_ROUTER_FUTURE = Object.freeze({
+  v7_startTransition: true,
+  v7_relativeSplatPath: true,
+});
+
 export function renderWithProviders(
   ui,
   {
@@ -33,7 +38,7 @@ export function renderWithProviders(
   function Wrapper({ children }) {
     const content = (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={entries}>{children}</MemoryRouter>
+        <MemoryRouter initialEntries={entries} future={TEST_ROUTER_FUTURE}>{children}</MemoryRouter>
       </QueryClientProvider>
     );
     return OuterWrapper ? <OuterWrapper>{content}</OuterWrapper> : content;

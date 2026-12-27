@@ -108,11 +108,7 @@ export default {
           error: 'var(--md-log-error)',
         },
 
-        /* ===============================================================
-         * Hybrid Surface / Warning + Legacy Aliases (Phase 0~2 Transition)
-         * =============================================================== */
         surface: {
-          DEFAULT: 'hsl(var(--surface))',
           base: 'var(--md-sys-color-surface)',
           container: {
             DEFAULT: 'var(--md-sys-color-surface-container)',
@@ -123,49 +119,11 @@ export default {
           },
         },
         warning: {
-          DEFAULT: 'hsl(var(--warning))',
-          soft: 'hsl(var(--warning-soft))',
-          ink: 'hsl(var(--warning-ink))',
+          DEFAULT: 'var(--md-sys-color-warning)',
           container: 'var(--md-sys-color-warning-container)',
-        },
-        ink: 'hsl(var(--ink))',
-        body: 'hsl(var(--body))',
-        faint: 'hsl(var(--faint))',
-        canvas: 'hsl(var(--canvas))',
-        soft: 'hsl(var(--soft))',
-        line: 'hsl(var(--line))',
-        scrim: 'hsl(var(--scrim))',
-        brand: {
-          DEFAULT: 'hsl(var(--brand))',
-          dark: 'hsl(var(--brand-dark))',
-          soft: 'hsl(var(--brand-soft))',
-        },
-        accent: {
-          DEFAULT: 'hsl(var(--accent))',
-          soft: 'hsl(var(--accent-soft))',
-          ink: 'hsl(var(--accent-ink))',
-        },
-        success: {
-          DEFAULT: 'hsl(var(--success))',
-          soft: 'hsl(var(--success-soft))',
-          ink: 'hsl(var(--success-ink))',
-        },
-        danger: {
-          DEFAULT: 'hsl(var(--danger))',
-          soft: 'hsl(var(--danger-soft))',
-          ink: 'hsl(var(--danger-ink))',
-        },
-        terminal: {
-          DEFAULT: 'hsl(var(--terminal))',
-          border: 'hsl(var(--terminal-border))',
-          ink: 'hsl(var(--terminal-ink))',
-          muted: 'hsl(var(--terminal-muted))',
         },
       },
       boxShadow: {
-        xs: 'var(--shadow-xs)',
-        card: 'var(--shadow-card)',
-        lift: 'var(--shadow-lift)',
         'md-1': 'var(--md-sys-elevation-1)',
         'md-2': 'var(--md-sys-elevation-2)',
         'md-3': 'var(--md-sys-elevation-3)',

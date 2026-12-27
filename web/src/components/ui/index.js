@@ -32,22 +32,8 @@ export {
   DialogTitle,
   DialogDescription,
 } from './Dialog';
-export {
-  AlertDialog,
-  AlertDialogPortal,
-  AlertDialogOverlay,
-  AlertDialogTrigger,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogFooter,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogAction,
-  AlertDialogCancel,
-} from './AlertDialog';
 export { ResponsiveSheet } from './ResponsiveSheet';
 export { Switch } from './Switch';
-export { Tabs, TabsList, TabsTrigger, TabsContent } from './Tabs';
 export { Popover, PopoverTrigger, PopoverAnchor, PopoverClose, PopoverContent } from './Popover';
 export { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } from './Tooltip';
 export {

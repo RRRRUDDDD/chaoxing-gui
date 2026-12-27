@@ -14,7 +14,10 @@ export default [
     },
     languageOptions: {
       ecmaVersion: 'latest',
-      globals: globals.browser,
+      globals: {
+        ...globals.browser,
+        __APP_VERSION__: 'readonly',
+      },
       parserOptions: {
         ecmaVersion: 'latest',
         ecmaFeatures: { jsx: true },
@@ -24,24 +27,6 @@ export default [
     rules: {
       ...jsxA11y.flatConfigs.recommended.rules,
       'jsx-a11y/no-autofocus': 'warn',
-    },
-  },
-  {
-    // Legacy components scheduled for Radix UI / MD3 replacement in Phase 1~3.
-    // Keep new modules strictly enforced at error level while avoiding lint noise during migration.
-    files: [
-      'src/components/CloseChoiceDialog.jsx',
-      'src/components/CourseSelection.jsx',
-      'src/components/FaceVerifyModal.jsx',
-      'src/components/ui/ConfirmDialog.jsx',
-      'src/components/ui/Label.jsx',
-      'src/components/ai/**/*.jsx',
-    ],
-    rules: {
-      'jsx-a11y/label-has-associated-control': 'warn',
-      'jsx-a11y/no-noninteractive-element-interactions': 'warn',
-      'jsx-a11y/no-noninteractive-tabindex': 'warn',
-      'jsx-a11y/no-static-element-interactions': 'warn',
     },
   },
   {

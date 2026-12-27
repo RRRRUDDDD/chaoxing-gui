@@ -102,7 +102,7 @@ function renderQuestionBankPage() {
   const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
   const view = render(
     <AppProviders queryClient={qc}>
-      <MemoryRouter>
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <QuestionBankPage />
       </MemoryRouter>
     </AppProviders>,

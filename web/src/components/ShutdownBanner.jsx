@@ -48,19 +48,19 @@ export const ScheduledShutdownBanner = memo(function ScheduledShutdownBanner({
   description = '刷取任务已结束，如仍需使用电脑请点击右侧按钮取消关机。',
 }) {
   return (
-    <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-5 py-4 animate-fade-in">
+    <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning bg-warning-container px-5 py-4 animate-fade-in">
       <div className="flex min-w-0 items-start gap-2.5">
-        <Power className="mt-0.5 h-4.5 w-4.5 shrink-0 text-warning-ink" aria-hidden="true" />
+        <Power className="mt-0.5 h-4.5 w-4.5 shrink-0 text-on-warning-container" aria-hidden="true" />
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-warning-ink tnum">
+          <p className="text-sm font-semibold text-on-warning-container tnum">
             <ShutdownCountdown
               shutdownAt={shutdownInfo?.shutdown_at}
               delaySeconds={shutdownInfo?.delay_seconds}
               format={formatBannerCountdown}
             />
           </p>
-          <p className="mt-0.5 text-[13px] text-body">{description}</p>
-          {cancelError && <p className="mt-1 text-xs text-danger">{cancelError}</p>}
+          <p className="mt-0.5 text-[13px] text-on-warning-container">{description}</p>
+          {cancelError && <p className="mt-1 text-xs text-error">{cancelError}</p>}
         </div>
       </div>
       {onCancel && (

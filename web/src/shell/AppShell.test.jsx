@@ -73,7 +73,7 @@ function LocationProbe() {
 function renderShell(route = '/courses', shellProps = {}) {
   return render(
     <AppProviders>
-      <MemoryRouter initialEntries={[route]}>
+      <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Routes>
           <Route element={<AppShell {...shellProps} />}>
             <Route path="/courses" element={<><LocationProbe /><div>课程列表内容</div></>} />
@@ -320,7 +320,7 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
 
     render(
       <AppProviders>
-        <MemoryRouter initialEntries={['/crash']}>
+        <MemoryRouter initialEntries={['/crash']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <Routes>
             <Route element={<AppShell />}>
               <Route path="/crash" element={<CrashPage />} />

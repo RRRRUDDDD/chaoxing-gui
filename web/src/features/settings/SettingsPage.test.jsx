@@ -456,13 +456,22 @@ describe('SettingsPage (Unified Settings Center)', () => {
           { path: '/settings', element: <SettingsPage /> },
           { path: '/settings/:tab', element: <SettingsPage /> },
         ],
-        { initialEntries: ['/settings/engine'] },
+        {
+          initialEntries: ['/settings/engine'],
+          future: {
+            v7_relativeSplatPath: true,
+            v7_fetcherPersist: true,
+            v7_normalizeFormMethod: true,
+            v7_partialHydration: true,
+            v7_skipActionErrorRevalidation: true,
+          },
+        },
       );
 
       render(
         <QueryClientProvider client={qc}>
           <DesktopUpdateContext.Provider value={null}>
-            <RouterProvider router={router} />
+            <RouterProvider router={router} future={{ v7_startTransition: true }} />
           </DesktopUpdateContext.Provider>
         </QueryClientProvider>,
       );

@@ -1,19 +1,30 @@
+import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import App from '../App';
-import Login from './Login';
-import api from '../api/axios';
-import { sessionStore } from '../lib/sessionStore';
-import { loginLabels } from '../lib/uiText';
+import App from '../../App';
+import LoginPage from './LoginPage';
+import api from '../../api/axios';
+import { SAVED_LOGIN_KEY, SESSION_KEY, sessionStore } from '../../lib/sessionStore';
+import { loginLabels } from '../../lib/uiText';
 
-vi.mock('../api/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('../../api/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 
 const ok = (data) => ({ data: { status: true, data } });
 
 beforeEach(async () => {
   await sessionStore.clear();
   localStorage.clear();
-  window.matchMedia = vi.fn(() => ({ matches: false }));
+  window.history.replaceState({}, '', '/');
+  window.matchMedia = vi.fn(() => ({
+    matches: false,
+    media: '',
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
   api.get.mockReset();
   api.post.mockReset();
 });
@@ -24,7 +35,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('QR code login', () => {
+describe('LoginPage QR code & session migration flows', () => {
   it('switches to QR tab, polls waiting -> scanned -> confirmed, remembers UID login, and invokes onLoginSuccess', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let pollCount = 0;
@@ -43,11 +54,11 @@ describe('QR code login', () => {
     });
 
     const onLoginSuccess = vi.fn();
-    render(<Login onLoginSuccess={onLoginSuccess} />);
+    render(<LoginPage onLoginSuccess={onLoginSuccess} />);
 
     // Default tab remains password login.
     await screen.findByLabelText(loginLabels.phone);
-    fireEvent.click(screen.getByRole('tab', { name: loginLabels.qrTab }));
+    fireEvent.click(screen.getByRole('radio', { name: loginLabels.qrTab }));
 
     const img = await screen.findByAltText('学习通扫码登录二维码');
     expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,AAAA');
@@ -86,9 +97,9 @@ describe('QR code login', () => {
       throw new Error(`Unexpected POST ${url}`);
     });
 
-    render(<Login onLoginSuccess={vi.fn()} />);
+    render(<LoginPage onLoginSuccess={vi.fn()} />);
     await screen.findByLabelText(loginLabels.phone);
-    fireEvent.click(screen.getByRole('tab', { name: loginLabels.qrTab }));
+    fireEvent.click(screen.getByRole('radio', { name: loginLabels.qrTab }));
     await screen.findByAltText('学习通扫码登录二维码');
 
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
@@ -108,12 +119,12 @@ describe('QR code login', () => {
       throw new Error(`Unexpected POST ${url}`);
     });
 
-    render(<Login onLoginSuccess={vi.fn()} />);
+    render(<LoginPage onLoginSuccess={vi.fn()} />);
     await screen.findByLabelText(loginLabels.phone);
-    fireEvent.click(screen.getByRole('tab', { name: loginLabels.qrTab }));
+    fireEvent.click(screen.getByRole('radio', { name: loginLabels.qrTab }));
     await screen.findByAltText('学习通扫码登录二维码');
 
-    fireEvent.click(screen.getByRole('tab', { name: loginLabels.passwordTab }));
+    fireEvent.click(screen.getByRole('radio', { name: loginLabels.passwordTab }));
     await screen.findByLabelText(loginLabels.phone);
     await waitFor(() => {
       expect(api.post).toHaveBeenCalledWith('/login/qr/cancel', { qr_token: 'tok-cancel-me' });
@@ -131,13 +142,33 @@ describe('QR code login', () => {
       throw new Error(`Unexpected POST ${url}`);
     });
 
-    render(<Login onLoginSuccess={vi.fn()} />);
+    render(<LoginPage onLoginSuccess={vi.fn()} />);
     await screen.findByText('保存的扫码登录会话已失效，请重新扫码或切换密码登录');
     const img = await screen.findByAltText('学习通扫码登录二维码');
     expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,RELOGIN');
 
-    fireEvent.click(screen.getByRole('tab', { name: loginLabels.passwordTab }));
+    fireEvent.click(screen.getByRole('radio', { name: loginLabels.passwordTab }));
     expect((await screen.findByLabelText(loginLabels.phone)).value).toBe('');
+  });
+
+  it('migrates legacy login to cookie-only authentication and falls back to manual login when expired', async () => {
+    localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ username: 'alice', password: 'legacy-test-password' }));
+    api.post.mockImplementation(async (_url, body) => {
+      if (body.use_cookies) throw { response: { status: 401 } };
+      return ok({ username: 'alice' });
+    });
+    const success = vi.fn();
+    render(<React.StrictMode><LoginPage onLoginSuccess={success} /></React.StrictMode>);
+    await screen.findByText('保存的登录会话不可用，请输入密码重新登录');
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post.mock.calls[0][1]).toEqual({ username: 'alice', password: '', use_cookies: true });
+    expect(localStorage.getItem(SAVED_LOGIN_KEY)).toBeNull();
+    expect(screen.getByLabelText(loginLabels.password).value).toBe('');
+    fireEvent.change(screen.getByLabelText(loginLabels.password), { target: { value: 'new-test-password' } });
+    fireEvent.click(screen.getByRole('button', { name: loginLabels.submit }));
+    await waitFor(() => expect(success).toHaveBeenCalledOnce());
+    expect(success.mock.calls[0][0]).toEqual({ username: 'alice', password: '', use_cookies: true });
+    expect(localStorage.getItem(SESSION_KEY)).not.toContain('password');
   });
 
   it('displays display_name instead of phone number or UID in top-right header for both password and QR login', async () => {

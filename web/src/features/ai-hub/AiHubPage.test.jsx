@@ -94,7 +94,7 @@ function renderHub() {
   const qc = createAppQueryClient();
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter>
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <AiHubPage />
       </MemoryRouter>
     </QueryClientProvider>,
