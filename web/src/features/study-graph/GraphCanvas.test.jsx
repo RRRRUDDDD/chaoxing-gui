@@ -96,11 +96,24 @@ describe('GraphCanvas & StudyGraphPage', () => {
     const canvas = screen.getByTestId('study-graph-canvas');
     expect(canvas.style.touchAction).toBe('none');
 
-    // Single-pointer drag pan
+    // Single-pointer drag pan: updates <g transform> via rAF during move without spamming onPanChange,
+    // then commits final pan to React state once on pointerUp
+    const rafCallbacks = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
     fireEvent.pointerDown(canvas, { pointerId: 1, clientX: 100, clientY: 100, pointerType: 'touch' });
     fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 160, clientY: 140, pointerType: 'touch' });
-    expect(onPanChange).toHaveBeenCalledWith({ x: 60, y: 40 });
+    expect(onPanChange).not.toHaveBeenCalled();
+    while (rafCallbacks.length) rafCallbacks.shift()(0);
+    expect(screen.getByTestId('graph-viewport-transform').getAttribute('transform')).toBe('translate(60, 40) scale(1)');
+
     fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 160, clientY: 140, pointerType: 'touch' });
+    expect(onPanChange).toHaveBeenCalledTimes(1);
+    expect(onPanChange).toHaveBeenCalledWith({ x: 60, y: 40 });
 
     // Two-finger pinch-to-zoom outward (distance 100 -> 150 => zoom 1 -> 1.5)
     onZoomChange.mockClear();
@@ -138,6 +151,11 @@ describe('GraphCanvas & StudyGraphPage', () => {
     expect(node2.getAttribute('data-dimmed')).toBe('false');
     expect(node3.getAttribute('data-dimmed')).toBe('true');
     expect(node3.getAttribute('opacity')).toBe('0.28');
+
+    // Keyboard accessibility: SVG nodes provide a focus-visible stroke highlight ring
+    const focusRing = node1.querySelector('[data-focus-ring="true"]');
+    expect(focusRing).toBeTruthy();
+    expect(focusRing.getAttribute('class')).toContain('group-focus-visible:opacity-100');
   });
 
   it('opens FSRS review panel with interval previews and invalidates Provider-injected queryClient on reviewGraphNode', async () => {

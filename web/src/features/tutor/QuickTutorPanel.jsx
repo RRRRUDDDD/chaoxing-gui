@@ -46,6 +46,7 @@ export function QuickTutorPanel({
   useVisualViewport({ enabled: isOpen && isMobileSheet });
 
   const textareaRef = useRef(null);
+  const focusTimerRef = useRef(null);
 
   const chat = useAgentChat({
     enabled: isOpen,
@@ -57,11 +58,29 @@ export function QuickTutorPanel({
 
   const { setDraft, setActiveId } = chat;
 
+  useEffect(() => () => {
+    if (focusTimerRef.current !== null) {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
-    if (!isOpen || !copilotContext.prefillPrompt) return;
+    if (!isOpen) {
+      if (focusTimerRef.current !== null) {
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+      return;
+    }
+    if (!copilotContext.prefillPrompt) return;
     setDraft(copilotContext.prefillPrompt);
     clearCopilotPrefill();
-    setTimeout(() => textareaRef.current?.focus(), 60);
+    if (focusTimerRef.current !== null) clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = setTimeout(() => {
+      focusTimerRef.current = null;
+      textareaRef.current?.focus();
+    }, 60);
   }, [isOpen, copilotContext.prefillPrompt, setDraft, clearCopilotPrefill]);
 
   useEffect(() => {
@@ -158,7 +177,7 @@ export function QuickTutorPanel({
         messages={chat.visibleMessages}
         pendingUserMsg={chat.pendingUserMsg}
         pendingImages={chat.pendingImages}
-        sending={chat.sending}
+        sending={chat.isCurrentSessionSending}
         liveProgress={chat.liveProgress}
         enableTools={chat.enableTools}
         autoApproveLowRisk={chat.autoApproveLowRisk}
@@ -185,9 +204,8 @@ export function QuickTutorPanel({
 
       <ChatComposer
         compact
-        draft={chat.draft}
-        onDraftChange={chat.setDraft}
-        onSubmit={() => void chat.sendMessage()}
+        externalDraft={chat.draftCommand}
+        onSubmit={(text) => void chat.sendMessage(text, { fromComposer: true })}
         onStop={chat.handleStopGeneration}
         sending={chat.sending}
         enableTools={chat.enableTools}
@@ -195,7 +213,6 @@ export function QuickTutorPanel({
         onAttachFiles={chat.handleAttachFiles}
         onRemoveImage={(id) => chat.setAttachedImages((prev) => prev.filter((item) => item.id !== id))}
         onPaste={chat.handlePaste}
-        slashMatches={chat.slashMatches}
         onSelectSlashCommand={chat.handleSelectSlashCommand}
         textareaRef={textareaRef}
       />

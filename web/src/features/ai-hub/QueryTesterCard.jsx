@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, ImagePlus, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -6,7 +6,10 @@ import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
 import { Button, FilterChip, Label, Select, Switch, Textarea } from '../../components/ui';
 import { useUiStore } from '../../stores';
+import { extractClipboardImageFiles, prepareAttachedImages } from '../tutor/imageUtils';
 import { QueryResultCard } from './QueryResultCard';
+
+const MAX_QUERY_IMAGES = 4;
 
 const QUESTION_TYPE_OPTIONS = [
   { value: 'single', label: '单选题' }, { value: 'multiple', label: '多选题' },
@@ -20,15 +23,8 @@ const SAMPLE_QUESTION = {
   type: 'single',
 };
 
-function readClipboardImages(clipboardData) {
-  const files = [];
-  for (const item of Array.from(clipboardData?.items || [])) {
-    if (item.type?.startsWith('image/')) {
-      const f = item.getAsFile();
-      if (f) files.push(f);
-    }
-  }
-  return files;
+function isAbortError(err, signal) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.cancelled);
 }
 
 /**
@@ -55,10 +51,15 @@ export function QueryTesterCard({
 
   const [prevPrefillTs, setPrevPrefillTs] = useState(null);
   const fileInputRef = useRef(null);
+  const queryAbortRef = useRef(null);
   const titleId = useId();
   const typeId = useId();
   const optionsId = useId();
   const allowLocalId = useId();
+
+  useEffect(() => () => {
+    queryAbortRef.current?.abort();
+  }, []);
 
   if (externalPrefill?._ts && externalPrefill._ts !== prevPrefillTs) {
     setPrevPrefillTs(externalPrefill._ts);
@@ -104,41 +105,49 @@ export function QueryTesterCard({
     }
   };
 
-  const appendImageFiles = (files) => {
-    Array.from(files || []).slice(0, 4).forEach((file) => {
-      if (!file.type?.startsWith('image/')) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-          setQImages((prev) => [...prev, reader.result].slice(0, 4));
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+  const appendImageFiles = async (files) => {
+    const { added, error } = await prepareAttachedImages(files, qImages, { maxImages: MAX_QUERY_IMAGES });
+    if (added.length > 0) {
+      setQImages((prev) => [...prev, ...added].slice(0, MAX_QUERY_IMAGES));
+    }
+    if (error) {
+      toast.error(error);
+    }
+    return added.length;
   };
 
   const handlePaste = (e) => {
-    const files = readClipboardImages(e.clipboardData);
+    const files = extractClipboardImageFiles(e.clipboardData);
     if (files.length > 0) {
-      appendImageFiles(files);
-      toast(`已附加 ${files.length} 张题目图片`);
+      e.preventDefault();
+      void appendImageFiles(files).then((addedCount) => {
+        if (addedCount > 0) toast(`已附加 ${addedCount} 张题目图片`);
+      });
     }
   };
 
   const executeQuery = async ({ forceAi = false } = {}) => {
     if (!qTitle.trim() || querying) return;
+    queryAbortRef.current?.abort();
+    const controller = new AbortController();
+    queryAbortRef.current = controller;
+
     setQuerying(true);
     setErrorMsg('');
     setQueryResult(null);
     try {
-      const res = await aiApi.runQuery({
-        title: qTitle.trim(),
-        options: qOptions.trim(),
-        type: qType,
-        images: qImages,
-        allowLocal: forceAi ? false : allowLocal,
-        allowAi: true,
-      });
+      const res = await aiApi.runQuery(
+        {
+          title: qTitle.trim(),
+          options: qOptions.trim(),
+          type: qType,
+          images: qImages.map((img) => img.dataUrl),
+          allowLocal: forceAi ? false : allowLocal,
+          allowAi: true,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       setQueryResult({ ...res, _usedAllowLocal: forceAi ? false : allowLocal });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.aiLogs }),
@@ -146,9 +155,14 @@ export function QueryTesterCard({
       ]);
       onQueryCompleted?.(res);
     } catch (err) {
-      setErrorMsg(err?.message || '查题执行失败');
+      if (!isAbortError(err, controller.signal)) {
+        setErrorMsg(err?.message || '查题执行失败');
+      }
     } finally {
-      setQuerying(false);
+      if (queryAbortRef.current === controller) {
+        queryAbortRef.current = null;
+        if (!controller.signal.aborted) setQuerying(false);
+      }
     }
   };
 
@@ -260,9 +274,9 @@ export function QueryTesterCard({
 
         {qImages.length > 0 && (
           <div className="flex flex-wrap gap-2 rounded-[14px] bg-app-canvas p-2.5">
-            {qImages.map((src, idx) => (
-              <div key={idx} className="relative h-16 w-16 overflow-hidden rounded-[10px] bg-surface-container-high">
-                <img src={src} alt={`题目图片 ${idx + 1}`} className="h-full w-full object-cover" />
+            {qImages.map((img, idx) => (
+              <div key={img.id || idx} className="relative h-16 w-16 overflow-hidden rounded-[10px] bg-surface-container-high">
+                <img src={img.dataUrl} alt={img.name || `题目图片 ${idx + 1}`} className="h-full w-full object-cover" />
                 <button
                   type="button"
                   onClick={() => setQImages((prev) => prev.filter((_, i) => i !== idx))}
@@ -285,7 +299,7 @@ export function QueryTesterCard({
               multiple
               className="hidden"
               onChange={(e) => {
-                appendImageFiles(e.target.files);
+                void appendImageFiles(e.target.files);
                 e.target.value = '';
               }}
             />

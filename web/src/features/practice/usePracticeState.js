@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
-import { queryKeys } from '../../app/queryClient';
+import { queryKeys, scopedQueryKeys } from '../../app/queryClient';
 import { emptyRecord, parseOptionLines } from './practiceHelpers';
+
+function isAbortError(err, signal) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.cancelled);
+}
 
 export function usePracticeState({ intent, onStatsChanged, onToast }) {
   const queryClient = useQueryClient();
-  const [folders, setFolders] = useState([]);
   const [folderId, setFolderId] = useState(() => (intent?.folderId !== undefined ? String(intent.folderId) : '-1'));
   const [mode, setMode] = useState(() => intent?.mode || 'smart');
   const [qType, setQType] = useState(() => intent?.questionType || 'all');
@@ -17,7 +20,8 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
   const [queue, setQueue] = useState([]);
   const [index, setIndex] = useState(0);
   const [records, setRecords] = useState({});
-  const [loading, setLoading] = useState(false);
+  const [manualLoading, setManualLoading] = useState(false);
+  const [settledQueueKey, setSettledQueueKey] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [explaining, setExplaining] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(false);
@@ -28,12 +32,70 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
   const [fixExplanation, setFixExplanation] = useState('');
   const [savingFix, setSavingFix] = useState(false);
 
-  const [history, setHistory] = useState({ total: 0, correct: 0, accuracy: 0, items: [] });
-  const [graphNodesByQid, setGraphNodesByQid] = useState(() => new Map());
-  const [allGraphNodes, setAllGraphNodes] = useState([]);
+  const [extraLinkedNodesByQid, setExtraLinkedNodesByQid] = useState(() => new Map());
   const [linkingNodeId, setLinkingNodeId] = useState(null);
 
   const autoAdvanceTimerRef = useRef(null);
+  const queueAbortRef = useRef(null);
+  const submitAbortRef = useRef(null);
+  const explainAbortRef = useRef(null);
+
+  const foldersQuery = useQuery({
+    queryKey: queryKeys.aiFolders,
+    queryFn: () => aiApi.listFolders(),
+  });
+
+  const historyQuery = useQuery({
+    queryKey: scopedQueryKeys.aiPracticeHistory(40),
+    queryFn: () => aiApi.getPracticeHistory(40),
+  });
+
+  const canQueryGraph = typeof aiApi.listSubjects === 'function' && typeof aiApi.getStudyGraph === 'function';
+  const subjectsQuery = useQuery({
+    queryKey: queryKeys.aiSubjects,
+    queryFn: () => aiApi.listSubjects(),
+    enabled: canQueryGraph,
+  });
+
+  const subjectIds = useMemo(
+    () => (subjectsQuery.data?.items || []).slice(0, 8).map((s) => s.id),
+    [subjectsQuery.data],
+  );
+
+  const graphIndexQuery = useQuery({
+    queryKey: [...queryKeys.aiStudyGraph, 'practice-index', subjectIds.join(',')],
+    queryFn: async () => {
+      const graphs = await Promise.all(
+        subjectIds.map((sid) => aiApi.getStudyGraph(sid).catch(() => null)),
+      );
+      const map = new Map();
+      const flat = [];
+      for (const g of graphs) {
+        if (!g?.nodes) continue;
+        const subjectId = g.subject?.id;
+        const subjectName = g.subject?.name || '';
+        for (const node of g.nodes) {
+          const info = { nodeId: node.id, nodeName: node.name, subjectId, subjectName, retention: node.retention ?? 0 };
+          flat.push(info);
+          for (const q of node.questions || []) {
+            if (!map.has(q.id)) map.set(q.id, []);
+            map.get(q.id).push(info);
+          }
+        }
+      }
+      return { map, flat };
+    },
+    enabled: canQueryGraph && subjectIds.length > 0,
+    staleTime: 60_000,
+  });
+
+  const folders = useMemo(() => foldersQuery.data?.items || [], [foldersQuery.data]);
+  const history = useMemo(
+    () => historyQuery.data || { total: 0, correct: 0, accuracy: 0, items: [] },
+    [historyQuery.data],
+  );
+  const graphNodesByQid = graphIndexQuery.data?.map ?? null;
+  const allGraphNodes = useMemo(() => graphIndexQuery.data?.flat || [], [graphIndexQuery.data]);
 
   const notify = useCallback((message, type = 'info') => {
     if (onToast) onToast(message, type);
@@ -49,7 +111,12 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
     }
   }, []);
 
-  useEffect(() => () => cancelAutoAdvance(), [cancelAutoAdvance]);
+  useEffect(() => () => {
+    cancelAutoAdvance();
+    queueAbortRef.current?.abort();
+    submitAbortRef.current?.abort();
+    explainAbortRef.current?.abort();
+  }, [cancelAutoAdvance]);
 
   const applyRouteState = useCallback((state) => {
     if (!state || typeof state !== 'object') return;
@@ -62,88 +129,82 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
     }
   }, []);
 
-  const loadHistory = useCallback(async () => {
-    const res = await aiApi.getPracticeHistory(40);
-    setHistory(res || { total: 0, correct: 0, accuracy: 0, items: [] });
-  }, []);
+  const queueFilterKey = useMemo(
+    () => JSON.stringify([folderId, qType, mode, linkedFilterIds || null]),
+    [folderId, qType, mode, linkedFilterIds],
+  );
+  const loading = manualLoading || settledQueueKey !== queueFilterKey;
 
-  const loadQueue = useCallback(async () => {
-    cancelAutoAdvance();
-    setLoading(true);
-    setErrorMsg('');
-    setShowCorrection(false);
-    try {
-      const res = await aiApi.getPracticeQueue({
+  const fetchPracticeQueue = useCallback(async (signal, filterKey) => {
+    const res = await aiApi.getPracticeQueue(
+      {
         folderId: Number(folderId) >= 0 ? Number(folderId) : null,
         questionType: qType,
         mode,
         limit: 30,
-      });
-      let items = res?.items || [];
-      if (linkedFilterIds?.length) {
-        const idSet = new Set(linkedFilterIds);
-        const matched = items.filter((q) => idSet.has(q.id));
-        if (matched.length > 0) items = matched;
-      }
-      setQueue(items);
-      setIndex(0);
-      setRecords({});
-    } catch (err) {
-      setErrorMsg(err?.message || '加载练习队列失败');
-    } finally {
-      setLoading(false);
+      },
+      { signal },
+    );
+    if (signal.aborted) return;
+    let items = res?.items || [];
+    if (linkedFilterIds?.length) {
+      const idSet = new Set(linkedFilterIds);
+      const matched = items.filter((q) => idSet.has(q.id));
+      if (matched.length > 0) items = matched;
     }
-  }, [folderId, qType, mode, linkedFilterIds, cancelAutoAdvance]);
+    setShowCorrection(false);
+    setQueue(items);
+    setIndex(0);
+    setRecords({});
+    setErrorMsg('');
+    setSettledQueueKey(filterKey);
+  }, [folderId, qType, mode, linkedFilterIds]);
 
-  useEffect(() => {
-    let cancelled = false;
-    aiApi.listFolders().then((r) => { if (!cancelled) setFolders(r?.items || []); }).catch(() => {});
-    aiApi.getPracticeHistory(40).then((res) => {
-      if (!cancelled) setHistory(res || { total: 0, correct: 0, accuracy: 0, items: [] });
-    }).catch(() => {});
-    if (typeof aiApi.listSubjects === 'function' && typeof aiApi.getStudyGraph === 'function') {
-      aiApi.listSubjects()
-        .then((subRes) => {
-          const subjects = subRes?.items || [];
-          if (!subjects.length) return [];
-          return Promise.all(subjects.slice(0, 8).map((s) => aiApi.getStudyGraph(s.id).catch(() => null)));
-        })
-        .then((graphs) => {
-          if (cancelled || !Array.isArray(graphs)) return;
-          const map = new Map();
-          const flat = [];
-          for (const g of graphs) {
-            if (!g?.nodes) continue;
-            const subjectId = g.subject?.id;
-            const subjectName = g.subject?.name || '';
-            for (const node of g.nodes) {
-              const info = { nodeId: node.id, nodeName: node.name, subjectId, subjectName, retention: node.retention ?? 0 };
-              flat.push(info);
-              for (const q of node.questions || []) {
-                if (!map.has(q.id)) map.set(q.id, []);
-                map.get(q.id).push(info);
-              }
-            }
-          }
-          setGraphNodesByQid(map);
-          setAllGraphNodes(flat);
-        })
-        .catch(() => {});
-    }
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
+  const loadQueue = useCallback(async () => {
     cancelAutoAdvance();
-    aiApi.getPracticeQueue({
-      folderId: Number(folderId) >= 0 ? Number(folderId) : null,
-      questionType: qType,
-      mode,
-      limit: 30,
-    })
+    queueAbortRef.current?.abort();
+    submitAbortRef.current?.abort();
+    explainAbortRef.current?.abort();
+    const controller = new AbortController();
+    queueAbortRef.current = controller;
+
+    setManualLoading(true);
+    setErrorMsg('');
+    setShowCorrection(false);
+    try {
+      await fetchPracticeQueue(controller.signal, queueFilterKey);
+    } catch (err) {
+      if (!isAbortError(err, controller.signal)) {
+        setErrorMsg(err?.message || '加载练习队列失败');
+        setSettledQueueKey(queueFilterKey);
+      }
+    } finally {
+      if (queueAbortRef.current === controller) {
+        queueAbortRef.current = null;
+        if (!controller.signal.aborted) setManualLoading(false);
+      }
+    }
+  }, [cancelAutoAdvance, fetchPracticeQueue, queueFilterKey]);
+
+  useEffect(() => {
+    cancelAutoAdvance();
+    queueAbortRef.current?.abort();
+    submitAbortRef.current?.abort();
+    explainAbortRef.current?.abort();
+    const controller = new AbortController();
+    queueAbortRef.current = controller;
+
+    aiApi.getPracticeQueue(
+      {
+        folderId: Number(folderId) >= 0 ? Number(folderId) : null,
+        questionType: qType,
+        mode,
+        limit: 30,
+      },
+      { signal: controller.signal },
+    )
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         let items = res?.items || [];
         if (linkedFilterIds?.length) {
           const idSet = new Set(linkedFilterIds);
@@ -155,18 +216,28 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
         setIndex(0);
         setRecords({});
         setErrorMsg('');
+        setSettledQueueKey(queueFilterKey);
       })
       .catch((err) => {
-        if (!cancelled) setErrorMsg(err?.message || '加载练习队列失败');
+        if (!isAbortError(err, controller.signal)) {
+          setErrorMsg(err?.message || '加载练习队列失败');
+          setSettledQueueKey(queueFilterKey);
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (queueAbortRef.current === controller) {
+          queueAbortRef.current = null;
+        }
       });
-    return () => { cancelled = true; };
-  }, [folderId, qType, mode, linkedFilterIds, cancelAutoAdvance]);
+
+    return () => {
+      controller.abort();
+    };
+  }, [folderId, qType, mode, linkedFilterIds, queueFilterKey, cancelAutoAdvance]);
 
   const current = queue[index] || null;
-  const currentRec = records[index] || emptyRecord();
+  const currentQid = current?.id ?? null;
+  const currentRec = currentQid != null ? (records[currentQid] || emptyRecord()) : emptyRecord();
   const optionLines = useMemo(() => parseOptionLines(current?.options), [current]);
   const isMultiple = current?.questionType === 'multiple';
   const isJudgement = current?.questionType === 'judgement';
@@ -179,13 +250,18 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
     return currentRec.textAnswer.trim();
   }, [isJudgement, hasChoices, isMultiple, currentRec]);
 
-  const updateCurrentRec = useCallback((updater) => {
+  const updateRecordById = useCallback((qid, updater) => {
+    if (qid == null) return;
     setRecords((prev) => {
-      const base = prev[index] || emptyRecord();
+      const base = prev[qid] || emptyRecord();
       const next = typeof updater === 'function' ? updater(base) : { ...base, ...updater };
-      return { ...prev, [index]: next };
+      return { ...prev, [qid]: next };
     });
-  }, [index]);
+  }, []);
+
+  const updateCurrentRec = useCallback((updater) => {
+    updateRecordById(currentQid, updater);
+  }, [currentQid, updateRecordById]);
 
   const sessionScore = useMemo(() => {
     let correct = 0;
@@ -218,61 +294,87 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
 
   const handleSubmit = useCallback(async () => {
     if (!current || submitting || currentRec.submitted || !currentUserAnswer) return;
+    const targetQid = current.id;
+    const targetIndex = index;
+    submitAbortRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
+
     setSubmitting(true);
     setErrorMsg('');
     try {
-      const res = await aiApi.submitPractice({ questionId: current.id, userAnswer: currentUserAnswer });
-      updateCurrentRec({ submitted: res });
-      void loadHistory().catch(() => {});
+      const res = await aiApi.submitPractice(
+        { questionId: targetQid, userAnswer: currentUserAnswer },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      updateRecordById(targetQid, { submitted: res });
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiPracticeHistory });
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
       onStatsChanged?.();
-      if (autoAdvance && res.isCorrect && index + 1 < queue.length) {
+      if (autoAdvance && res.isCorrect && targetIndex + 1 < queue.length) {
         cancelAutoAdvance();
         autoAdvanceTimerRef.current = setTimeout(() => {
-          setIndex((i) => (i + 1 < queue.length ? i + 1 : i));
+          setIndex((i) => (i === targetIndex && i + 1 < queue.length ? i + 1 : i));
         }, 900);
       }
     } catch (err) {
-      setErrorMsg(err?.message || '提交答案失败');
+      if (!isAbortError(err, controller.signal)) {
+        setErrorMsg(err?.message || '提交答案失败');
+      }
     } finally {
-      setSubmitting(false);
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+        setSubmitting(false);
+      }
     }
-  }, [current, submitting, currentRec.submitted, currentUserAnswer, updateCurrentRec, loadHistory, queryClient, onStatsChanged, autoAdvance, index, queue.length, cancelAutoAdvance]);
+  }, [current, submitting, currentRec.submitted, currentUserAnswer, index, updateRecordById, queryClient, onStatsChanged, autoAdvance, queue.length, cancelAutoAdvance]);
 
   const handleExplain = useCallback(async () => {
     if (!current || explaining) return;
+    const targetQid = current.id;
     cancelAutoAdvance();
+    explainAbortRef.current?.abort();
+    const controller = new AbortController();
+    explainAbortRef.current = controller;
+
     setExplaining(true);
     setErrorMsg('');
     try {
-      const res = await aiApi.explainQuestion(current.id, currentUserAnswer);
-      updateCurrentRec({ aiExplain: res.explanation || '' });
+      const res = await aiApi.explainQuestion(targetQid, currentUserAnswer, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      updateRecordById(targetQid, { aiExplain: res.explanation || '' });
     } catch (err) {
-      setErrorMsg(err?.message || 'AI 解析失败');
+      if (!isAbortError(err, controller.signal)) {
+        setErrorMsg(err?.message || 'AI 解析失败');
+      }
     } finally {
-      setExplaining(false);
+      if (explainAbortRef.current === controller) {
+        explainAbortRef.current = null;
+        setExplaining(false);
+      }
     }
-  }, [current, explaining, currentUserAnswer, updateCurrentRec, cancelAutoAdvance]);
+  }, [current, explaining, currentUserAnswer, updateRecordById, cancelAutoAdvance]);
 
   const handleSaveFix = async (e) => {
     e.preventDefault();
     if (!current || !fixAnswer.trim() || savingFix) return;
+    const targetQid = current.id;
     setSavingFix(true);
     try {
       await aiApi.setCorrection({
-        id: current.id,
+        id: targetQid,
         pending: false,
         answer: fixAnswer.trim(),
         explanation: fixExplanation.trim(),
       });
       setQueue((prev) => prev.map((q) => (
-        q.id === current.id
+        q.id === targetQid
           ? { ...q, answer: fixAnswer.trim(), explanation: fixExplanation.trim(), isPendingCorrection: false }
           : q
       )));
       if (currentRec.submitted) {
-        updateCurrentRec((rec) => ({
+        updateRecordById(targetQid, (rec) => ({
           ...rec,
           submitted: { ...rec.submitted, correctAnswer: fixAnswer.trim(), explanation: fixExplanation.trim() },
         }));
@@ -291,10 +393,11 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
 
   const handleMarkPendingOnly = async () => {
     if (!current || savingFix) return;
+    const targetQid = current.id;
     setSavingFix(true);
     try {
-      await aiApi.setCorrection({ id: current.id, pending: true });
-      setQueue((prev) => prev.map((q) => (q.id === current.id ? { ...q, isPendingCorrection: true } : q)));
+      await aiApi.setCorrection({ id: targetQid, pending: true });
+      setQueue((prev) => prev.map((q) => (q.id === targetQid ? { ...q, isPendingCorrection: true } : q)));
       setShowCorrection(false);
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiQuestions });
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
@@ -309,14 +412,15 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
 
   const handleLinkNode = async (nodeInfo) => {
     if (!current) return;
+    const targetQid = current.id;
     setLinkingNodeId(nodeInfo.nodeId);
     try {
-      await aiApi.linkQuestionNode({ questionId: current.id, nodeId: nodeInfo.nodeId, unlink: false });
-      setGraphNodesByQid((prev) => {
+      await aiApi.linkQuestionNode({ questionId: targetQid, nodeId: nodeInfo.nodeId, unlink: false });
+      setExtraLinkedNodesByQid((prev) => {
         const next = new Map(prev);
-        const existing = next.get(current.id) || [];
+        const existing = next.get(targetQid) || [];
         if (!existing.some((n) => n.nodeId === nodeInfo.nodeId)) {
-          next.set(current.id, [...existing, nodeInfo]);
+          next.set(targetQid, [...existing, nodeInfo]);
         }
         return next;
       });
@@ -329,6 +433,15 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
     }
   };
 
+  const currentLinkedNodes = useMemo(() => {
+    if (currentQid == null) return [];
+    const base = graphNodesByQid?.get(currentQid) || [];
+    const extra = extraLinkedNodesByQid.get(currentQid) || [];
+    if (!extra.length) return base;
+    const seen = new Set(base.map((n) => n.nodeId));
+    return [...base, ...extra.filter((n) => !seen.has(n.nodeId))];
+  }, [currentQid, graphNodesByQid, extraLinkedNodesByQid]);
+
   return {
     folders, folderId, setFolderId, mode, setMode, qType, setQType,
     linkedFilterIds, setLinkedFilterIds, linkedNodeTitle, setLinkedNodeTitle,
@@ -339,7 +452,7 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
     history, allGraphNodes, linkingNodeId,
     current, currentRec, optionLines, isMultiple, isJudgement, hasChoices,
     currentUserAnswer, sessionScore,
-    currentLinkedNodes: current ? (graphNodesByQid.get(current.id) || []) : [],
+    currentLinkedNodes,
     cancelAutoAdvance, applyRouteState, loadQueue, updateCurrentRec,
     goToIndex, handlePrev, handleNext, handleSubmit, handleExplain,
     handleSaveFix, handleMarkPendingOnly, handleLinkNode,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useBlocker } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import api from '../../api/axios';
@@ -8,6 +9,25 @@ import { useKeyboardShortcut } from '../../hooks';
 import { restoreSettings, updateTikuSettings } from '../../lib/courseSelection';
 import { useUiStore } from '../../stores';
 import { countChangedFields } from './settingsHelpers';
+
+export function shouldBlockSettingsLeave({ isDirty, currentPathname, nextPathname }) {
+  if (!isDirty) return false;
+  if (!nextPathname || nextPathname === currentPathname) return false;
+  return !String(nextPathname).startsWith('/settings');
+}
+
+export function useDataRouterSettingsBlocker(isDirty) {
+  return useBlocker(
+    useCallback(
+      ({ currentLocation, nextLocation }) => shouldBlockSettingsLeave({
+        isDirty,
+        currentPathname: currentLocation?.pathname,
+        nextPathname: nextLocation?.pathname,
+      }),
+      [isDirty],
+    ),
+  );
+}
 
 function extractErrorMessage(reason, fallback) {
   if (!reason) return fallback;
@@ -138,6 +158,37 @@ export function useSettingsDraft() {
     });
     setSaveErrors((prev) => (prev.ai ? { ...prev, ai: null } : prev));
   }, [aiBase]);
+
+  /**
+   * Sync already-persisted AI engine fields (e.g. Local OCS server toggle/token)
+   * directly into the Query baseline without marking the draft dirty.
+   */
+  const syncPersistedAiEngine = useCallback((enginePatch) => {
+    if (!enginePatch || typeof enginePatch !== 'object') return;
+    queryClient.setQueryData(queryKeys.aiConfig, (old) => {
+      if (!old?.config) return old;
+      return {
+        ...old,
+        config: {
+          ...old.config,
+          engine: {
+            ...(old.config.engine || {}),
+            ...enginePatch,
+          },
+        },
+      };
+    });
+    setAiOverride((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        engine: {
+          ...(prev.engine || {}),
+          ...enginePatch,
+        },
+      };
+    });
+  }, [queryClient]);
 
   const syncCooperation = useCallback((patch) => {
     if (patch.enabled !== undefined) updateTiku('ai_enabled', Boolean(patch.enabled));
@@ -293,6 +344,7 @@ export function useSettingsDraft() {
     updateChaoxing,
     updateTiku,
     updateAi,
+    syncPersistedAiEngine,
     syncCooperation,
     setFieldValidity,
     saveAll: () => saveDomains(),

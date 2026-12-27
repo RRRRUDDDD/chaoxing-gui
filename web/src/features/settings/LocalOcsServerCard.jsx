@@ -18,7 +18,7 @@ import { generateLocalServerToken, isRemoteOrMobileOcsHost } from './settingsHel
  * - One-click Copy for OCS AnswererWrapper JSON (`ocsConfigJson`)
  * - Remote / mobile host warning banner when accessed outside local desktop
  */
-export function LocalOcsServerCard({ aiDraft, isCompact, onUpdateAi }) {
+export function LocalOcsServerCard({ aiDraft, isCompact, onUpdateAi, onSyncPersistedEngine }) {
   const queryClient = useQueryClient();
   const [showToken, setShowToken] = useState(false);
   const [showJson, setShowJson] = useState(false);
@@ -46,16 +46,26 @@ export function LocalOcsServerCard({ aiDraft, isCompact, onUpdateAi }) {
       if (nextToken !== undefined) payload.token = nextToken;
       const nextStatus = await aiApi.toggleServer(payload);
       queryClient.setQueryData(queryKeys.aiServerStatus, nextStatus);
+      const persistedEnginePatch = {
+        localServerEnabled: Boolean(nextStatus?.running),
+        localServerPort: Number(nextStatus?.port || payload.port),
+        ...(nextToken !== undefined ? { localServerToken: nextToken } : {}),
+      };
+      if (typeof onSyncPersistedEngine === 'function') {
+        onSyncPersistedEngine(persistedEnginePatch);
+      } else {
+        queryClient.setQueryData(queryKeys.aiConfig, (old) => {
+          if (!old?.config) return old;
+          return {
+            ...old,
+            config: {
+              ...old.config,
+              engine: { ...(old.config.engine || {}), ...persistedEnginePatch },
+            },
+          };
+        });
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiConfig });
-      onUpdateAi((prev) => ({
-        ...prev,
-        engine: {
-          ...(prev.engine || {}),
-          localServerEnabled: Boolean(nextStatus?.running),
-          localServerPort: Number(nextStatus?.port || payload.port),
-          ...(nextToken !== undefined ? { localServerToken: nextToken } : {}),
-        },
-      }));
       if (nextStatus?.error) {
         toast.error(`本地 OCS 服务异常：${nextStatus.error}`);
       } else if (successText) {

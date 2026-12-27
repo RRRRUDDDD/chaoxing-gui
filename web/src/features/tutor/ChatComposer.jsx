@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ImagePlus, Send, Square, X } from 'lucide-react';
 import { Button } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { MAX_ATTACHED_IMAGES } from './imageUtils';
 import { SlashCommandMenu } from './SlashCommandMenu';
+import { matchSlashCommands } from './tutorHelpers';
 
 function supportsFieldSizing() {
   return (
@@ -21,8 +22,9 @@ function supportsFieldSizing() {
  * - Desktop shortcut hints automatically hidden on mobile (`hidden sm:flex`)
  */
 export function ChatComposer({
-  draft,
+  draft: controlledDraft,
   onDraftChange,
+  externalDraft = null,
   onSubmit,
   onStop,
   sending = false,
@@ -31,7 +33,7 @@ export function ChatComposer({
   onAttachFiles,
   onRemoveImage,
   onPaste,
-  slashMatches = [],
+  slashMatches: slashMatchesProp,
   onSelectSlashCommand,
   textareaRef: externalTextareaRef,
   compact = false,
@@ -41,13 +43,42 @@ export function ChatComposer({
   const internalTextareaRef = useRef(null);
   const textareaRef = externalTextareaRef || internalTextareaRef;
   const fileInputRef = useRef(null);
+  const [localDraft, setLocalDraft] = useState(() => (
+    externalDraft?.text ? String(externalDraft.text) : ''
+  ));
+  const [appliedExternalSeq, setAppliedExternalSeq] = useState(() => externalDraft?.seq ?? 0);
   const [isDragging, setIsDragging] = useState(false);
   const [activeSlashIdx, setActiveSlashIdx] = useState(0);
+
+  const isControlled = controlledDraft !== undefined && typeof onDraftChange === 'function';
+  if (!isControlled && externalDraft && externalDraft.seq !== appliedExternalSeq) {
+    setAppliedExternalSeq(externalDraft.seq);
+    setLocalDraft(String(externalDraft.text ?? ''));
+    setActiveSlashIdx(0);
+  }
+
+  const draft = isControlled ? controlledDraft : localDraft;
+  const setDraftValue = (nextValue) => {
+    if (isControlled) onDraftChange(nextValue);
+    else setLocalDraft(nextValue);
+  };
+
+  const slashMatches = useMemo(
+    () => (Array.isArray(slashMatchesProp) ? slashMatchesProp : matchSlashCommands(draft)),
+    [slashMatchesProp, draft],
+  );
 
   const canAttachMore = attachedImages.length < MAX_ATTACHED_IMAGES;
   const canSend = Boolean(String(draft || '').trim() || attachedImages.length > 0);
   const showSlashMenu = !sending && Array.isArray(slashMatches) && slashMatches.length > 0;
   const safeSlashIdx = showSlashMenu ? Math.min(activeSlashIdx, slashMatches.length - 1) : 0;
+
+  const submitCurrentDraft = () => {
+    if (!canSend || sending) return;
+    const text = draft;
+    if (!isControlled) setLocalDraft('');
+    onSubmit?.(text);
+  };
 
   const resolvedPlaceholder = placeholder || (
     enableTools
@@ -67,9 +98,9 @@ export function ChatComposer({
   const handleToggleSlashTrigger = () => {
     if (sending) return;
     if (draft.trim() === '/') {
-      onDraftChange('');
+      setDraftValue('');
     } else if (!draft.startsWith('/')) {
-      onDraftChange('/');
+      setDraftValue('/');
       setActiveSlashIdx(0);
     }
     textareaRef.current?.focus();
@@ -90,7 +121,7 @@ export function ChatComposer({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (draft.startsWith('/')) onDraftChange('');
+        if (draft.startsWith('/')) setDraftValue('');
         return;
       }
     }
@@ -103,11 +134,12 @@ export function ChatComposer({
       if (showSlashMenu) {
         const picked = slashMatches[safeSlashIdx];
         if (picked && (slashMatches.length === 1 || draft.trim().toLowerCase() === picked.cmd)) {
+          if (!isControlled) setLocalDraft('');
           onSelectSlashCommand?.(picked, { autoSend: true });
           return;
         }
       }
-      onSubmit?.();
+      submitCurrentDraft();
     }
   };
 
@@ -137,7 +169,7 @@ export function ChatComposer({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSubmit?.();
+        submitCurrentDraft();
       }}
       className={cn(
         'shrink-0 bg-app-canvas pb-safe',
@@ -150,7 +182,10 @@ export function ChatComposer({
             items={slashMatches}
             activeIndex={safeSlashIdx}
             onHoverIndex={setActiveSlashIdx}
-            onSelect={(item) => onSelectSlashCommand?.(item, { autoSend: true })}
+            onSelect={(item) => {
+              if (!isControlled) setLocalDraft('');
+              onSelectSlashCommand?.(item, { autoSend: true });
+            }}
           />
         )}
 
@@ -250,7 +285,7 @@ export function ChatComposer({
               rows={1}
               value={draft}
               onChange={(e) => {
-                onDraftChange(e.target.value);
+                setDraftValue(e.target.value);
                 setActiveSlashIdx(0);
               }}
               onKeyDown={handleKeyDown}

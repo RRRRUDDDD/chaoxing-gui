@@ -17,6 +17,7 @@ export function EngineSection({
   isCompact,
   onUpdateTiku,
   onUpdateAi,
+  onSyncPersistedEngine,
   onSyncCooperation,
   onFieldValidity,
 }) {
@@ -192,7 +193,12 @@ export function EngineSection({
 
       <WebSearchCard aiDraft={aiDraft} searchProviders={searchProviders} onUpdateAi={onUpdateAi} />
 
-      <LocalOcsServerCard aiDraft={aiDraft} isCompact={isCompact} onUpdateAi={onUpdateAi} />
+      <LocalOcsServerCard
+        aiDraft={aiDraft}
+        isCompact={isCompact}
+        onUpdateAi={onUpdateAi}
+        onSyncPersistedEngine={onSyncPersistedEngine}
+      />
     </div>
   );
 }

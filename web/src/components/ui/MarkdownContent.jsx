@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Check } from 'lucide-react';
 import { CopyButton } from './CopyButton';
 import { cn } from '../../lib/utils';
@@ -141,7 +142,7 @@ function splitTableRow(line) {
  * Lightweight, zero-dependency, XSS-safe Markdown renderer (pure JSX, no dangerouslySetInnerHTML).
  * Supports GFM tables (with alignment), task lists, blockquotes, and fenced code blocks with CopyButton.
  */
-export function MarkdownContent({ content, className = '', compact = false }) {
+export const MarkdownContent = memo(function MarkdownContent({ content, className = '', compact = false }) {
   const raw = String(content || '');
   if (!raw.trim()) return null;
 
@@ -394,6 +395,6 @@ export function MarkdownContent({ content, className = '', compact = false }) {
       })}
     </div>
   );
-}
+});
 
 export default MarkdownContent;

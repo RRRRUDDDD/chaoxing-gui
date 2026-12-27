@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import {
   BookmarkPlus,
   ChevronDown,
@@ -12,6 +12,170 @@ import { Button, CopyButton, MarkdownContent } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { AgentLiveProgressCard, AgentToolTimeline } from './AgentToolTimeline';
 
+const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 48;
+
+const UserMessageItem = memo(function UserMessageItem({
+  msg,
+  idx,
+  compact,
+  isEditingThis,
+  editingMsgText,
+  sending,
+  onEditingMsgTextChange,
+  onStartEditMessage,
+  onCancelEditMessage,
+  onSubmitEditMessage,
+  onDeleteMessage,
+}) {
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div
+        className={cn(
+          'rounded-[20px] bg-primary-container px-4 py-3 text-on-primary-container',
+          compact ? 'max-w-[90%] text-[13.5px]' : 'max-w-[82%] text-[14.5px]',
+        )}
+      >
+        {isEditingThis ? (
+          <div className="w-64 space-y-2.5 sm:w-96">
+            <label htmlFor={`edit-msg-${idx}`} className="sr-only">
+              编辑提问内容
+            </label>
+            <textarea
+              id={`edit-msg-${idx}`}
+              rows={3}
+              value={editingMsgText}
+              onChange={(e) => onEditingMsgTextChange?.(e.target.value)}
+              className="w-full rounded-[12px] border border-outline-variant bg-app-canvas px-3 py-2 text-base text-on-surface focus:border-primary focus:outline-none sm:text-sm"
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="text" size="sm" onClick={onCancelEditMessage}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="filled"
+                size="sm"
+                disabled={!editingMsgText.trim() || sending}
+                onClick={onSubmitEditMessage}
+              >
+                保存并重发
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {msg.imageCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-app-canvas/60 px-2.5 py-0.5 text-[11px] font-medium text-on-primary-container tnum">
+                <ImagePlus className="h-3 w-3" aria-hidden="true" />
+                <span>附带 {msg.imageCount} 张图片</span>
+              </span>
+            )}
+            <p className="select-text whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+          </div>
+        )}
+      </div>
+
+      {!isEditingThis && !sending && (
+        <div className="flex items-center gap-1 pr-1">
+          <button
+            type="button"
+            onClick={() => onStartEditMessage?.(idx, msg.content)}
+            className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs text-on-surface-variant hover:text-on-surface"
+          >
+            <Pencil className="h-3 w-3" aria-hidden="true" />
+            <span>编辑重发</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void onDeleteMessage?.(idx)}
+            className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs text-on-surface-variant hover:text-error"
+          >
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            <span>删除</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const AssistantMessageItem = memo(function AssistantMessageItem({
+  msg,
+  compact,
+  isLastAssistant,
+  prevUser,
+  sending,
+  onNavigate,
+  onReviewNode,
+  onRegenerate,
+  onOpenSaveToBank,
+}) {
+  return (
+    <article className="w-full space-y-2.5 py-1 text-on-surface">
+      {msg.toolCalls?.length > 0 && (
+        <AgentToolTimeline
+          toolCalls={msg.toolCalls}
+          onNavigate={onNavigate}
+          onReviewNode={onReviewNode}
+        />
+      )}
+
+      {msg.reasoning && (
+        <details className="group rounded-[14px] bg-app-card-tonal px-3.5 py-2.5 text-xs text-on-surface-variant">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-on-surface">
+            <span>查看深度思考过程</span>
+            <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <p className="select-text mt-2 whitespace-pre-wrap leading-relaxed">{msg.reasoning}</p>
+        </details>
+      )}
+
+      <div className="select-text">
+        <MarkdownContent content={msg.content} compact={compact} />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-on-surface-variant">
+        <span
+          className="tnum"
+          title={
+            msg.usage?.totalTokens > 0
+              ? `输入 ${msg.usage.promptTokens || 0} / 输出 ${msg.usage.completionTokens || 0} / 合计 ${msg.usage.totalTokens} tokens`
+              : undefined
+          }
+        >
+          {msg.modelName || 'AI 助手'}
+          {msg.durationMs ? ` · ${(msg.durationMs / 1000).toFixed(1)}s` : ''}
+          {msg.usage?.totalTokens > 0 ? ` · ${Number(msg.usage.totalTokens).toLocaleString()} tokens` : ''}
+        </span>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <CopyButton text={msg.content} label="复制" size="xs" />
+          {isLastAssistant && !sending && (
+            <button
+              type="button"
+              onClick={() => onRegenerate?.(prevUser)}
+              className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-on-surface-variant hover:text-on-surface"
+            >
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <span>重新生成</span>
+            </button>
+          )}
+          {prevUser && (
+            <button
+              type="button"
+              onClick={() => onOpenSaveToBank?.(prevUser, msg.content)}
+              className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-primary"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>存入题库</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+});
+
 /**
  * NotebookLM frameless document-grade message reading stream:
  * - Centered max-w-[780px] reading column
@@ -20,7 +184,7 @@ import { AgentLiveProgressCard, AgentToolTimeline } from './AgentToolTimeline';
  *   collapsible thinking stream, tool timeline, regenerate / save-to-bank / edit / delete
  * - Always-visible actions for touch/mobile accessibility (never hover-only)
  */
-export function ChatMessageList({
+export const ChatMessageList = memo(function ChatMessageList({
   activeSession = null,
   messages = [],
   pendingUserMsg = '',
@@ -47,16 +211,41 @@ export function ChatMessageList({
   onSelectQuickPrompt,
   compact = false,
 }) {
+  const scrollContainerRef = useRef(null);
   const endRef = useRef(null);
+  const isNearBottomRef = useRef(true);
+
+  const handleScroll = useCallback((event) => {
+    const el = event.currentTarget;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
+  }, []);
 
   useEffect(() => {
+    // Switching sessions resets auto-follow to bottom.
+    isNearBottomRef.current = true;
+  }, [activeSession?.id]);
+
+  useEffect(() => {
+    if (pendingUserMsg) {
+      isNearBottomRef.current = true;
+    }
+  }, [pendingUserMsg]);
+
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
     endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
   }, [messages.length, pendingUserMsg, liveProgress?.toolCalls?.length, liveProgress?.streamContent]);
 
   const isEmpty = messages.length === 0 && !pendingUserMsg;
 
   return (
-    <div className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', compact ? 'px-4 py-4' : 'px-4 py-5 sm:px-6')}>
+    <div
+      ref={scrollContainerRef}
+      onScroll={handleScroll}
+      data-testid="chat-message-scroll"
+      className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', compact ? 'px-4 py-4' : 'px-4 py-5 sm:px-6')}
+    >
       <div className={cn('mx-auto flex min-h-full w-full flex-col', compact ? 'max-w-full space-y-5' : 'max-w-[780px] space-y-6')}>
         {activeSession?.summary && (
           <details className="group rounded-[14px] bg-app-card-tonal px-4 py-2.5 text-xs text-on-surface-variant">
@@ -119,140 +308,36 @@ export function ChatMessageList({
 
               if (isUser) {
                 return (
-                  <div key={idx} className="flex flex-col items-end gap-1">
-                    <div
-                      className={cn(
-                        'rounded-[20px] bg-primary-container px-4 py-3 text-on-primary-container',
-                        compact ? 'max-w-[90%] text-[13.5px]' : 'max-w-[82%] text-[14.5px]',
-                      )}
-                    >
-                      {isEditingThis ? (
-                        <div className="w-64 space-y-2.5 sm:w-96">
-                          <label htmlFor={`edit-msg-${idx}`} className="sr-only">
-                            编辑提问内容
-                          </label>
-                          <textarea
-                            id={`edit-msg-${idx}`}
-                            rows={3}
-                            value={editingMsgText}
-                            onChange={(e) => onEditingMsgTextChange?.(e.target.value)}
-                            className="w-full rounded-[12px] border border-outline-variant bg-app-canvas px-3 py-2 text-base text-on-surface focus:border-primary focus:outline-none sm:text-sm"
-                          />
-                          <div className="flex justify-end gap-2">
-                            <Button type="button" variant="text" size="sm" onClick={onCancelEditMessage}>
-                              取消
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="filled"
-                              size="sm"
-                              disabled={!editingMsgText.trim() || sending}
-                              onClick={onSubmitEditMessage}
-                            >
-                              保存并重发
-                            </Button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {msg.imageCount > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-app-canvas/60 px-2.5 py-0.5 text-[11px] font-medium text-on-primary-container tnum">
-                              <ImagePlus className="h-3 w-3" aria-hidden="true" />
-                              <span>附带 {msg.imageCount} 张图片</span>
-                            </span>
-                          )}
-                          <p className="select-text whitespace-pre-wrap leading-relaxed">{msg.content}</p>
-                        </div>
-                      )}
-                    </div>
-
-                    {!isEditingThis && !sending && (
-                      <div className="flex items-center gap-1 pr-1">
-                        <button
-                          type="button"
-                          onClick={() => onStartEditMessage?.(idx, msg.content)}
-                          className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs text-on-surface-variant hover:text-on-surface"
-                        >
-                          <Pencil className="h-3 w-3" aria-hidden="true" />
-                          <span>编辑重发</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteMessage?.(idx)}
-                          className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs text-on-surface-variant hover:text-error"
-                        >
-                          <Trash2 className="h-3 w-3" aria-hidden="true" />
-                          <span>删除</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <UserMessageItem
+                    key={idx}
+                    msg={msg}
+                    idx={idx}
+                    compact={compact}
+                    isEditingThis={isEditingThis}
+                    editingMsgText={isEditingThis ? editingMsgText : ''}
+                    sending={sending}
+                    onEditingMsgTextChange={onEditingMsgTextChange}
+                    onStartEditMessage={onStartEditMessage}
+                    onCancelEditMessage={onCancelEditMessage}
+                    onSubmitEditMessage={onSubmitEditMessage}
+                    onDeleteMessage={onDeleteMessage}
+                  />
                 );
               }
 
               return (
-                <article key={idx} className="w-full space-y-2.5 py-1 text-on-surface">
-                  {msg.toolCalls?.length > 0 && (
-                    <AgentToolTimeline
-                      toolCalls={msg.toolCalls}
-                      onNavigate={onNavigate}
-                      onReviewNode={onReviewNode}
-                    />
-                  )}
-
-                  {msg.reasoning && (
-                    <details className="group rounded-[14px] bg-app-card-tonal px-3.5 py-2.5 text-xs text-on-surface-variant">
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-on-surface">
-                        <span>查看深度思考过程</span>
-                        <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-                      </summary>
-                      <p className="select-text mt-2 whitespace-pre-wrap leading-relaxed">{msg.reasoning}</p>
-                    </details>
-                  )}
-
-                  <div className="select-text">
-                    <MarkdownContent content={msg.content} compact={compact} />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-on-surface-variant">
-                    <span
-                      className="tnum"
-                      title={
-                        msg.usage?.totalTokens > 0
-                          ? `输入 ${msg.usage.promptTokens || 0} / 输出 ${msg.usage.completionTokens || 0} / 合计 ${msg.usage.totalTokens} tokens`
-                          : undefined
-                      }
-                    >
-                      {msg.modelName || 'AI 助手'}
-                      {msg.durationMs ? ` · ${(msg.durationMs / 1000).toFixed(1)}s` : ''}
-                      {msg.usage?.totalTokens > 0 ? ` · ${Number(msg.usage.totalTokens).toLocaleString()} tokens` : ''}
-                    </span>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      <CopyButton text={msg.content} label="复制" size="xs" />
-                      {isLastAssistant && !sending && (
-                        <button
-                          type="button"
-                          onClick={() => onRegenerate?.(prevUser)}
-                          className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-on-surface-variant hover:text-on-surface"
-                        >
-                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                          <span>重新生成</span>
-                        </button>
-                      )}
-                      {prevUser && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenSaveToBank?.(prevUser, msg.content)}
-                          className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium text-primary"
-                        >
-                          <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>存入题库</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </article>
+                <AssistantMessageItem
+                  key={idx}
+                  msg={msg}
+                  compact={compact}
+                  isLastAssistant={isLastAssistant}
+                  prevUser={prevUser}
+                  sending={sending}
+                  onNavigate={onNavigate}
+                  onReviewNode={onReviewNode}
+                  onRegenerate={onRegenerate}
+                  onOpenSaveToBank={onOpenSaveToBank}
+                />
               );
             })}
 
@@ -297,6 +382,6 @@ export function ChatMessageList({
       </div>
     </div>
   );
-}
+});
 
 export default ChatMessageList;

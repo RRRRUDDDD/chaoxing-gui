@@ -175,6 +175,7 @@ describe('AiHubPage', () => {
           allowLocal: true,
           allowAi: true,
         }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
     });
 

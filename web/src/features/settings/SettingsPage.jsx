@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useContext, useMemo, useState } from 'react';
+import { UNSAFE_DataRouterContext, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, RefreshCw } from 'lucide-react';
-import { Badge, Button, Card, SkeletonCard } from '../../components/ui';
+import { Badge, Button, Card, ConfirmDialog, SkeletonCard } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
 import { isTauriDesktop } from '../../lib/desktopBridge';
 import { useTheme } from '../../lib/themeContext';
@@ -12,9 +12,28 @@ import { ModelsSection } from './ModelsSection';
 import { PreferencesSection } from './PreferencesSection';
 import { UnsavedChangesBar } from './UnsavedChangesBar';
 import { SETTINGS_NAV_ITEMS, hasConfiguredAiKey } from './settingsHelpers';
-import { useSettingsDraft } from './useSettingsDraft';
+import { useDataRouterSettingsBlocker, useSettingsDraft } from './useSettingsDraft';
 
 const THEME_LABELS = { light: '浅色', dark: '暗色', system: '跟随系统' };
+
+function SettingsDataRouterLeaveGuard({ isDirty, onProceed }) {
+  const blocker = useDataRouterSettingsBlocker(isDirty);
+  return (
+    <ConfirmDialog
+      open={blocker.state === 'blocked'}
+      title="离开设置页？"
+      message="您有尚未保存的设置修改，离开当前页面将丢失未保存的更改。"
+      confirmLabel="放弃修改并离开"
+      cancelLabel="继续编辑"
+      variant="danger"
+      onCancel={() => blocker.reset?.()}
+      onConfirm={() => {
+        onProceed?.();
+        blocker.proceed?.();
+      }}
+    />
+  );
+}
 
 /**
  * Unified Settings Center (`/settings/*`):
@@ -27,6 +46,8 @@ const THEME_LABELS = { light: '浅色', dark: '暗色', system: '跟随系统' }
 export function SettingsPage() {
   const { tab } = useParams();
   const navigate = useNavigate();
+  const hasDataRouter = Boolean(useContext(UNSAFE_DataRouterContext));
+  const [confirmLeaveCourses, setConfirmLeaveCourses] = useState(false);
   const sizeClass = useWindowSizeClass();
   const isCompact = sizeClass === 'compact';
   const desktop = isTauriDesktop();
@@ -78,6 +99,14 @@ export function SettingsPage() {
   }, [draft.aiDraft, draft.chaoxingDraft, configuredProviderCount, themePreference]);
 
   const handleReturnToCourses = () => {
+    if (draft.isDirty) {
+      if (!hasDataRouter) {
+        setConfirmLeaveCourses(true);
+        return;
+      }
+      navigate('/courses');
+      return;
+    }
     clearSettingsReturnTo();
     navigate('/courses');
   };
@@ -118,6 +147,7 @@ export function SettingsPage() {
           isCompact={isCompact}
           onUpdateTiku={draft.updateTiku}
           onUpdateAi={draft.updateAi}
+          onSyncPersistedEngine={draft.syncPersistedAiEngine}
           onSyncCooperation={draft.syncCooperation}
           onFieldValidity={draft.setFieldValidity}
         />
@@ -274,6 +304,25 @@ export function SettingsPage() {
         onSave={() => void draft.saveAll()}
         onRetry={() => void draft.retryFailed()}
       />
+
+      {hasDataRouter ? (
+        <SettingsDataRouterLeaveGuard isDirty={draft.isDirty} onProceed={clearSettingsReturnTo} />
+      ) : (
+        <ConfirmDialog
+          open={confirmLeaveCourses}
+          title="离开设置页？"
+          message="您有尚未保存的设置修改，返回选课页将丢失未保存的更改。"
+          confirmLabel="放弃修改并返回"
+          cancelLabel="继续编辑"
+          variant="danger"
+          onCancel={() => setConfirmLeaveCourses(false)}
+          onConfirm={() => {
+            setConfirmLeaveCourses(false);
+            clearSettingsReturnTo();
+            navigate('/courses');
+          }}
+        />
+      )}
     </div>
   );
 }

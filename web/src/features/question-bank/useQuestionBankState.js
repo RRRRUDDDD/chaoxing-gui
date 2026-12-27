@@ -1,12 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
 import { downloadExportedQuestions } from './ImportExportSheet';
 
+const BULK_CORRECTION_CONCURRENCY = 4;
+
+function isAbortError(err, signal) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.cancelled);
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  const queue = [...items];
+  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const next = queue.shift();
+      await worker(next);
+    }
+  });
+  await Promise.all(workers);
+}
+
 export function useQuestionBankState({ intent, externalPendingCount, onStatsChanged, onToast }) {
   const queryClient = useQueryClient();
+  const listAbortRef = useRef(null);
   const [folders, setFolders] = useState([]);
   const [activeFolderId, setActiveFolderId] = useState(() => (intent?.folderId !== undefined ? intent.folderId : -1));
   const [questions, setQuestions] = useState([]);
@@ -22,7 +40,8 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
   const [difficultyFilter, setDifficultyFilter] = useState('all');
   const [importanceFilter, setImportanceFilter] = useState('all');
 
-  const [loading, setLoading] = useState(false);
+  const [manualLoading, setManualLoading] = useState(false);
+  const [settledListKey, setSettledListKey] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedIds, setSelectedIds] = useState([]);
   const [moveTargetFolder, setMoveTargetFolder] = useState('0');
@@ -88,11 +107,15 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
     } catch { /* best effort */ }
   }, []);
 
-  const loadQuestions = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const res = await aiApi.listQuestions({
+  const listFilterKey = useMemo(
+    () => JSON.stringify([activeFolderId, keyword, typeFilter, sourceFilter, page]),
+    [activeFolderId, keyword, typeFilter, sourceFilter, page],
+  );
+  const loading = manualLoading || settledListKey !== listFilterKey;
+
+  const fetchQuestions = useCallback(async (signal, filterKey) => {
+    const res = await aiApi.listQuestions(
+      {
         folderId: activeFolderId >= 0 ? activeFolderId : null,
         pendingOnly: activeFolderId === -2,
         keyword,
@@ -100,20 +123,42 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
         source: sourceFilter,
         page,
         pageSize: 30,
-      });
-      setQuestions(res?.items || []);
-      setTotal(res?.total || 0);
-      setSelectedIds([]);
-      if (activeFolderId === -2) {
-        setPendingTotal(res?.total ?? (res?.items || []).length);
-        setTriageQuestions(res?.items || []);
-      }
-    } catch (err) {
-      setErrorMsg(err?.message || '加载题库失败');
-    } finally {
-      setLoading(false);
+      },
+      { signal },
+    );
+    if (signal.aborted) return;
+    setQuestions(res?.items || []);
+    setTotal(res?.total || 0);
+    setSelectedIds([]);
+    setErrorMsg('');
+    if (activeFolderId === -2) {
+      setPendingTotal(res?.total ?? (res?.items || []).length);
+      setTriageQuestions(res?.items || []);
     }
+    setSettledListKey(filterKey);
   }, [activeFolderId, keyword, typeFilter, sourceFilter, page]);
+
+  const loadQuestions = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+
+    setManualLoading(true);
+    setErrorMsg('');
+    try {
+      await fetchQuestions(controller.signal, listFilterKey);
+    } catch (err) {
+      if (!isAbortError(err, controller.signal)) {
+        setErrorMsg(err?.message || '加载题库失败');
+        setSettledListKey(listFilterKey);
+      }
+    } finally {
+      if (listAbortRef.current === controller) {
+        listAbortRef.current = null;
+        if (!controller.signal.aborted) setManualLoading(false);
+      }
+    }
+  }, [fetchQuestions, listFilterKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -129,18 +174,24 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    aiApi.listQuestions({
-      folderId: activeFolderId >= 0 ? activeFolderId : null,
-      pendingOnly: activeFolderId === -2,
-      keyword,
-      questionType: typeFilter,
-      source: sourceFilter,
-      page,
-      pageSize: 30,
-    })
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+
+    aiApi.listQuestions(
+      {
+        folderId: activeFolderId >= 0 ? activeFolderId : null,
+        pendingOnly: activeFolderId === -2,
+        keyword,
+        questionType: typeFilter,
+        source: sourceFilter,
+        page,
+        pageSize: 30,
+      },
+      { signal: controller.signal },
+    )
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setQuestions(res?.items || []);
         setTotal(res?.total || 0);
         setSelectedIds([]);
@@ -149,11 +200,24 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
           setPendingTotal(res?.total ?? (res?.items || []).length);
           setTriageQuestions(res?.items || []);
         }
+        setSettledListKey(listFilterKey);
       })
-      .catch((err) => { if (!cancelled) setErrorMsg(err?.message || '加载题库失败'); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [activeFolderId, keyword, typeFilter, sourceFilter, page]);
+      .catch((err) => {
+        if (!isAbortError(err, controller.signal)) {
+          setErrorMsg(err?.message || '加载题库失败');
+          setSettledListKey(listFilterKey);
+        }
+      })
+      .finally(() => {
+        if (listAbortRef.current === controller) {
+          listAbortRef.current = null;
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeFolderId, keyword, typeFilter, sourceFilter, page, listFilterKey]);
 
   const visibleQuestions = useMemo(() => questions.filter((q) => {
     if (masteryFilter !== 'all' && Number(q.mastery ?? 0) !== Number(masteryFilter)) return false;
@@ -276,10 +340,11 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
   }, '批量移动失败');
 
   const handleBatchMarkPending = () => selectedIds.length && runAction(async () => {
-    await Promise.all(selectedIds.map((id) => aiApi.setCorrection({ id, pending: true })));
+    const ids = [...selectedIds];
+    await runWithConcurrency(ids, BULK_CORRECTION_CONCURRENCY, (id) => aiApi.setCorrection({ id, pending: true }));
     await Promise.all([loadQuestions(), loadPendingSummary()]);
     invalidateBankQueries();
-    notify(`已将 ${selectedIds.length} 道题目设为待修正`, 'info');
+    notify(`已将 ${ids.length} 道题目设为待修正`, 'info');
   }, '批量标错失败');
 
   const handleConfirmDeleteQuestions = async () => {

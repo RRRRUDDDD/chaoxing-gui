@@ -227,7 +227,7 @@ export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextO
         <ChatMessageList
           activeSession={chat.activeSession} messages={chat.visibleMessages}
           pendingUserMsg={chat.pendingUserMsg} pendingImages={chat.pendingImages}
-          sending={chat.sending} liveProgress={chat.liveProgress} enableTools={chat.enableTools}
+          sending={chat.isCurrentSessionSending} liveProgress={chat.liveProgress} enableTools={chat.enableTools}
           autoApproveLowRisk={chat.autoApproveLowRisk} onToggleAutoApprove={chat.toggleAutoApproveLowRisk}
           editingMsgIdx={chat.editingMsgIdx} editingMsgText={chat.editingMsgText}
           onEditingMsgTextChange={chat.setEditingMsgText} onStartEditMessage={chat.handleStartEditMessage}
@@ -240,11 +240,12 @@ export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextO
         />
 
         <ChatComposer
-          draft={chat.draft} onDraftChange={chat.setDraft} onSubmit={() => void chat.sendMessage()}
+          externalDraft={chat.draftCommand}
+          onSubmit={(text) => void chat.sendMessage(text, { fromComposer: true })}
           onStop={chat.handleStopGeneration} sending={chat.sending} enableTools={chat.enableTools}
           attachedImages={chat.attachedImages} onAttachFiles={chat.handleAttachFiles}
           onRemoveImage={(id) => chat.setAttachedImages((prev) => prev.filter((item) => item.id !== id))}
-          onPaste={chat.handlePaste} slashMatches={chat.slashMatches}
+          onPaste={chat.handlePaste}
           onSelectSlashCommand={chat.handleSelectSlashCommand} textareaRef={textareaRef}
         />
       </div>

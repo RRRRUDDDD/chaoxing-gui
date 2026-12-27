@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrainCircuit } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import {
@@ -25,6 +25,14 @@ function clientToSvg(svgEl, clientX, clientY) {
   };
 }
 
+function applyViewportTransform(groupEl, nextPan, nextZoom) {
+  if (!groupEl) return;
+  groupEl.setAttribute('transform', `translate(${nextPan.x}, ${nextPan.y}) scale(${nextZoom})`);
+  groupEl.setAttribute('data-pan-x', String(nextPan.x));
+  groupEl.setAttribute('data-pan-y', String(nextPan.y));
+  groupEl.setAttribute('data-zoom', String(nextZoom));
+}
+
 export function GraphCanvas({
   nodes = [],
   edges = [],
@@ -39,12 +47,76 @@ export function GraphCanvas({
   onSelectNode,
   className,
 }) {
+  const containerRef = useRef(null);
   const svgRef = useRef(null);
+  const viewportGroupRef = useRef(null);
   const pointersRef = useRef(new Map());
   const singleDragRef = useRef(null);
   const pinchRef = useRef(null);
   const movedRef = useRef(false);
+  const pendingDragPanRef = useRef(null);
+  const rafIdRef = useRef(null);
+  const latestStateRef = useRef({ zoom, pan, onZoomChange, onPanChange, onSelectNode });
   const [masteryFilter, setMasteryFilter] = useState(null);
+
+  useEffect(() => {
+    latestStateRef.current = { zoom, pan, onZoomChange, onPanChange, onSelectNode };
+  }, [zoom, pan, onZoomChange, onPanChange, onSelectNode]);
+
+  useEffect(() => () => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  const scheduleDragTransform = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      const pendingPan = pendingDragPanRef.current;
+      if (!pendingPan) return;
+      applyViewportTransform(viewportGroupRef.current, pendingPan, latestStateRef.current.zoom);
+    });
+  }, []);
+
+  const flushPendingDragPan = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    const finalPan = pendingDragPanRef.current;
+    pendingDragPanRef.current = null;
+    if (finalPan) {
+      applyViewportTransform(viewportGroupRef.current, finalPan, latestStateRef.current.zoom);
+      latestStateRef.current.onPanChange?.(finalPan);
+      return finalPan;
+    }
+    return null;
+  }, []);
+
+  // Native non-passive wheel listener so preventDefault() never warns in modern browsers.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return undefined;
+    const onNativeWheel = (e) => {
+      e.preventDefault();
+      const { zoom: curZoom, pan: curPan, onZoomChange: setZ, onPanChange: setP } = latestStateRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const nextZoom = clampZoom(curZoom * factor);
+      if (nextZoom === curZoom) return;
+      const cursor = clientToSvg(svgRef.current, e.clientX, e.clientY);
+      const worldX = (cursor.x - curPan.x) / curZoom;
+      const worldY = (cursor.y - curPan.y) / curZoom;
+      setZ?.(nextZoom);
+      setP?.({
+        x: Math.round(cursor.x - worldX * nextZoom),
+        y: Math.round(cursor.y - worldY * nextZoom),
+      });
+    };
+    container.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => container.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const relatedNodeIds = useMemo(() => {
     if (selectedNodeId == null) return null;
@@ -56,21 +128,6 @@ export function GraphCanvas({
     return set;
   }, [selectedNodeId, edges]);
 
-  const handleWheel = (e) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = clampZoom(zoom * factor);
-    if (nextZoom === zoom) return;
-    const cursor = clientToSvg(svgRef.current, e.clientX, e.clientY);
-    const worldX = (cursor.x - pan.x) / zoom;
-    const worldY = (cursor.y - pan.y) / zoom;
-    onZoomChange?.(nextZoom);
-    onPanChange?.({
-      x: Math.round(cursor.x - worldX * nextZoom),
-      y: Math.round(cursor.y - worldY * nextZoom),
-    });
-  };
-
   const handlePointerDown = (e) => {
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -78,6 +135,7 @@ export function GraphCanvas({
 
     if (pointersRef.current.size === 1) {
       movedRef.current = false;
+      pendingDragPanRef.current = null;
       singleDragRef.current = {
         pointerId: e.pointerId,
         startX: e.clientX,
@@ -87,14 +145,15 @@ export function GraphCanvas({
       };
       pinchRef.current = null;
     } else if (pointersRef.current.size === 2) {
+      const flushedPan = flushPendingDragPan() || pan;
       const [p1, p2] = [...pointersRef.current.values()];
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
       const midSvg = clientToSvg(svgRef.current, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
       pinchRef.current = {
         startDist: dist,
         startZoom: zoom,
-        worldMidX: (midSvg.x - pan.x) / zoom,
-        worldMidY: (midSvg.y - pan.y) / zoom,
+        worldMidX: (midSvg.x - flushedPan.x) / zoom,
+        worldMidY: (midSvg.y - flushedPan.y) / zoom,
       };
       singleDragRef.current = null;
       movedRef.current = true;
@@ -123,45 +182,55 @@ export function GraphCanvas({
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) movedRef.current = true;
-      onPanChange?.({ x: Math.round(drag.panX + dx), y: Math.round(drag.panY + dy) });
+      pendingDragPanRef.current = { x: Math.round(drag.panX + dx), y: Math.round(drag.panY + dy) };
+      scheduleDragTransform();
     }
   };
 
   const handlePointerEnd = (e) => {
     pointersRef.current.delete(e.pointerId);
+    const flushedPan = flushPendingDragPan();
+    const effectivePan = flushedPan || pan;
     if (pointersRef.current.size < 2) pinchRef.current = null;
     if (pointersRef.current.size === 1) {
       const [[remainingId, pt]] = [...pointersRef.current.entries()];
-      singleDragRef.current = { pointerId: remainingId, startX: pt.x, startY: pt.y, panX: pan.x, panY: pan.y };
+      singleDragRef.current = {
+        pointerId: remainingId,
+        startX: pt.x,
+        startY: pt.y,
+        panX: effectivePan.x,
+        panY: effectivePan.y,
+      };
     } else if (pointersRef.current.size === 0) {
       singleDragRef.current = null;
     }
   };
 
-  const handleClickNode = (e, node, fromKeyboard = false) => {
+  const handleClickNode = useCallback((e, node, fromKeyboard = false) => {
     e.stopPropagation();
     if (!fromKeyboard && movedRef.current) return;
-    onSelectNode?.(node.id);
-  };
+    latestStateRef.current.onSelectNode?.(node.id);
+  }, []);
 
-  const handleDoubleClickNode = (e, node, pos) => {
+  const handleDoubleClickNode = useCallback((e, node, pos) => {
     e.stopPropagation();
-    const targetZoom = clampZoom(Math.max(zoom, 1.25));
-    onZoomChange?.(targetZoom);
-    onPanChange?.({
+    const { zoom: curZoom, onZoomChange: setZ, onPanChange: setP, onSelectNode: selectNode } = latestStateRef.current;
+    const targetZoom = clampZoom(Math.max(curZoom, 1.25));
+    setZ?.(targetZoom);
+    setP?.({
       x: Math.round(VIEW_W / 2 - pos.x * targetZoom),
       y: Math.round(VIEW_H / 2 - pos.y * targetZoom),
     });
-    onSelectNode?.(node.id);
-  };
+    selectNode?.(node.id);
+  }, []);
 
   return (
     <div className={cn('relative', className)}>
       <div
+        ref={containerRef}
         data-testid="study-graph-canvas"
         style={{ touchAction: 'none' }}
         className="relative h-[460px] w-full cursor-grab select-none overflow-hidden rounded-[20px] bg-surface-container-low active:cursor-grabbing sm:h-[500px]"
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
@@ -187,6 +256,7 @@ export function GraphCanvas({
             <rect width={VIEW_W} height={VIEW_H} fill="url(#md3-graph-dots)" />
 
             <g
+              ref={viewportGroupRef}
               data-testid="graph-viewport-transform"
               data-zoom={zoom}
               data-pan-x={pan.x}

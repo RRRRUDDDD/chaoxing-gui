@@ -6,7 +6,7 @@ export function AnswerCardMatrix({ queue, records, currentIndex, onSelect }) {
   return (
     <div className="grid grid-cols-6 gap-1.5">
       {queue.map((q, idx) => {
-        const rec = records[idx];
+        const rec = records[q.id ?? idx];
         const isCurr = idx === currentIndex;
         return (
           <button

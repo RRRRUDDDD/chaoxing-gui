@@ -1,8 +1,9 @@
+import { memo } from 'react';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { CARD_H, CARD_W, MASTERY_STYLES, splitNodeTitleLines } from './layout';
 
-export function GraphEdgesLayer({ edges, positions, selectedNodeId }) {
+export const GraphEdgesLayer = memo(function GraphEdgesLayer({ edges, positions, selectedNodeId }) {
   return edges.map((edge) => {
     const from = positions.get(edge.fromId);
     const to = positions.get(edge.toId);
@@ -56,9 +57,9 @@ export function GraphEdgesLayer({ edges, positions, selectedNodeId }) {
       </g>
     );
   });
-}
+});
 
-export function GraphNodesLayer({
+export const GraphNodesLayer = memo(function GraphNodesLayer({
   nodes,
   positions,
   selectedNodeId,
@@ -104,9 +105,21 @@ export function GraphNodesLayer({
             onClickNode(e, node, true);
           }
         }}
-        className="cursor-pointer focus:outline-none"
+        className="group cursor-pointer focus:outline-none"
       >
         <title>{node.summary ? `${node.name}：${node.summary}` : node.name}</title>
+        <rect
+          data-focus-ring="true"
+          x={-halfW - 3}
+          y={-halfH - 3}
+          width={CARD_W + 6}
+          height={CARD_H + 6}
+          rx="15"
+          fill="none"
+          stroke="var(--md-sys-color-primary)"
+          strokeWidth="2.5"
+          className="pointer-events-none opacity-0 transition-opacity group-focus-visible:opacity-100"
+        />
         <rect
           x={-halfW}
           y={-halfH}
@@ -116,6 +129,7 @@ export function GraphNodesLayer({
           fill={style.fill}
           stroke={isSelected ? 'var(--md-sys-color-primary)' : style.stroke}
           strokeWidth={isSelected ? 2.4 : 1.1}
+          className="group-focus-visible:stroke-primary group-focus-visible:stroke-[2.4]"
         />
         <rect
           x={-halfW + 4}
@@ -168,7 +182,7 @@ export function GraphNodesLayer({
       </g>
     );
   });
-}
+});
 
 export function GraphCanvasOverlays({
   zoom,

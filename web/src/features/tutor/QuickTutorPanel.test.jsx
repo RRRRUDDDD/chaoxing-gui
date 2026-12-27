@@ -189,4 +189,69 @@ describe('QuickTutorPanel', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
     expect(attachTaskSpy).toHaveBeenCalledWith('task-888', expect.objectContaining({ taskType: 'study' }));
   });
+
+  it('isolates streaming progress by sendingSessionId and does not snap back when switching sessions', async () => {
+    const qc = createAppQueryClient();
+    aiApi.listAgentSessions.mockResolvedValue({
+      items: [
+        { id: 'sess-1', title: '操作系统辅导', messages: [{ role: 'user', content: '旧问题1' }] },
+        { id: 'sess-2', title: '计算机网络复习', messages: [{ role: 'user', content: 'TCP 握手' }] },
+      ],
+    });
+
+    let resolveChat;
+    aiApi.chatWithAgent.mockImplementation((_params, opts) => new Promise((resolve) => {
+      resolveChat = resolve;
+      opts?.onProgress?.({
+        runId: 'run-iso',
+        step: 1,
+        maxSteps: 6,
+        phase: 'streaming',
+        streamContent: '正在生成操作系统答案…',
+        activeTools: [],
+        toolCalls: [],
+      });
+    }));
+
+    useUiStore.getState().openCopilot({ prefillPrompt: '解释分页机制' });
+    renderPanel(qc);
+
+    const textarea = await screen.findByLabelText('输入给 AI 助手的问题或指令');
+    await waitFor(() => expect(textarea.value).toBe('解释分页机制'));
+    fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+
+    expect(await screen.findByText('正在生成操作系统答案…')).toBeTruthy();
+
+    // Switch session to sess-2 via QuickTutorHeader session menu while sess-1 is still streaming
+    fireEvent.keyDown(screen.getByRole('button', { name: '操作系统辅导' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /计算机网络复习/ }));
+
+    expect(await screen.findByText('TCP 握手')).toBeTruthy();
+    expect(screen.queryByText('正在生成操作系统答案…')).toBeNull();
+    expect(screen.queryByText('解释分页机制')).toBeNull();
+
+    // Resolve sess-1 -> updates sess-1 in cache without snapping active view back from sess-2
+    await act(async () => {
+      resolveChat({
+        session: {
+          id: 'sess-1',
+          title: '操作系统辅导',
+          messages: [
+            { role: 'user', content: '旧问题1' },
+            { role: 'user', content: '解释分页机制' },
+            { role: 'assistant', content: '分页机制完成回答。', modelName: 'DeepSeek Flash' },
+          ],
+        },
+        uiEffects: [],
+      });
+    });
+
+    expect(screen.getByText('TCP 握手')).toBeTruthy();
+    expect(screen.queryByText('分页机制完成回答。')).toBeNull();
+
+    // Manually switching back to sess-1 shows the completed response
+    fireEvent.keyDown(screen.getByRole('button', { name: '计算机网络复习' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /操作系统辅导/ }));
+    expect(await screen.findByText('分页机制完成回答。')).toBeTruthy();
+  });
 });

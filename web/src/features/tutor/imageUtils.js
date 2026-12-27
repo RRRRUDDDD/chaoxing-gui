@@ -101,19 +101,19 @@ export async function compressImageFile(file) {
   };
 }
 
-export async function prepareAttachedImages(files, existing = []) {
+export async function prepareAttachedImages(files, existing = [], { maxImages = MAX_ATTACHED_IMAGES } = {}) {
   const fileList = Array.from(files || []).filter(Boolean);
   if (!fileList.length) return { added: [], error: '' };
 
-  const availableSlots = MAX_ATTACHED_IMAGES - existing.length;
+  const availableSlots = maxImages - existing.length;
   if (availableSlots <= 0) {
-    return { added: [], error: `单次最多附带 ${MAX_ATTACHED_IMAGES} 张图片` };
+    return { added: [], error: `单次最多附带 ${maxImages} 张图片` };
   }
 
   let runningTotal = existing.reduce((sum, item) => sum + (item.sizeBytes || estimateDataUrlBytes(item.dataUrl)), 0);
   const added = [];
   let error = fileList.length > availableSlots
-    ? `单次最多附带 ${MAX_ATTACHED_IMAGES} 张图片，已截取前 ${availableSlots} 张`
+    ? `单次最多附带 ${maxImages} 张图片，已截取前 ${availableSlots} 张`
     : '';
 
   for (const file of fileList.slice(0, availableSlots)) {

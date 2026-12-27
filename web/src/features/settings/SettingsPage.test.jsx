@@ -1,8 +1,10 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { Route, Routes } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import api from '../../api/axios';
 import { aiApi } from '../../api/aiApi';
+import { createAppQueryClient } from '../../app/queryClient';
 import { desktopBridge, isTauriDesktop } from '../../lib/desktopBridge';
 import { DesktopUpdateContext } from '../../lib/updateContext';
 import { useSessionStore, useUiStore } from '../../stores';
@@ -404,5 +406,95 @@ describe('SettingsPage (Unified Settings Center)', () => {
     await screen.findByTestId('desktop-section');
     expect(screen.queryByTestId('desktop-update-progress')).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('安装程序已启动，但应用未能自动退出');
+  });
+
+  it('toggling persisted Local OCS server state does not mark SettingsPage draft dirty', async () => {
+    aiApi.toggleServer.mockResolvedValueOnce({
+      running: false,
+      port: 3005,
+      url: 'http://127.0.0.1:3005/query',
+      error: '',
+      ocsConfigJson: '[]',
+    });
+
+    renderSettings('/settings/engine');
+    const card = await screen.findByTestId('local-ocs-server-card');
+    await within(card).findByText('运行中');
+    expect(screen.queryByTestId('unsaved-changes-bar')).toBeNull();
+
+    const toggle = within(card).getByRole('switch');
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(aiApi.toggleServer).toHaveBeenCalledWith(
+        expect.objectContaining({ enable: false, port: 3005 }),
+      );
+    });
+
+    expect(screen.queryByTestId('unsaved-changes-bar')).toBeNull();
+    expect(useUiStore.getState().settingsDirtyDomains).toEqual({ chaoxing: false, ai: false });
+  });
+
+  it('uses React Router useBlocker in data routers to guard leaving /settings when dirty while allowing sub-tab switches', async () => {
+    const OriginalRequest = globalThis.Request;
+    // jsdom v26 AbortSignal vs Node undici Request realm mismatch workaround for createMemoryRouter
+    globalThis.Request = class TestRequest {
+      constructor(input, init = {}) {
+        this.url = typeof input === 'string' ? input : input?.url || '';
+        this.method = init.method || 'GET';
+        this.signal = init.signal;
+      }
+    };
+
+    try {
+      const qc = createAppQueryClient();
+      useUiStore.getState().setSettingsReturnTo('/courses');
+
+      const router = createMemoryRouter(
+        [
+          { path: '/courses', element: <div data-testid="courses-route">选课主页面</div> },
+          { path: '/settings', element: <SettingsPage /> },
+          { path: '/settings/:tab', element: <SettingsPage /> },
+        ],
+        { initialEntries: ['/settings/engine'] },
+      );
+
+      render(
+        <QueryClientProvider client={qc}>
+          <DesktopUpdateContext.Provider value={null}>
+            <RouterProvider router={router} />
+          </DesktopUpdateContext.Provider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByTestId('dual-bank-card')).toBeTruthy();
+
+      // Dirty the settings draft
+      fireEvent.click(screen.getByRole('switch', { name: '启用 AI 题库协同' }));
+      expect(await screen.findByTestId('unsaved-changes-bar')).toBeTruthy();
+
+      // Switching sub-tabs inside /settings/* must NOT be blocked
+      const nav = screen.getByRole('navigation', { name: '设置分类导航' });
+      fireEvent.click(within(nav).getByRole('button', { name: /AI 模型与角色/ }));
+      expect(await screen.findByTestId('role-overview-card')).toBeTruthy();
+      expect(screen.queryByText('离开设置页？')).toBeNull();
+
+      // Leaving /settings to /courses MUST trigger blocker ConfirmDialog
+      fireEvent.click(screen.getByTestId('return-to-courses-btn'));
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog.textContent).toContain('离开设置页？');
+
+      // Cancel stays on settings
+      fireEvent.click(within(dialog).getByRole('button', { name: '继续编辑' }));
+      expect(screen.queryByTestId('courses-route')).toBeNull();
+
+      // Trigger again (button must still be visible after cancel) and confirm proceeds to /courses
+      fireEvent.click(screen.getByTestId('return-to-courses-btn'));
+      const dialog2 = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog2).getByRole('button', { name: '放弃修改并离开' }));
+      expect(await screen.findByTestId('courses-route')).toBeTruthy();
+    } finally {
+      globalThis.Request = OriginalRequest;
+    }
   });
 });

@@ -9,10 +9,11 @@ import {
   extractClipboardImageFiles,
   prepareAttachedImages,
 } from './imageUtils';
-import { buildChaoxingAgentPayload, matchSlashCommands } from './tutorHelpers';
+import { buildChaoxingAgentPayload } from './tutorHelpers';
 import { useSessionActions } from './useSessionActions';
 
 const AUTO_APPROVE_KEY = 'chaoxing_agent_auto_approve_low_risk';
+const NEW_SESSION_SENTINEL = '__new_session__';
 
 function readAutoApprovePref() {
   try {
@@ -96,29 +97,55 @@ export function useAgentChat({
   const [includeMistakes, setIncludeMistakes] = useState(true);
   const [enableTools, setEnableTools] = useState(true);
   const [autoApproveLowRisk, setAutoApproveLowRisk] = useState(readAutoApprovePref);
-  const [draft, setDraft] = useState(initialDraft);
+  const draftSeqRef = useRef(0);
+  const [draftCommand, setDraftCommand] = useState(() => (
+    initialDraft ? { text: String(initialDraft), seq: 1 } : null
+  ));
   const [attachedImages, setAttachedImages] = useState([]);
   const [pendingUserMsg, setPendingUserMsg] = useState('');
   const [pendingImages, setPendingImages] = useState([]);
   const [liveProgress, setLiveProgress] = useState(null);
   const [sending, setSending] = useState(false);
+  const [sendingSessionId, setSendingSessionId] = useState(null);
   const [lastFailedInput, setLastFailedInput] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   const abortControllerRef = useRef(null);
+  const activeIdRef = useRef(null);
+  const selectedIdRef = useRef(null);
   useEffect(() => () => { abortControllerRef.current?.abort(); }, []);
+
+  const applyDraft = useCallback((text) => {
+    draftSeqRef.current += 1;
+    setDraftCommand({ text: String(text ?? ''), seq: draftSeqRef.current });
+  }, []);
 
   const activeId = useMemo(() => {
     if (selectedId && sessions.some((s) => s.id === selectedId)) return selectedId;
     return sessions[0]?.id ?? null;
   }, [selectedId, sessions]);
 
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeId) || null,
     [sessions, activeId],
   );
   const visibleMessages = useMemo(() => activeSession?.messages || [], [activeSession]);
-  const slashMatches = useMemo(() => matchSlashCommands(draft), [draft]);
+
+  const isCurrentSessionSending = sending && (
+    sendingSessionId === activeId
+    || (sendingSessionId === NEW_SESSION_SENTINEL && !activeId)
+  );
+  const visiblePendingUserMsg = isCurrentSessionSending ? pendingUserMsg : '';
+  const visiblePendingImages = isCurrentSessionSending ? pendingImages : [];
+  const visibleLiveProgress = isCurrentSessionSending ? liveProgress : null;
 
   const availableModels = useMemo(() => {
     const out = [];
@@ -198,13 +225,15 @@ export function useAgentChat({
   const sendMessage = useCallback(async (textToSend, overrides = {}) => {
     const regenerate = Boolean(overrides.regenerate);
     const truncateFromIndex = overrides.truncateFromIndex;
-    const text = regenerate ? String(textToSend || '').trim() : String(textToSend ?? draft).trim();
+    const fromComposer = Boolean(overrides.fromComposer);
+    const text = String(textToSend ?? '').trim();
     const imagesToSend = regenerate || truncateFromIndex !== undefined
       ? []
       : (overrides.imagesOverride !== undefined ? overrides.imagesOverride : attachedImages);
     if ((!text && !regenerate && imagesToSend.length === 0) || sending) return;
 
     const useSessionId = overrides.sessionId !== undefined ? overrides.sessionId : (activeId || '');
+    const originSessionKey = useSessionId || NEW_SESSION_SENTINEL;
     const useBank = overrides.includeBank !== undefined ? overrides.includeBank : includeBank;
     const useMistakes = overrides.includeMistakes !== undefined ? overrides.includeMistakes : includeMistakes;
     const useSubject = overrides.subjectId !== undefined ? overrides.subjectId : subjectId;
@@ -215,6 +244,7 @@ export function useAgentChat({
     abortControllerRef.current = controller;
 
     setSending(true);
+    setSendingSessionId(originSessionKey);
     setErrorMsg('');
     setLastFailedInput(null);
     setLiveProgress(null);
@@ -223,8 +253,7 @@ export function useAgentChat({
     if (!regenerate) {
       setPendingUserMsg(text || '请结合图片内容进行解析与解答。');
       setPendingImages(imagesToSend);
-      if (textToSend === undefined) {
-        setDraft('');
+      if (fromComposer) {
         setAttachedImages([]);
       }
     }
@@ -245,12 +274,24 @@ export function useAgentChat({
           ...(truncateFromIndex !== undefined ? { truncateFromIndex } : {}),
           ...(chaoxingPayload ? { chaoxing: chaoxingPayload } : {}),
         },
-        { signal: controller.signal, onProgress: (snap) => setLiveProgress(snap) },
+        {
+          signal: controller.signal,
+          onProgress: (snap) => {
+            if (abortControllerRef.current === controller) {
+              setLiveProgress(snap);
+            }
+          },
+        },
       );
 
       if (res?.session) {
         upsertSessionInCache(res.session);
-        setSelectedId(res.session.id);
+        const stillOnOrigin = originSessionKey === NEW_SESSION_SENTINEL
+          ? selectedIdRef.current === null
+          : activeIdRef.current === originSessionKey;
+        if (stillOnOrigin) {
+          setSelectedId(res.session.id);
+        }
       }
       setPendingUserMsg('');
       setPendingImages([]);
@@ -273,27 +314,28 @@ export function useAgentChat({
       setPendingImages([]);
       setLiveProgress(null);
       if (err?.cancelled || err?.name === 'AbortError' || err?.name === 'CanceledError') {
-        if (!regenerate && textToSend === undefined) {
-          setDraft(text);
+        if (!regenerate && fromComposer) {
+          applyDraft(text);
           if (imagesToSend.length > 0) setAttachedImages(imagesToSend);
         }
         notify('已停止本次生成', 'info');
       } else {
         setErrorMsg(err?.message || 'AI 助手响应失败');
         setLastFailedInput({ text, overrides: { ...overrides, imagesOverride: imagesToSend } });
-        if (!regenerate && textToSend === undefined) {
-          setDraft(text);
+        if (!regenerate && fromComposer) {
+          applyDraft(text);
           if (imagesToSend.length > 0) setAttachedImages(imagesToSend);
         }
       }
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null;
       setSending(false);
+      setSendingSessionId(null);
     }
   }, [
-    draft, attachedImages, sending, activeId, includeBank, includeMistakes, subjectId,
+    attachedImages, sending, activeId, includeBank, includeMistakes, subjectId,
     enableTools, autoApproveLowRisk, modelOverride, chaoxingContext, upsertSessionInCache,
-    setEditingMsgIdx, queryClient, onNavigate, notify,
+    setEditingMsgIdx, applyDraft, queryClient, onNavigate, notify,
   ]);
 
   useEffect(() => {
@@ -303,12 +345,12 @@ export function useAgentChat({
   const handleSelectSlashCommand = useCallback((item, { autoSend = false } = {}) => {
     if (!item) return;
     if (autoSend) {
-      setDraft('');
+      applyDraft('');
       void sendMessage(item.prompt);
     } else {
-      setDraft(item.prompt);
+      applyDraft(item.prompt);
     }
-  }, [sendMessage]);
+  }, [applyDraft, sendMessage]);
 
   return {
     chaoxingContext, sessions, sessionsLoading: sessionsQuery.isLoading,
@@ -317,8 +359,13 @@ export function useAgentChat({
     modelOverride, setModelOverride, availableModels,
     includeBank, setIncludeBank, includeMistakes, setIncludeMistakes,
     enableTools, setEnableTools, autoApproveLowRisk, toggleAutoApproveLowRisk,
-    draft, setDraft, slashMatches, attachedImages, setAttachedImages,
-    pendingUserMsg, pendingImages, liveProgress, sending,
+    draftCommand, setDraft: applyDraft, attachedImages, setAttachedImages,
+    pendingUserMsg: visiblePendingUserMsg,
+    pendingImages: visiblePendingImages,
+    liveProgress: visibleLiveProgress,
+    sending,
+    sendingSessionId,
+    isCurrentSessionSending,
     lastFailedInput, setLastFailedInput, errorMsg, setErrorMsg,
     sendMessage, handleStopGeneration, handleAttachFiles, handlePaste,
     handleApproveAction, handleSelectSlashCommand,

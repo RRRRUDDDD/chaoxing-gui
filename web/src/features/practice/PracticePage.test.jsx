@@ -110,10 +110,10 @@ describe('PracticePage', () => {
     fireEvent.click(submitButtons[0]);
 
     await waitFor(() => {
-      expect(aiApi.submitPractice).toHaveBeenCalledWith({
-        questionId: 501,
-        userAnswer: 'LRU',
-      });
+      expect(aiApi.submitPractice).toHaveBeenCalledWith(
+        { questionId: 501, userAnswer: 'LRU' },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
     });
 
     await waitFor(() => {
@@ -147,16 +147,20 @@ describe('PracticePage', () => {
     fireEvent.keyDown(window, { key: 'Enter' });
 
     await waitFor(() => {
-      expect(aiApi.submitPractice).toHaveBeenCalledWith({
-        questionId: 501,
-        userAnswer: 'FIFO',
-      });
+      expect(aiApi.submitPractice).toHaveBeenCalledWith(
+        { questionId: 501, userAnswer: 'FIFO' },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
     });
 
     // Press E -> triggers AI explain
     fireEvent.keyDown(window, { key: 'e' });
     await waitFor(() => {
-      expect(aiApi.explainQuestion).toHaveBeenCalledWith(501, 'FIFO');
+      expect(aiApi.explainQuestion).toHaveBeenCalledWith(
+        501,
+        'FIFO',
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
     });
 
     // Open inline correction form -> shortcuts must be disabled while correction form is open
@@ -164,5 +168,72 @@ describe('PracticePage', () => {
     fireEvent.click(screen.getByRole('button', { name: /原地修正答案/ }));
     fireEvent.keyDown(window, { key: 'e' });
     expect(aiApi.explainQuestion).not.toHaveBeenCalled();
+  });
+
+  it('keys records by question.id across question switches and aborts stale queue requests on filter change', async () => {
+    const qc = createAppQueryClient();
+    const queueSignals = [];
+    let resolveSubmit;
+    let resolveFirstFilterQueue;
+
+    aiApi.getPracticeQueue.mockImplementation((params, opts) => {
+      queueSignals.push({ params, signal: opts?.signal });
+      if (params?.questionType === 'single') {
+        return new Promise((resolve) => {
+          resolveFirstFilterQueue = resolve;
+        });
+      }
+      if (params?.questionType === 'judgement') {
+        return Promise.resolve({ items: [sampleQueue[1]] });
+      }
+      return Promise.resolve({ items: sampleQueue });
+    });
+
+    aiApi.submitPractice.mockImplementation(() => new Promise((resolve) => {
+      resolveSubmit = resolve;
+    }));
+
+    render(
+      <AppProviders queryClient={qc}>
+        <MemoryRouter initialEntries={['/practice']}>
+          <PracticePage />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText(/Belady 异常/)).toBeTruthy();
+
+    // Submit Q1 (id=501), then switch immediately to Q2 (id=502) before submit resolves
+    fireEvent.click(screen.getByRole('button', { name: /FIFO/ }));
+    fireEvent.click(screen.getAllByRole('button', { name: '提交答案' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /下一题|跳过/ })[0]);
+    expect(await screen.findByText(/死锁产生的必要条件有四个/)).toBeTruthy();
+
+    // Resolve Q1's submission while Q2 is on screen -> must NOT leak onto Q2
+    resolveSubmit({ isCorrect: true, correctAnswer: 'FIFO', explanation: 'FIFO 解析' });
+    await waitFor(() => {
+      expect(screen.getByText('对 1')).toBeTruthy();
+    });
+    expect(screen.queryByText(/回答正确/)).toBeNull();
+
+    // Navigate back to Q1 -> Q1 holds its own submitted result
+    fireEvent.click(screen.getByRole('button', { name: /上一题/ }));
+    expect(await screen.findByText(/回答正确/)).toBeTruthy();
+
+    // Rapid filter switch: single (pending) -> judgement (resolves) must abort stale single request
+    fireEvent.change(screen.getByLabelText('练习题型'), { target: { value: 'single' } });
+    expect(await screen.findByText('正在编排练习队列...')).toBeTruthy();
+    const singleCall = queueSignals.find((c) => c.params?.questionType === 'single');
+    expect(singleCall?.signal?.aborted).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('练习题型'), { target: { value: 'judgement' } });
+    expect(singleCall?.signal?.aborted).toBe(true);
+    expect(await screen.findByText(/死锁产生的必要条件有四个/)).toBeTruthy();
+
+    // Resolving the aborted request later must not overwrite the current queue
+    resolveFirstFilterQueue?.({ items: [sampleQueue[0]] });
+    await waitFor(() => {
+      expect(screen.getByText(/死锁产生的必要条件有四个/)).toBeTruthy();
+    });
   });
 });
