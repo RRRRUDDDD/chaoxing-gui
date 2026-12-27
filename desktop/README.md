@@ -10,7 +10,7 @@
 
 | 产物 | 用途 |
 |---|---|
-| `chaoxing-gui-setup-1.6.0-windows-x64.exe` | 当前用户 NSIS 安装；默认目录 `chaoxing_gui` |
+| `chaoxing-gui-setup-1.6.0-windows-x64.exe`、`chaoxing-gui-setup-1.6.0-windows-x64.exe.sha256` | 当前用户 NSIS 安装器及伴随 SHA256 校验；默认目录 `chaoxing_gui` |
 | `chaoxing-gui-portable-1.6.0-windows-x64.zip` | 完整解压后运行 `Start-Chaoxing.cmd` |
 | `chaoxing-gui-artifacts-1.6.0-windows-x64.json`、`SHA256SUMS.txt` | 版本、大小、SHA256 和签名可用性记录 |
 | ZIP 的 `.manifest.json`、`.sha256` | ZIP 与内部逐文件清单的完整性检查 |
@@ -28,7 +28,7 @@
 
 ### 构建与版本
 
-Windows 构建需要 PowerShell 7、Python 3.11+、Node 20、MSVC C++ Build Tools 与 Windows SDK、支持 NSIS 3 的近期 7-Zip（`7z.exe` 在 PATH，GitHub Windows runner 已提供），以及 Rust **1.95.0**（rustfmt/clippy）。Tauri Rust 依赖锁定 **2.11.5**，CLI 锁定 **2.11.4**。安装 Python 构建依赖时沿用 CI 的排除 PaddleOCR 策略和 PyInstaller **6.21.0**；两个 PyInstaller spec 保留原 console 模式。
+Windows 构建需要 PowerShell 7、Python 3.11+、Node 20、MSVC C++ Build Tools 与 Windows SDK、支持 NSIS 3 的近期 7-Zip（`7z.exe` 在 PATH，GitHub Windows runner 已提供），以及 Rust **1.95.0**（rustfmt/clippy）。Tauri Rust 依赖与 CLI 均锁定 **2.11.5**（`web` 侧 `@tauri-apps/api` 锁定 `2.11.1`）。本地 OCR 已拆分为可选 `requirements-ocr.txt`，CI 与打包构建直接安装 `requirements.txt` 与 PyInstaller **6.21.0**；两个 PyInstaller spec 保留原 console 模式。
 
 验证码使用 ddddocr **1.6.1** 的原始 `common_old.onnx` 和完整默认字符表，由 Pillow、NumPy、ONNX Runtime 执行现有文字识别路径。两个 spec 只收集这组资源和许可证/版本元数据，排除 ddddocr 运行时代码、OpenCV、beta/检测模型。构建环境仍会安装 ddddocr 的传递依赖；这些依赖不会全部进入发行包。升级 ddddocr 前必须重新核对模型与字符表 SHA256，并运行下列比较及冻结验证，不能只改版本号。
 
@@ -47,9 +47,9 @@ python desktop/scripts/version.py --check
 ./packaging/build_tauri.bat
 ```
 
-构建入口安装 Node 锁定依赖、执行 Web/Desktop/Python 回归、构建 Web 与冻结后端，再执行 Rust fmt/check/clippy/test、Tauri release 构建和 NSIS/ZIP 内容比对。Cargo 使用 `--locked -j 1`；所有 PyInstaller spec/work/dist 路径应和仓库处于同一磁盘。完整 `web/dist` 继续嵌在冻结后端中。CI 已预备并验证这些输入后使用 `build-tauri.ps1 -Prepared`。
+构建入口安装 Node 锁定依赖、执行 Web/Desktop/Python 回归、构建 Web 与冻结后端，再执行 Rust fmt/check/clippy/test、Tauri release 构建和 NSIS/ZIP 内容比对。Windows 下 Cargo 默认使用 `--locked -j 2`（可通过 `-CargoJobs` 或 `CARGO_BUILD_JOBS` 调整）；所有 PyInstaller spec/work/dist 路径应和仓库处于同一磁盘。`web/dist` 仅由独立 Python 版 `chaoxing.spec` 打包，`chaoxing-backend.spec` 不再携带重复的 `web/dist`（桌面前端由 Tauri 宿主内置提供，打包校验会拒绝后端目录中的 `_internal/web/dist`）。CI 已预备并验证这些输入后使用 `build-tauri.ps1 -Prepared`。
 
-Cargo 默认启用仅供测试的 `test-support` 特性，以保留原有 `cargo test --locked -j 1` 入口。正式构建额外传入 `--no-default-features`，Tauri 的 `required-features` 规则排除 `fake-backend`；最终包校验还会拒绝任何多余的测试程序。
+Cargo 默认启用仅供测试的 `test-support` 特性，以保留 `cargo test --locked` 入口。正式构建额外传入 `--no-default-features`，Tauri 的 `required-features` 规则排除 `fake-backend`；最终包校验还会拒绝任何多余的测试程序。
 
 Tauri 会在 NSIS 宿主中写入包类型标记，所以它与便携宿主的哈希不同。构建从编译输出独立计算 NSIS 预期字节；有证书时在签名回调中捕获已签 NSIS 宿主，再单独签便携宿主。资源清单中的后端和第三方依赖在打包时保持原字节。内容校验对两个宿主分别检查完整哈希，对其余全部文件使用相同资源清单。
 
@@ -71,7 +71,7 @@ pwsh -NoProfile -File desktop/scripts/verify-nsis.ps1 -InstallerPath desktop/rel
 
 `smoke-installation.ps1` 只在 fresh GitHub Windows runner，或明确传入 `-DisposableWindowsUser` 的专用隔离 Windows 用户/VM 中运行安装、卸载和 ZIP 宿主验收。不要在含真实账号的日常用户下运行或用 debug 环境变量替代隔离；release 不接受 `CHAOXING_TAURI_DEV_ROOT`、`CHAOXING_TAURI_DEV_BACKEND`、`CHAOXING_TAURI_DEV_HIDDEN`。脚本拒绝既存 Tauri 用户数据，安装与清理均限制在本次创建的路径。
 
-CI 保留 Python 3.11/3.13、Node 20、独立 Python 发行，以及 Rust/包校验、真实宿主和嵌套 Job 验收。任一步失败阻断发行路径，验证证据通过 artifact 留存；手动 workflow 默认不发布。尚未实际运行的远程 CI、缺 WebView2 干净机、安装后运行及签名门槛必须在阶段交付记录中保留。
+CI 支持 `pull_request` 轻量门禁（并行执行 `test-backend`、`test-web` 与独立前置 `test-rust`，跳过重量级全平台打包）；推送 `main` 或打 `v*` 标签时会复用 `test-web` 产出的 `web-dist` artifact 进行 Windows/Linux/macOS 构建与独立 Python 发行，并保留 Rust/包校验、真实宿主和嵌套 Job 验收。任一步失败阻断发行路径，验证证据通过 artifact 留存；手动 workflow 默认不发布。尚未实际运行的远程 CI、缺 WebView2 干净机、安装后运行及签名门槛必须在阶段交付记录中保留。
 
 ## 开发与构建
 
