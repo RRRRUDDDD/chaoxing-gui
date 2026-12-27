@@ -20,7 +20,13 @@ python -m venv .venv
 npm --prefix web ci
 ```
 
-`requirements.txt` 包含本地 OCR 相关依赖，安装可能耗时较长。PaddlePaddle 的 CPU/GPU 包需按运行平台选择；它与题库查询、验证码运行时不是同一条依赖路径。
+`requirements.txt` 仅包含核心运行依赖；如需启用本地 PaddleOCR 题目图片识别，请按需额外安装可选依赖：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-ocr.txt
+```
+
+PaddlePaddle 的 CPU/GPU 包需按运行平台选择；它与题库查询、验证码运行时不是同一条依赖路径。
 
 ### 启动 Web 界面
 
@@ -40,7 +46,7 @@ npm --prefix web run dev
 
 前端采用 MD3 × NotebookLM 分层架构（`web/src/app/` 懒加载路由、`shell/` 四档自适应外壳、`components/ui/` Radix/Vaul 原语、`stores/` Zustand 全局引擎、`features/` 9 大业务域）；字体离线打包并通过 `web/vite.config.js` 禁止 `.woff2` 内联以满足 Tauri 2 严格 CSP（详见 [web/README.md](../web/README.md) 与 [LESSONS.md](LESSONS.md)）。
 
-也可以在已准备好 Python、Node.js 和 npm 的 Windows 环境中运行 `start.bat`。该脚本会检查并安装依赖，包括 PaddlePaddle / PaddleOCR；它不是无需开发环境的桌面发行包。
+也可以在已准备好 Python、Node.js 和 npm 的 Windows 环境中运行 `start.bat`。该脚本会自动切换至仓库根目录，使用 `python -m pip` 检查并安装核心依赖及可选 OCR 依赖（`requirements-ocr.txt`）；它不是无需开发环境的桌面发行包。
 
 ### 命令行模式
 
@@ -99,13 +105,13 @@ python desktop/scripts/version.py --check
 
 同步脚本更新 Web/Desktop package、lock、Cargo 和 Tauri 版本，不升级依赖，不创建 Git 标签。
 
-推送 `main` 会触发 Windows CI 测试与构建，但不会自动发布 Release。发布入口为匹配版本的 `v*` 标签，或显式启用发布选项的手动 workflow。安装包格式、签名要求和产物校验详见 [桌面版指南](../desktop/README.md)。
+向 `main` 提交 Pull Request 会触发轻量门禁（并行执行 `test-backend`、`test-web` 与独立前置 `test-rust`，跳过重量级全平台打包）；推送 `main` 会复用 `test-web` 构建产物执行 Windows / Linux / macOS 全平台测试与构建，但不会自动发布 Release。发布入口为匹配版本的 `v*` 标签，或显式启用发布选项的手动 workflow。安装包格式、签名要求和产物校验详见 [桌面版指南](../desktop/README.md)。
 
 ### 源码便携包
 
 源码便携包入口为 `packaging/clean_and_build_portable.bat`，输出 `chaoxing_portable/`。它不同于 PyInstaller 独立 EXE，也不同于 Tauri 桌面便携 ZIP。
 
-**仅在不含个人数据的独立源码副本中运行。** 脚本会清理日志、`cache.json`、`cookies.txt`、`config.ini` 和旧构建产物，再安装嵌入式 Python 与依赖。不要在日常运行目录中使用，也不要将清理脚本视作对所有敏感文件的完整脱敏措施。
+脚本仅清理临时构建与前端缓存目录，不会删除仓库根目录的用户数据（`cookies.txt`、`config.ini`、`cache.json`、`*.log`）；下载嵌入式 Python 与 `get-pip.py` 时会核验固定 SHA256，任意依赖安装失败会立即返回非零退出码终止打包（可设 `CHAOXING_PORTABLE_SKIP_OCR=1` 跳过可选 OCR 依赖）。仍建议在干净的源码副本中打包，不要将用户敏感文件拷贝进便携输出目录。
 
 ## 数据与兼容性约定
 

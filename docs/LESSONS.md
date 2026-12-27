@@ -17,7 +17,7 @@
 
 ## 2. 学习通题型代码映射与归一化陷阱
 
-- **相关源码**：`api/decode.py` (`_get_question_type`)、`api/ai/engine.py` (`normalize_question_type`)、`api/ai/tiku_adapter.py`、`api/ai/db.py` (`_normalize_question_type_for_match`)
+- **相关源码**：`api/decode.py` (`_get_question_type`)、`api/ai/repos/helpers.py` (`QUESTION_TYPE_ALIASES` / `normalize_question_type_canonical`)、`api/ai/prompts.py` (`normalize_question_type`)、`api/ai/tiku_adapter.py`
 - **协议题型码**：
   - `"0"` -> `"single"`（单选题）
   - `"1"` -> `"multiple"`（多选题）
@@ -27,7 +27,7 @@
   - 其他未知代码 -> `"unknown"`
 - **历史踩坑**：
   - `decode.py` 对题型代码 `"4"` 输出 `"shortanswer"`，而早期 `normalize_question_type` 仅匹配 `short` / `简答题`，导致简答题被错误回落为“通用题” Prompt，答案格式与题库查重均失准。
-  - **防线**：任何新增题型别名或代码映射时，必须同步检查 `decode.py`、`engine.py`（Prompt 规则与标签）、`tiku_adapter.py`（校验匹配）与 `db.py`（SQLite 题库归一化），并在 `tests/test_decode.py`、`tests/test_quiz_fixtures.py` 与 `tests/test_ai_engine.py` 补充契约断言。
+  - **防线**：题型别名映射现已收敛为单一真源 `api/ai/repos/helpers.py`（供 `prompts.py` 与 SQLite 仓储共享）；新增题型别名或代码映射时，必须同步检查 `decode.py`、`repos/helpers.py`、`tiku_adapter.py`，并在 `tests/test_decode.py`、`tests/test_quiz_fixtures.py` 与 `tests/test_ai_engine.py` 补充契约断言。
 
 ---
 
@@ -63,7 +63,7 @@
 - **429 共享限流与并发收缩**：
   1. `ProviderRateLimiter` 按供应商粒度隔离并维护共享 `cooldown_until`。收到 HTTP 429 后，`parse_retry_after` 解析整数/浮点秒或 HTTP-date（上限 `MAX_RETRY_AFTER_SECONDS = 120.0`），缺失时按指数退避（最多 `MAX_RATE_LIMIT_RETRIES = 3` 次）。
   2. **释锁等待 + 错峰恢复**：`wait_before_request` 在持锁读取截止时间后**必须释锁休眠**，以便并发到达的新 429 可继续延后 `cooldown_until`；恢复放行时按 `DEFAULT_STAGGER_SECONDS = 0.25` 秒错峰，避免惊群重试。
-  3. **首次 429 自动降级串行**：触发首个 429 后原子置位 `degraded_serial = True`，后续请求额外获取串行锁（等效并发收缩为 1）直到会话重置。
+  3. **首次 429 自动降级串行与自动恢复**：触发首个 429 后原子置位 `degraded_serial = True`，后续请求获取串行锁（槽位等待支持 `cancel_check` 轮询取消）；当连续成功 5 次或超过 60 秒无新 429 时自动恢复并行并清空过期 `cooldown_until`，保存 AI 配置（`config.save`）也会重置限流器状态。
 - **API Key 与隐私脱敏**：
   1. 上游 LLM 网关（尤其代理/中转服务）报错时常在响应体中回显请求里的密钥。`classify_llm_error` 在分类和截断前**强制**把明文 `api_key` 替换为 `"[已隐藏 API Key]"`。
   2. 所有新增运行日志和报错同样必须经由 `api/privacy.py` 脱敏，禁止将账号密码、Cookie、Token 或明文密钥写入日志与诊断导出。
@@ -75,12 +75,13 @@
 - **相关源码**：`desktop/src-tauri/tauri.conf.json`、`desktop/src-tauri/src/lib.rs`、`desktop/src-tauri/src/updater.rs`、`desktop/src-tauri/src/webview_runtime.rs`、`packaging/chaoxing.spec`、`packaging/chaoxing-backend.spec`、`desktop/scripts/version.py`
 - **WebView2 启动门禁与打包约束**：
   1. `webview_runtime.rs` 在创建任何 Tauri 实例、后端进程或数据目录之前检测 Edge WebView2 运行时；未安装或检测失败时弹出原生 Win32 `MessageBoxW`（包含便携版 `Install-WebView2.cmd` 与离线包指引）并以退出码 `3` 终止，禁止落入崩溃或白屏。
-  2. PyInstaller 打包脚本锁定 `ddddocr==1.6.1`（见 `tests/test_packaging_specs.py`）；`packaging/chaoxing.spec` 与 `packaging/chaoxing-backend.spec` 共享资源清单，且后端 spec 必须排除 `pystray` 防止托盘依赖泄漏。
+  2. PyInstaller 打包脚本锁定 `ddddocr==1.6.1`（见 `tests/test_packaging_specs.py`）；`packaging/chaoxing.spec` 与 `packaging/chaoxing-backend.spec` 共享基础资源清单，但 `web/dist` 仅由独立版 `chaoxing.spec` 打包（后端 spec 禁止重复携带），且后端 spec 必须排除 `pystray` 防止托盘依赖泄漏。
   3. 发布前必须通过 `python desktop/scripts/version.py --check` 校验 `pyproject.toml`、`Cargo.toml`、`Cargo.lock`、`tauri.conf.json`、`web/package*.json`、`desktop/package*.json` 版本号严格一致。
-- **自动更新 SHA256 强制校验与便携版识别**：
-  1. `updater.rs` 流式下载安装包并边下边计算 SHA256，校验缺失或不匹配时**立即删除临时文件并返回错误**，严禁跳过校验启动未知 `.exe`。
-  2. `cancel_update_download` 仅在 `UpdatePhase::Downloading` 阶段生效；进入 `Verifying` / `Launching` 后锁定取消以消除安装器启动竞态。
-  3. `detect_install_mode_in_dir` 以 `uninstall.exe` 存在作为 NSIS 安装版优先判据（因为 NSIS 安装包也会附带 `Start-Chaoxing.cmd`），无 `uninstall.exe` 且存在 `Start-Chaoxing.cmd` / `package-manifest.json` / `.portable` 时判定为 `InstallMode::Portable`；便携版仅允许在系统浏览器打开受信任的 GitHub Releases 页面，禁止执行 NSIS 覆盖安装。
+- **自动更新安全边界、SHA256 校验与宿主退出**：
+  1. `install_update` 强制校验宿主 `updater_state.last_checked`，仅允许安装经宿主核验的版本/URL/SHA256；下载 URL 严格限定官方 GitHub Releases 前缀并逐跳验证 HTTPS 重定向终址，`CHAOXING_UPDATE_ENDPOINT` 与 loopback HTTP 仅在 `#[cfg(any(test, debug_assertions))]` 下放行。
+  2. `updater.rs` 流式下载安装包并边下边计算 SHA256，校验缺失或不匹配时**立即删除临时文件并返回错误**，严禁跳过校验启动未知 `.exe`；安装器启动成功（`InstallOutcome::Launched`）后宿主延时 ~150ms 停止后端并退出释放文件锁。
+  3. `cancel_update_download` 仅在 `UpdatePhase::Downloading` 阶段生效；进入 `Verifying` / `Launching` 后锁定取消以消除安装器启动竞态。
+  4. `detect_install_mode_in_dir` 以 `uninstall.exe` 存在作为 NSIS 安装版优先判据（因为 NSIS 安装包也会附带 `Start-Chaoxing.cmd`），无 `uninstall.exe` 且存在 `Start-Chaoxing.cmd` / `package-manifest.json` / `.portable` 时判定为 `InstallMode::Portable`；便携版仅允许在系统浏览器打开受信任的 GitHub Releases 页面，禁止执行 NSIS 覆盖安装。
 - **首屏底色对齐与防白闪**：
   1. `desktop/src-tauri/tauri.conf.json` 的主窗口 `backgroundColor` 必须与 MD3 浅色外层画布 `#F0F4F9` 对齐（暗色为 `#131314`），并与 `web/index.html` 防闪白样式及 `<meta name="theme-color">` 同步，避免桌面与移动端启动瞬间闪烁。
   2. `web/index.html` 在 React 挂载前通过首屏内联脚本读取 `localStorage` 中的 `chaoxing_theme_preference` 并结合 `prefers-color-scheme` 同步写入 `document.documentElement.dataset.theme`、`colorScheme` 与 `theme-color`（Tauri 2 构建会自动为 `index.html` 内联脚本注入 CSP SHA-256 哈希，无需放宽 `script-src 'self'` 为 `'unsafe-inline'`）。
@@ -91,7 +92,7 @@
 
 - **相关源码**：`web/vite.config.js`、`web/src/index.css`、`web/src/main.jsx`、`web/src/shell/TaskInterruptHost.jsx`、`web/src/components/ui/ResponsiveSheet.jsx`
 - **Tauri 2 严格 CSP 与静态资源约束**：
-  1. **禁止 `.woff2` 字体内联**：`tauri.conf.json` 的 CSP 不包含 `font-src data:`，`web/vite.config.js` 必须通过 `build.assetsInlineLimit` 排除 `.woff2`，确保 `@fontsource-variable/inter` 与 `@fontsource-variable/jetbrains-mono` 始终作为独立本地静态文件输出到 `dist/assets/*.woff2`，不得被内联为 `data:` URL。
+  1. **禁止 `.woff2` 字体内联**：`tauri.conf.json` 的 CSP 不包含 `font-src data:`，`web/vite.config.js` 必须通过 `build.assetsInlineLimit` 排除 `.woff2`，确保 `web/src/styles/fonts.css` 引用的 Latin 子集可变字体（`Inter Variable` 与 `JetBrains Mono Variable`）始终作为独立本地静态文件输出到 `dist/assets/*.woff2`，不得被内联为 `data:` URL。
   2. **本地图片预览严守 `data:` URL**：CSP 限定 `img-src 'self' data:`，AI 多模态截图与二维码预览必须使用 `data:` URL，禁止改为 `URL.createObjectURL(blob)` 赋值给 `<img src>`。
 - **CSS 级联与移动端触控红线**：
   1. `.md-state-layer`（MD3 8%/10%/12% 交互叠层）必须定义在 `@layer components` 而非 `@layer utilities`，否则其默认的 `position: relative` 会覆盖 Tailwind 的 `absolute`/`fixed` 定位工具类（导致输入框内嵌图标错位）。
