@@ -24,9 +24,9 @@ npm --prefix web run build
 ## 目录分层
 
 - `src/app/`：`HashRouter` 懒加载路由表（9 大业务域独立分包）、`QueryClient` 与 `applyAgentEffects` 联动层
-- `src/shell/`：MD3 四档自适应 `AppShell`（256px 侧栏 / 80px Rail / 移动 5-Tab 底栏）、全局悬浮运行胶囊、全站穿透 `TaskInterruptHost`、`Ctrl/Cmd+K` 命令面板
-- `src/components/ui/`：基于 Radix UI + Vaul 的 MD3 无头原语库（含 `<ResponsiveSheet>`、`Progress`、`SegmentedButton`、`Chip` 等）
-- `src/stores/` & `src/hooks/`：Zustand 三大核心引擎（`useSessionStore` / `useTaskStore` / `useUiStore`）与响应式/视口/快捷键 Hooks
+- `src/shell/`：MD3 四档自适应 `AppShell`（256px 侧栏 / 80px Rail / 移动 5-Tab 底栏 + 知识/AI 顶部二级分段切换栏）、路由级 `ErrorBoundary`、全局悬浮运行胶囊、全站穿透 `TaskInterruptHost`、`Ctrl/Cmd+K` 命令面板
+- `src/components/ui/`：基于 Radix UI + Vaul 的 MD3 无头原语库（含 `<ResponsiveSheet>`、纯 CSS `Progress`、`SegmentedButton`、`Chip` 等）
+- `src/stores/` & `src/hooks/`：Zustand 三大核心引擎（`useSessionStore`、`useTaskStore`［拆分为 `taskStoreState` / `taskPollingEngine` / `taskActions`］、`useUiStore`）与响应式/引用计数视口/快捷键 Hooks
 - `src/features/`：9 个按业务域拆分的高内聚模块（`auth`、`courses`、`monitor`、`ai-hub`、`question-bank`、`practice`、`study-graph`、`tutor`、`settings`）
 
 ## 界面概览
