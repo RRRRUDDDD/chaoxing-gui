@@ -1,11 +1,12 @@
 """Multi-model concurrent execution, validation retries, summary synthesis, and majority voting."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+import inspect
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from api.ai.llm import ModelCallResult, call_model, effective_answer_text
+from api.ai.llm import ModelCallError, ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
     SYSTEM_RULES,
@@ -15,6 +16,19 @@ from api.ai.prompts import (
 )
 from api.logger import logger
 from api.privacy import redact
+
+
+def _accepts_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+    if fn is call_model:
+        return True
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
 
 
 def call_model_with_correction(
@@ -27,6 +41,7 @@ def call_model_with_correction(
     timeout: int,
     retry_count: int,
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
 ) -> Tuple[ModelCallResult, str, bool, str, int]:
     """Invoke a model and append up to `max_correction_retries` feedback turns on validation failure.
@@ -40,12 +55,19 @@ def call_model_with_correction(
     last_reason = ""
 
     for corr_attempt in range(max_corr + 1):
+        if callable(cancel_check) and cancel_check():
+            raise ModelCallError("任务已取消", retryable=False)
+        call_kwargs: Dict[str, Any] = {
+            "timeout": timeout,
+            "retry_count": retry_count,
+        }
+        if cancel_check is not None and _accepts_kwarg(llm_caller, "cancel_check"):
+            call_kwargs["cancel_check"] = cancel_check
         res = llm_caller(
             platform,
             model,
             conv,
-            timeout=timeout,
-            retry_count=retry_count,
+            **call_kwargs,
         )
         last_res = res
         raw_text = effective_answer_text(res)
@@ -105,17 +127,26 @@ def run_vision_model(
     timeout: int,
     retry_count: int,
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
     failure_info: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[str, str, str, List[Dict[str, Any]]]]:
     """Try answering an image question with the configured vision model.
 
     Returns (answer, display_model_name, reasoning, model_responses) on success, else None.
-    When `failure_info` is provided, populates failure `reason` ('validation_failed' or
-    'api_error'), `model_key` ((platform_id, model_id)), and `error` on failure.
+    When `failure_info` is provided, populates failure `reason` ('validation_failed',
+    'api_error', or 'cancelled'), `model_key` ((platform_id, model_id)), and `error` on failure.
     """
     v_plat, v_model = vision_pair
     model_key = (v_plat["id"], v_model["id"])
+    if callable(cancel_check) and cancel_check():
+        if failure_info is not None:
+            failure_info.update({
+                "reason": "cancelled",
+                "model_key": model_key,
+                "error": "任务已取消",
+            })
+        return None
     try:
         vres, answer, valid_ok, valid_err, corr_retries = call_model_with_correction(
             v_plat,
@@ -126,6 +157,7 @@ def run_vision_model(
             timeout=timeout,
             retry_count=retry_count,
             max_correction_retries=max_correction_retries,
+            cancel_check=cancel_check,
             llm_caller=llm_caller,
         )
         if valid_ok and answer:
@@ -153,13 +185,15 @@ def run_vision_model(
         logger.warning("AI 视觉模型回答未通过校验，回退文本模型: {}", valid_err)
     except Exception as exc:
         err_text = redact(exc)
+        is_cancelled = bool(callable(cancel_check) and cancel_check())
         if failure_info is not None:
             failure_info.update({
-                "reason": "api_error",
+                "reason": "cancelled" if is_cancelled else "api_error",
                 "model_key": model_key,
-                "error": err_text,
+                "error": "任务已取消" if is_cancelled else err_text,
             })
-        logger.warning("AI 视觉模型直答失败，回退文本模型: {}", err_text)
+        if not is_cancelled:
+            logger.warning("AI 视觉模型直答失败，回退文本模型: {}", err_text)
     return None
 
 
@@ -172,6 +206,7 @@ def run_base_models(
     timeout: int,
     retry_count: int,
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
 ) -> List[Dict[str, Any]]:
     """Invoke one or more base text models (concurrently when >1) and collect normalized responses."""
@@ -189,6 +224,7 @@ def run_base_models(
                 timeout=timeout,
                 retry_count=per_model_retry,
                 max_correction_retries=max_correction_retries,
+                cancel_check=cancel_check,
                 llm_caller=llm_caller,
             )
             return {
@@ -220,10 +256,32 @@ def run_base_models(
     if len(base_models) == 1:
         model_responses.append(_invoke_one(base_models[0]))
     else:
-        with ThreadPoolExecutor(max_workers=min(5, len(base_models))) as pool:
-            futures = [pool.submit(_invoke_one, pair) for pair in base_models]
-            for fut in as_completed(futures):
-                model_responses.append(fut.result())
+        pool = ThreadPoolExecutor(max_workers=min(5, len(base_models)))
+        cancelled = False
+        try:
+            pending = [pool.submit(_invoke_one, pair) for pair in base_models]
+            while pending:
+                if callable(cancel_check) and cancel_check():
+                    cancelled = True
+                    break
+                still_pending = []
+                for fut in pending:
+                    if fut.done():
+                        model_responses.append(fut.result())
+                    else:
+                        still_pending.append(fut)
+                if not still_pending:
+                    break
+                try:
+                    still_pending[0].result(timeout=0.1)
+                except FuturesTimeoutError:
+                    pass
+                pending = still_pending
+        finally:
+            if cancelled:
+                pool.shutdown(wait=False, cancel_futures=True)
+            else:
+                pool.shutdown(wait=True)
     return model_responses
 
 
@@ -239,6 +297,7 @@ def synthesize_answers(
     validator: Callable[..., Any],
     timeout: int,
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
+    cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
 ) -> Tuple[str, str, str, Optional[Dict[str, Any]]]:
     """Synthesize final answer via summary tier model, falling back to majority vote.
@@ -250,7 +309,7 @@ def synthesize_answers(
     final_reasoning = ""
     summary_record: Optional[Dict[str, Any]] = None
 
-    if summary_models:
+    if summary_models and not (callable(cancel_check) and cancel_check()):
         s_plat, s_model = summary_models[0]
         summary_prompt = build_summary_prompt(
             title,
@@ -269,6 +328,7 @@ def synthesize_answers(
                 timeout=timeout,
                 retry_count=1,
                 max_correction_retries=max_correction_retries,
+                cancel_check=cancel_check,
                 llm_caller=llm_caller,
             )
             summary_record = {

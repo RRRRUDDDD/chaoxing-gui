@@ -646,6 +646,290 @@ class TestAgentToolSecurityBoundaries(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_llm_base_url("http://169.254.169.254/v1", allow_local=True)
 
+    # ------------------------------------------------------------------
+    # Task 2.7: ReAct fallback precision, parallel tool cancel/timeout, and char budget
+    # ------------------------------------------------------------------
+
+    def test_react_fallback_excludes_non_tool_400_422_and_does_not_poison_cache(self) -> None:
+        from api.ai.tools.loop import _NATIVE_TOOL_UNSUPPORTED, _should_fallback_to_react
+
+        non_tool_errors = [
+            ModelCallError("HTTP 400: context_length_exceeded: maximum context length", status_code=400, error_code="context_length_exceeded"),
+            ModelCallError("HTTP 400: 账户额度不足 insufficient_quota", status_code=400, error_code="insufficient_quota"),
+            ModelCallError("HTTP 400: invalid image format or image too large", status_code=400, error_code="invalid_image_format"),
+            ModelCallError("HTTP 422: invalid_request_error: temperature out of range", status_code=422, error_code="invalid_request_error"),
+            ModelCallError("HTTP 400: max_tokens exceeds token limit", status_code=400),
+        ]
+        for err in non_tool_errors:
+            with self.subTest(err=str(err)):
+                self.assertFalse(_should_fallback_to_react(err))
+
+        tool_unsupported_errors = [
+            ModelCallError("HTTP 400: tools parameter unsupported for this model", status_code=400),
+            ModelCallError("HTTP 422: function calling is not supported", status_code=422),
+            ModelCallError("HTTP 400: unknown field tools in schema", status_code=400),
+        ]
+        for err in tool_unsupported_errors:
+            with self.subTest(err=str(err)):
+                self.assertTrue(_should_fallback_to_react(err))
+
+        # Running the loop with a context_length_exceeded 400 raises directly without poisoning _NATIVE_TOOL_UNSUPPORTED
+        clear_native_tool_capability_cache()
+        plat, mod = self.cfg.resolve_agent_model()
+
+        def fail_ctx(*_a, **_kw):
+            raise ModelCallError("HTTP 400: context_length_exceeded", status_code=400, retryable=False, error_code="context_length_exceeded")
+
+        with self.assertRaises(ModelCallError):
+            run_agent_loop(
+                plat,
+                mod,
+                [{"role": "user", "content": "超长输入"}],
+                db=self.db,
+                config_store=self.cfg,
+                llm_caller=fail_ctx,
+            )
+        self.assertEqual(len(_NATIVE_TOOL_UNSUPPORTED), 0)
+
+    def test_parallel_readonly_tools_support_fast_cancel_and_per_tool_timeout(self) -> None:
+        import threading
+        import time
+        from api.ai.tools.loop import AgentRunCancelled
+        from api.ai.tools.registry import ToolRegistry, ToolSpec
+
+        plat, mod = self.cfg.resolve_agent_model()
+        slow_release = threading.Event()
+        slow_started = threading.Event()
+
+        reg = ToolRegistry()
+        reg.register(
+            ToolSpec(
+                name="ro_fast",
+                label="快速只读",
+                description="fast",
+                parameters={"type": "object", "properties": {}, "required": []},
+                read_only=True,
+                handler=lambda _a, _c: ({"ok": True, "data": "fast"}, []),
+            )
+        )
+        reg.register(
+            ToolSpec(
+                name="ro_slow",
+                label="慢速只读",
+                description="slow",
+                parameters={"type": "object", "properties": {}, "required": []},
+                read_only=True,
+                handler=lambda _a, _c: (slow_started.set() or slow_release.wait(timeout=3.0) or {"ok": True}, []),
+            )
+        )
+
+        # 1) Cancellation interrupts parallel batch quickly without waiting for slow_release
+        cancel_ev = threading.Event()
+        seq_cancel = iter([
+            ModelCallResult(
+                content="",
+                model_name="DeepSeek",
+                tool_calls=[
+                    {"id": "p1", "name": "ro_fast", "arguments": {}},
+                    {"id": "p2", "name": "ro_slow", "arguments": {}},
+                ],
+            ),
+        ])
+        threading.Timer(0.08, cancel_ev.set).start()
+        t0 = time.monotonic()
+        try:
+            with self.assertRaises(AgentRunCancelled):
+                run_agent_loop(
+                    plat,
+                    mod,
+                    [{"role": "user", "content": "并行取消"}],
+                    db=self.db,
+                    config_store=self.cfg,
+                    registry=reg,
+                    cancel_event=cancel_ev,
+                    llm_caller=lambda *a, **kw: next(seq_cancel),
+                )
+            self.assertLess(time.monotonic() - t0, 0.8)
+        finally:
+            slow_release.set()
+
+        # 2) Per-tool timeout records error trace and lets loop continue cleanly
+        slow_release.clear()
+        seq_timeout = iter([
+            ModelCallResult(
+                content="",
+                model_name="DeepSeek",
+                tool_calls=[
+                    {"id": "t1", "name": "ro_fast", "arguments": {}},
+                    {"id": "t2", "name": "ro_slow", "arguments": {}},
+                ],
+            ),
+            ModelCallResult(content="慢工具已超时，已返回其余结果。", model_name="DeepSeek"),
+        ])
+        try:
+            final_res, trace, _ = run_agent_loop(
+                plat,
+                mod,
+                [{"role": "user", "content": "并行超时"}],
+                db=self.db,
+                config_store=self.cfg,
+                registry=reg,
+                tool_timeout=0.12,
+                llm_caller=lambda *a, **kw: next(seq_timeout),
+            )
+            self.assertIn("慢工具已超时", final_res.content)
+            self.assertEqual(len(trace), 2)
+            self.assertTrue(trace[0]["ok"])
+            self.assertFalse(trace[1]["ok"])
+            self.assertIn("超时", trace[1]["summary"])
+        finally:
+            slow_release.set()
+
+    def test_loop_enforces_total_tool_output_character_budget(self) -> None:
+        from api.ai.tools.registry import ToolRegistry, ToolSpec
+
+        plat, mod = self.cfg.resolve_agent_model()
+        reg = ToolRegistry()
+        reg.register(
+            ToolSpec(
+                name="big_output",
+                label="大输出工具",
+                description="returns large text",
+                parameters={"type": "object", "properties": {"step": {"type": "integer"}}, "required": []},
+                read_only=False,
+                handler=lambda a, _c: ({"ok": True, "step": a.get("step"), "blob": "X" * 2000}, []),
+            )
+        )
+
+        captured_msgs = []
+        seq = iter([
+            ModelCallResult(content="", model_name="DeepSeek", tool_calls=[{"id": "b1", "name": "big_output", "arguments": {"step": 1}}]),
+            ModelCallResult(content="", model_name="DeepSeek", tool_calls=[{"id": "b2", "name": "big_output", "arguments": {"step": 2}}]),
+            ModelCallResult(content="", model_name="DeepSeek", tool_calls=[{"id": "b3", "name": "big_output", "arguments": {"step": 3}}]),
+            ModelCallResult(content="全部完成。", model_name="DeepSeek"),
+        ])
+
+        def capture_llm(p, m, msgs, **kw):
+            captured_msgs.append(list(msgs))
+            return next(seq)
+
+        final_res, trace, _ = run_agent_loop(
+            plat,
+            mod,
+            [{"role": "user", "content": "跑三步大输出"}],
+            db=self.db,
+            config_store=self.cfg,
+            registry=reg,
+            max_tool_output_chars=3000,
+            llm_caller=capture_llm,
+        )
+        self.assertEqual(final_res.content, "全部完成。")
+        self.assertEqual(len(trace), 3)
+        final_tool_msgs = [m for m in captured_msgs[-1] if m.get("role") == "tool"]
+        self.assertEqual(len(final_tool_msgs), 3)
+        total_tool_chars = sum(len(m["content"]) for m in final_tool_msgs)
+        self.assertLessEqual(total_tool_chars, 3000)
+        self.assertIn("早期工具输出已因上下文预算截断", final_tool_msgs[0]["content"])
+
+    # ------------------------------------------------------------------
+    # Task 2.9: Incremental SummaryCursor & partial tool trace persistence
+    # ------------------------------------------------------------------
+
+    def test_partial_tool_trace_persisted_on_error_and_cancellation(self) -> None:
+        import threading
+        from api.ai.study_ai import chat_with_tutor
+        from api.ai.tools.loop import AgentRunCancelled
+
+        # 1) Step 1 executes write tool (ai_save_question), Step 2 fails -> trace persisted to session
+        sess = self.db.create_agent_session("中断记忆测试")
+        err_seq = iter([
+            ModelCallResult(
+                content="",
+                model_name="DeepSeek",
+                tool_calls=[{
+                    "id": "w1",
+                    "name": "ai_save_question",
+                    "arguments": {"question": "1+1=?", "answer": "2", "question_type": "single"},
+                }],
+            ),
+        ])
+
+        def fail_on_step2(*_a, **_kw):
+            try:
+                return next(err_seq)
+            except StopIteration:
+                raise ModelCallError("HTTP 500: upstream error", status_code=500, retryable=False)
+
+        with patch("api.ai.study_ai.call_model", side_effect=fail_on_step2):
+            with self.assertRaises(ModelCallError):
+                chat_with_tutor(
+                    self.db,
+                    self.cfg,
+                    session_id=sess["id"],
+                    message="帮我把 1+1=2 入库",
+                    enable_tools=True,
+                )
+
+        saved_after_err = self.db.get_agent_session(sess["id"])
+        self.assertEqual(len(saved_after_err["messages"]), 2)
+        partial_msg = saved_after_err["messages"][-1]
+        self.assertTrue(partial_msg.get("partial"))
+        self.assertEqual(len(partial_msg.get("toolCalls") or []), 1)
+        self.assertEqual(partial_msg["toolCalls"][0]["name"], "ai_save_question")
+        self.assertTrue(partial_msg["toolCalls"][0]["ok"])
+
+        # Follow-up turn receives the persisted partial tool trace in history!
+        seen_turn2 = []
+        with patch(
+            "api.ai.study_ai.call_model",
+            side_effect=lambda p, m, msgs, **kw: (seen_turn2.append(msgs) or ModelCallResult(content="上一轮已入库。", model_name="DeepSeek")),
+        ):
+            chat_with_tutor(
+                self.db,
+                self.cfg,
+                session_id=sess["id"],
+                message="刚刚入库了吗？",
+                enable_tools=False,
+            )
+        assistant_history = "\n".join(m["content"] for m in seen_turn2[0] if m["role"] == "assistant")
+        self.assertIn("ai_save_question", assistant_history)
+
+        # 2) Step 1 executes write tool, then cancel_event triggers -> trace also persisted
+        sess2 = self.db.create_agent_session("取消记忆测试")
+        cancel_ev = threading.Event()
+        step_counter = {"n": 0}
+
+        def cancel_after_tool(*_a, **_kw):
+            step_counter["n"] += 1
+            if step_counter["n"] == 1:
+                return ModelCallResult(
+                    content="",
+                    model_name="DeepSeek",
+                    tool_calls=[{
+                        "id": "w2",
+                        "name": "ai_save_question",
+                        "arguments": {"question": "2+2=?", "answer": "4", "question_type": "single"},
+                    }],
+                )
+            cancel_ev.set()
+            raise ModelCallError("任务已取消", retryable=False)
+
+        with patch("api.ai.study_ai.call_model", side_effect=cancel_after_tool):
+            with self.assertRaises(AgentRunCancelled):
+                chat_with_tutor(
+                    self.db,
+                    self.cfg,
+                    session_id=sess2["id"],
+                    message="把 2+2=4 入库",
+                    enable_tools=True,
+                    cancel_event=cancel_ev,
+                )
+
+        saved_after_cancel = self.db.get_agent_session(sess2["id"])
+        self.assertEqual(len(saved_after_cancel["messages"]), 2)
+        self.assertTrue(saved_after_cancel["messages"][-1].get("partial"))
+        self.assertEqual(saved_after_cancel["messages"][-1]["toolCalls"][0]["name"], "ai_save_question")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1331,6 +1331,71 @@ class TestAISubsystem(unittest.TestCase):
         r_save = client.post("/api/ai/rpc", json={"action": "config.save", "params": {"config": cfg}})
         self.assertEqual(r_save.status_code, 400)
 
+    def test_config_save_resets_rate_limiter_and_incremental_summary_cursor(self):
+        from api.ai.rate_limit import default_rate_limiters
+
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-test-key"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
+        self.cfg.save(cfg)
+
+        test_app = Flask(__name__)
+        test_app.register_blueprint(
+            create_ai_blueprint(lambda: self.db, lambda: self.cfg, lambda: self.engine, lambda: self.server)
+        )
+        client = test_app.test_client()
+
+        # 1) config.save resets degraded rate limiters
+        limiter = default_rate_limiters.get_for_platform(cfg["platforms"][0])
+        limiter.record_rate_limit("5", attempt=0)
+        self.assertTrue(limiter.degraded_serial)
+        r_save = client.post("/api/ai/rpc", json={"action": "config.save", "params": {"config": cfg}})
+        self.assertEqual(r_save.status_code, 200)
+        self.assertFalse(limiter.degraded_serial)
+        self.assertIsNone(limiter.cooldown_until)
+
+        # 2) Incremental SummaryCursor prevents re-compressing on every turn after turn 10
+        sess = self.db.create_agent_session("增量摘要测试")
+        # 22 messages -> 20 kept, 2 dropped on turn 11
+        msgs = []
+        for idx in range(11):
+            msgs.append({"role": "user", "content": f"第{idx + 1}问"})
+            msgs.append({"role": "assistant", "content": f"第{idx + 1}答"})
+        self.db.update_agent_session(sess["id"], msgs)
+
+        summary_calls = []
+
+        def fake_inc_llm(platform, model, messages, **kwargs):
+            if len(messages) == 1 and "学习背景摘要" in messages[0]["content"]:
+                summary_calls.append(messages[0]["content"])
+                return ModelCallResult(content=f"摘要第{len(summary_calls)}版", model_name="DeepSeek")
+            return ModelCallResult(content="收到。", model_name="DeepSeek")
+
+        with patch("api.ai.study_ai.call_model", side_effect=fake_inc_llm):
+            # Turn 12: first overflow (2 dropped, summary empty) -> compresses once, cursor=2
+            res1 = chat_with_tutor(self.db, self.cfg, session_id=sess["id"], message="第12问", enable_tools=False)
+            self.assertEqual(len(summary_calls), 1)
+            self.assertEqual(res1["session"]["summaryCursor"], 2)
+
+            # Turn 13 (4 dropped, new=2 < 6) & Turn 14 (6 dropped, new=4 < 6) -> NO summary calls!
+            res2 = chat_with_tutor(self.db, self.cfg, session_id=sess["id"], message="第13问", enable_tools=False)
+            res3 = chat_with_tutor(self.db, self.cfg, session_id=sess["id"], message="第14问", enable_tools=False)
+            self.assertEqual(len(summary_calls), 1)
+            self.assertEqual(res2["session"]["summaryCursor"], 2)
+            self.assertEqual(res3["session"]["summaryCursor"], 2)
+
+            # Turn 15 (8 dropped, new=6 >= 6) -> incrementally compresses ONLY new slice, advances cursor to 8
+            res4 = chat_with_tutor(self.db, self.cfg, session_id=sess["id"], message="第15问", enable_tools=False)
+            self.assertEqual(len(summary_calls), 2)
+            self.assertEqual(res4["session"]["summaryCursor"], 8)
+            self.assertNotIn("第1问", summary_calls[-1])
+            self.assertIn("第2问", summary_calls[-1])
+
+        # Clear resets summaryCursor to 0
+        cleared = self.db.clear_agent_session(sess["id"])
+        self.assertEqual(cleared["summaryCursor"], 0)
+        self.assertEqual(cleared["summary"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

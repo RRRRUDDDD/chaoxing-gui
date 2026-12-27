@@ -1,7 +1,7 @@
 """Multi-step agentic tool loop and ReAct fallback parsing."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import inspect
 import json
 import re
@@ -26,6 +26,8 @@ from api.privacy import redact
 
 MAX_AGENT_STEPS = 8
 MAX_TOOLS_PER_STEP = 6
+PARALLEL_TOOL_TIMEOUT_S = 30.0
+MAX_TOOL_OUTPUT_TOTAL_CHARS = 48_000
 
 
 class AgentRunCancelled(RuntimeError):
@@ -128,6 +130,7 @@ def _invoke_llm(
     tools: Optional[List[Dict[str, Any]]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     on_delta: Optional[Callable[[str, str], None]] = None,
+    on_stream_reset: Optional[Callable[[], None]] = None,
 ) -> ModelCallResult:
     kwargs: Dict[str, Any] = {"timeout": timeout, "retry_count": retry_count}
     if tools is not None:
@@ -136,6 +139,8 @@ def _invoke_llm(
         kwargs["cancel_check"] = cancel_check
     if on_delta is not None and _caller_accepts_kwarg(llm_caller, "on_delta"):
         kwargs["on_delta"] = on_delta
+    if on_stream_reset is not None and _caller_accepts_kwarg(llm_caller, "on_stream_reset"):
+        kwargs["on_stream_reset"] = on_stream_reset
     return llm_caller(platform, model, messages, **kwargs)
 
 
@@ -226,14 +231,128 @@ def _react_tools_prompt(tools: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_REACT_EXCLUDED_ERROR_CODES = frozenset({
+    "context_length_exceeded",
+    "string_above_max_length",
+    "max_tokens_exceeded",
+    "insufficient_quota",
+    "quota_exceeded",
+    "billing_hard_limit_reached",
+    "insufficient_balance",
+    "invalid_api_key",
+    "authentication_error",
+    "invalid_x_api_key",
+    "unauthorized",
+    "rate_limit_error",
+    "invalid_image",
+    "invalid_image_format",
+    "invalid_image_url",
+    "image_parse_error",
+})
+_REACT_EXCLUDED_SUBSTRINGS = (
+    "context_length_exceeded",
+    "context length",
+    "maximum context",
+    "too many tokens",
+    "token limit",
+    "max_tokens",
+    "max_completion_tokens",
+    "上下文长度",
+    "insufficient_quota",
+    "quota_exceeded",
+    "insufficient_balance",
+    "quota",
+    "额度不足",
+    "billing",
+    "invalid_api_key",
+    "unauthorized",
+    "rate limit",
+    "频率限制",
+    "image",
+    "图片",
+)
+_REACT_TOOL_UNSUPPORTED_HINTS = (
+    "unsupported",
+    "not support",
+    "does not support",
+    "doesn't support",
+    "not allowed",
+    "not available",
+    "not implemented",
+    "unknown",
+    "unrecognized",
+    "unexpected",
+    "invalid",
+    "schema",
+    "不支持",
+    "未支持",
+    "禁用",
+)
+
+
 def _should_fallback_to_react(exc: ModelCallError) -> bool:
+    code = str(getattr(exc, "error_code", "") or "").strip().lower()
+    if code in _REACT_EXCLUDED_ERROR_CODES:
+        return False
+    msg = str(exc).lower()
+    if any(token in msg for token in _REACT_EXCLUDED_SUBSTRINGS):
+        return False
     if exc.status_code in (400, 403, 404, 422, 500, 501):
-        msg = str(exc).lower()
-        if any(k in msg for k in ("tool", "function", "unsupported", "not support", "schema", "invalid_request")):
+        mentions_tools = any(k in msg for k in ("tool", "function", "tools", "functions"))
+        if mentions_tools and any(h in msg for h in _REACT_TOOL_UNSUPPORTED_HINTS):
             return True
-        if exc.status_code in (400, 422) and any(k in msg for k in ("invalid", "400", "422")):
+        if exc.status_code == 501 and "not implemented" in msg:
             return True
     return False
+
+
+def _enforce_tool_output_budget(
+    working_messages: List[Dict[str, Any]],
+    max_total_chars: int = MAX_TOOL_OUTPUT_TOTAL_CHARS,
+) -> None:
+    """Keep total tool-output characters within budget by compacting earliest tool outputs first."""
+    budget = max(1000, int(max_total_chars))
+    obs_indices: List[int] = []
+    for idx, msg in enumerate(working_messages):
+        role = msg.get("role")
+        content = msg.get("content")
+        if not isinstance(content, str):
+            continue
+        if role == "tool" or (role == "user" and content.startswith("【工具执行结果】")):
+            obs_indices.append(idx)
+
+    if not obs_indices:
+        return
+
+    total = sum(len(working_messages[i]["content"]) for i in obs_indices)
+    if total <= budget:
+        return
+
+    marker = "\n...[早期工具输出已因上下文预算截断]"
+    compact_keep = min(360, max(120, budget // max(4, len(obs_indices) * 2)))
+
+    # 1) Compact earliest observation messages first, preserving the latest observation intact when possible
+    for idx in obs_indices[:-1]:
+        if total <= budget:
+            return
+        cur = working_messages[idx]["content"]
+        if len(cur) > compact_keep + len(marker):
+            trimmed = cur[:compact_keep] + marker
+            total -= len(cur) - len(trimmed)
+            working_messages[idx] = {**working_messages[idx], "content": trimmed}
+
+    # 2) If still over budget, trim remaining observations (including latest) proportionally
+    if total > budget:
+        for idx in obs_indices:
+            if total <= budget:
+                break
+            cur = working_messages[idx]["content"]
+            excess = total - budget
+            keep = max(80, len(cur) - excess - len(marker))
+            if keep + len(marker) < len(cur):
+                trimmed = cur[:keep] + marker
+                total -= len(cur) - len(trimmed)
+                working_messages[idx] = {**working_messages[idx], "content": trimmed}
 
 
 def _synthesize_fallback_reply(tool_trace: List[Dict[str, Any]]) -> str:
@@ -264,6 +383,9 @@ def run_agent_loop(
     approval_gate: Optional[Callable[[Dict[str, Any]], bool]] = None,
     auto_approve_low_risk: bool = False,
     current_images: Optional[List[str]] = None,
+    tool_timeout: float = PARALLEL_TOOL_TIMEOUT_S,
+    max_tool_output_chars: int = MAX_TOOL_OUTPUT_TOTAL_CHARS,
+    tool_trace_out: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[ModelCallResult, List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Run an agentic multi-step tool loop.
 
@@ -277,7 +399,7 @@ def run_agent_loop(
     search_enabled = bool((cfg.get("search") or {}).get("enabled", False))
     tools = active_registry.build_schemas(search_enabled=search_enabled)
     working_messages = list(messages)
-    tool_trace: List[Dict[str, Any]] = []
+    tool_trace: List[Dict[str, Any]] = tool_trace_out if tool_trace_out is not None else []
     ui_effects: List[Dict[str, Any]] = []
     course_cache: Dict[str, List[Dict[str, Any]]] = {}
     cache_lock = threading.Lock()
@@ -343,7 +465,11 @@ def run_agent_loop(
             elif kind == "text":
                 _emit({"type": "text_delta", "delta": chunk, "step": step_num})
 
+        def _handle_stream_reset() -> None:
+            _emit({"type": "stream_reset", "step": step_num, "resetReasoning": True})
+
         delta_cb = _handle_delta if on_event is not None else None
+        reset_cb = _handle_stream_reset if on_event is not None else None
         try:
             return _invoke_llm(
                 llm_caller,
@@ -355,6 +481,7 @@ def run_agent_loop(
                 tools=step_tools,
                 cancel_check=cancel_check_fn,
                 on_delta=delta_cb,
+                on_stream_reset=reset_cb,
             )
         except ModelCallError:
             if cancel_event is not None and cancel_event.is_set():
@@ -517,26 +644,68 @@ def run_agent_loop(
         batch = calls[:MAX_TOOLS_PER_STEP]
         can_parallel = len(batch) > 1 and all(tc["name"] in read_only_tools for tc in batch)
         batch_outputs: List[Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]] = []
+        per_tool_timeout = max(0.05, float(tool_timeout))
 
         if can_parallel:
-            with ThreadPoolExecutor(max_workers=min(4, len(batch))) as pool:
-                futures = [pool.submit(_run_one_tool, tc) for tc in batch]
-                for tc, fut in zip(batch, futures):
-                    _check_cancelled()
-                    t_res, t_effects, trace_item = fut.result()
-                    batch_outputs.append((tc, t_res, t_effects, trace_item))
+            pool = ThreadPoolExecutor(max_workers=min(4, len(batch)))
+            cancelled_parallel = False
+            timed_out_parallel = False
+            try:
+                submitted = [(tc, pool.submit(_run_one_tool, tc), time.monotonic()) for tc in batch]
+                for tc, fut, started_at in submitted:
+                    deadline = started_at + per_tool_timeout
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled_parallel = True
+                            _emit({"type": "cancelled"})
+                            raise AgentRunCancelled("已取消本次 Agent 执行")
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out_parallel = True
+                            fut.cancel()
+                            t_res = {
+                                "ok": False,
+                                "error": f"工具执行超时（>{per_tool_timeout:g}秒），已跳过该调用",
+                            }
+                            t_effects: List[Dict[str, Any]] = []
+                            trace_item = {
+                                "id": tc["id"],
+                                "name": tc["name"],
+                                "label": tool_labels.get(tc["name"], tc["name"]),
+                                "arguments": sanitize_args_for_trace(tc.get("arguments") or {}),
+                                "ok": False,
+                                "summary": redact(t_res["error"]),
+                                "durationMs": int((time.monotonic() - started_at) * 1000),
+                                "resultPreview": redact(json.dumps(t_res, ensure_ascii=False))[:1500],
+                            }
+                            _emit({"type": "tool_done", "trace": trace_item})
+                            batch_outputs.append((tc, t_res, t_effects, trace_item))
+                            tool_trace.append(trace_item)
+                            break
+                        try:
+                            t_res, t_effects, trace_item = fut.result(timeout=min(0.1, remaining))
+                            batch_outputs.append((tc, t_res, t_effects, trace_item))
+                            tool_trace.append(trace_item)
+                            break
+                        except FuturesTimeoutError:
+                            continue
+            finally:
+                if cancelled_parallel or timed_out_parallel:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                else:
+                    pool.shutdown(wait=True)
         else:
             for tc in batch:
                 _check_cancelled()
                 t_res, t_effects, trace_item = _run_one_tool(tc)
                 batch_outputs.append((tc, t_res, t_effects, trace_item))
+                tool_trace.append(trace_item)
 
         if use_react_fallback:
             working_messages.append({"role": "assistant", "content": res.content})
             observation_lines: List[str] = []
-            for tc, t_res, t_effects, trace_item in batch_outputs:
+            for tc, t_res, t_effects, _trace_item in batch_outputs:
                 ui_effects.extend(t_effects)
-                tool_trace.append(trace_item)
                 serialized = json.dumps(t_res, ensure_ascii=False)
                 observation_lines.append(f"工具 {tc['name']} 返回：\n{serialized[:4500]}")
             working_messages.append({
@@ -549,9 +718,8 @@ def run_agent_loop(
                 "content": res.content,
                 "tool_calls": batch,
             })
-            for tc, t_res, t_effects, trace_item in batch_outputs:
+            for tc, t_res, t_effects, _trace_item in batch_outputs:
                 ui_effects.extend(t_effects)
-                tool_trace.append(trace_item)
                 serialized = json.dumps(t_res, ensure_ascii=False)
                 working_messages.append({
                     "role": "tool",
@@ -559,6 +727,7 @@ def run_agent_loop(
                     "name": tc["name"],
                     "content": serialized[:6000],
                 })
+        _enforce_tool_output_budget(working_messages, max_total_chars=max_tool_output_chars)
 
     # Reached step cap: ask model to summarize without tools (avoid consecutive user messages in ReAct mode!)
     _check_cancelled()

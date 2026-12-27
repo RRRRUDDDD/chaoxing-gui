@@ -1,6 +1,7 @@
 """Material-aware question batching, batch LLM invocation, and single-question fallback."""
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import time
@@ -29,6 +30,19 @@ from api.question_images import download_image, png_data_url, validate_images
 
 _IMG_SRC_RE = re.compile(r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>', re.IGNORECASE)
 MAX_BATCH_TIMEOUT_S = 120
+
+
+def _fn_accepts_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+    if fn is call_model:
+        return True
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
 
 
 def compute_batch_timeout(base_timeout: int, item_count: int) -> int:
@@ -202,13 +216,18 @@ def solve_text_batch(
         if callable(cancel_check) and cancel_check():
             return _build_outcome("任务已取消")
         effective_timeout = compute_batch_timeout(timeout, len(unresolved_ids))
+        call_kwargs: Dict[str, Any] = {
+            "timeout": effective_timeout,
+            "retry_count": retry_count,
+        }
+        if cancel_check is not None and _fn_accepts_kwarg(llm_caller, "cancel_check"):
+            call_kwargs["cancel_check"] = cancel_check
         try:
             res = llm_caller(
                 platform,
                 model,
                 conv,
-                timeout=effective_timeout,
-                retry_count=retry_count,
+                **call_kwargs,
             )
         except ModelCallError as exc:
             return _build_outcome(redact(exc))
@@ -329,6 +348,19 @@ def run_batch_answering(
     def _cancelled() -> bool:
         return bool(callable(cancel_check) and cancel_check())
 
+    def _call_single(q_info: Dict[str, Any]) -> Dict[str, Any]:
+        single_kwargs: Dict[str, Any] = {
+            "allow_local": False,
+            "allow_ai": True,
+            "record_log": record_log,
+            "request_path": request_path,
+            "request_method": request_method,
+            "auto_save": should_auto_save,
+        }
+        if cancel_check is not None and _fn_accepts_kwarg(answer_single_fn, "cancel_check"):
+            single_kwargs["cancel_check"] = cancel_check
+        return answer_single_fn(q_info, **single_kwargs)
+
     # 1. Local SQLite lookup and partition image vs pure-text questions
     for idx, q_info in enumerate(questions):
         if _cancelled():
@@ -352,10 +384,12 @@ def run_batch_answering(
 
         if allow_local:
             started = time.monotonic()
+            lookup_kwargs: Dict[str, Any] = {"cfg": cfg, "allow_same_check": allow_ai}
+            if cancel_check is not None and _fn_accepts_kwarg(lookup_local_fn, "cancel_check"):
+                lookup_kwargs["cancel_check"] = cancel_check
             matched, local_status = lookup_local_fn(
                 {"title": title, "options": options_text, "type": qtype},
-                cfg=cfg,
-                allow_same_check=allow_ai,
+                **lookup_kwargs,
             )
             if matched and matched.get("answer"):
                 elapsed = int((time.monotonic() - started) * 1000)
@@ -402,15 +436,7 @@ def run_batch_answering(
         if _cancelled():
             results[entry["index"]] = _cancelled_result(entry["q_info"])
             continue
-        res = answer_single_fn(
-            entry["q_info"],
-            allow_local=False,
-            allow_ai=True,
-            record_log=record_log,
-            request_path=request_path,
-            request_method=request_method,
-            auto_save=should_auto_save,
-        )
+        res = _call_single(entry["q_info"])
         res.setdefault("id", str(entry["q_info"].get("id") or ""))
         results[entry["index"]] = res
 
@@ -439,15 +465,7 @@ def run_batch_answering(
 
                 if len(batch["items"]) == 1:
                     entry = batch["items"][0]
-                    single_res = answer_single_fn(
-                        entry["q_info"],
-                        allow_local=False,
-                        allow_ai=True,
-                        record_log=record_log,
-                        request_path=request_path,
-                        request_method=request_method,
-                        auto_save=should_auto_save,
-                    )
+                    single_res = _call_single(entry["q_info"])
                     single_res.setdefault("id", str(entry["q_info"].get("id") or ""))
                     results[entry["index"]] = single_res
                     continue
@@ -540,15 +558,7 @@ def run_batch_answering(
                     if _cancelled():
                         results[entry["index"]] = _cancelled_result(entry["q_info"])
                         continue
-                    single_res = answer_single_fn(
-                        entry["q_info"],
-                        allow_local=False,
-                        allow_ai=True,
-                        record_log=record_log,
-                        request_path=request_path,
-                        request_method=request_method,
-                        auto_save=should_auto_save,
-                    )
+                    single_res = _call_single(entry["q_info"])
                     single_res.setdefault("id", str(entry["q_info"].get("id") or ""))
                     results[entry["index"]] = single_res
 

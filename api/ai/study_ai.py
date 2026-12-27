@@ -33,10 +33,32 @@ def _emit_event(on_event: Optional[Callable[[Dict[str, Any]], None]], event: Dic
 
 _HISTORY_MAX_MESSAGES = 20
 _HISTORY_MAX_CHARS = 16000
+_SUMMARY_INCREMENTAL_THRESHOLD = 6
 _CHAOXING_COMMAND_HINT_RE = re.compile(
     r"^(帮我|请)?(查看|列出|看看|获取|停止|暂停|取消|恢复|启动|开始|打开|关闭|修改|设置).{0,24}(课程|章节|刷课|任务|进度|日志|关机|倍速|并发|协同|设置)",
     flags=re.I,
 )
+
+
+def _save_session(
+    db: Any,
+    session_id: str,
+    messages: List[Dict[str, Any]],
+    *,
+    title: Optional[str] = None,
+    summary: Optional[str] = None,
+    summary_cursor: Optional[int] = None,
+) -> Dict[str, Any]:
+    sessions_repo = getattr(db, "sessions", None)
+    if sessions_repo is not None and hasattr(sessions_repo, "update_agent_session"):
+        return sessions_repo.update_agent_session(
+            session_id,
+            messages,
+            title=title,
+            summary=summary,
+            summary_cursor=summary_cursor,
+        )
+    return db.update_agent_session(session_id, messages, title=title, summary=summary)
 
 
 def _clean_session_title(text: str) -> str:
@@ -349,6 +371,7 @@ def chat_with_tutor(
     sess = db.get_agent_session(session_id) if session_id else None
     history = list(sess.get("messages") or []) if sess else []
     session_summary = str(sess.get("summary") or "").strip() if sess else ""
+    summary_cursor = max(0, int(sess.get("summaryCursor") or 0)) if sess else 0
 
     if truncate_from_index is not None:
         if not sess:
@@ -357,8 +380,9 @@ def chat_with_tutor(
         if idx < 0 or idx > len(history):
             raise ValueError("消息索引越界")
         history = history[:idx]
-        if idx == 0:
+        if idx == 0 or idx < summary_cursor:
             session_summary = ""
+            summary_cursor = 0
 
     if regenerate:
         if not sess:
@@ -475,15 +499,25 @@ def chat_with_tutor(
             logger.debug("加载学科 {} 知识图谱上下文失败: {}", subject_id, redact(exc))
 
     kept_history, dropped_history = _partition_history_messages(history)
-    if dropped_history:
-        session_summary = _compress_session_summary(
+    dropped_count = len(dropped_history)
+    if summary_cursor > dropped_count:
+        summary_cursor = dropped_count
+    new_overflow = dropped_history[summary_cursor:]
+    should_compress = bool(new_overflow) and (
+        not session_summary or len(new_overflow) >= _SUMMARY_INCREMENTAL_THRESHOLD
+    )
+    if should_compress:
+        updated_summary = _compress_session_summary(
             platform,
             model,
             session_summary,
-            dropped_history,
+            new_overflow,
             timeout=call_timeout,
             cancel_event=cancel_event,
         )
+        if updated_summary != session_summary or (updated_summary and summary_cursor < dropped_count):
+            session_summary = updated_summary
+            summary_cursor = dropped_count
     if session_summary:
         context_blocks.append(f"【早期对话学习背景摘要】\n{session_summary}")
 
@@ -516,24 +550,76 @@ def chat_with_tutor(
     tool_calls_trace: List[Dict[str, Any]] = []
     ui_effects: List[Dict[str, Any]] = []
 
+    def _build_user_entry(ts: str) -> Dict[str, Any]:
+        entry: Dict[str, Any] = {"role": "user", "content": text, "timestamp": ts}
+        if valid_images:
+            # Persist only lightweight image metadata (never raw base64 payloads) to keep SQLite & Tauri IPC compact
+            entry["imageCount"] = len(valid_images)
+            entry["imagesMeta"] = _summarize_images_meta(valid_images)
+        return entry
+
+    def _persist_partial_trace(exc: BaseException) -> None:
+        if not tool_calls_trace:
+            return
+        try:
+            now_partial = utc_now_iso()
+            user_entry = _build_user_entry(now_partial)
+            is_cancelled = isinstance(exc, AgentRunCancelled)
+            header = (
+                "本轮对话已中途取消，以下工具在取消前已执行："
+                if is_cancelled
+                else f"本轮对话因异常中断（{redact(exc)[:160]}），以下工具在中断前已执行："
+            )
+            lines = [header]
+            for tc in tool_calls_trace:
+                icon = "✅" if tc.get("ok") else "❌"
+                lines.append(f"- {icon} {tc.get('label') or tc.get('name')}：{tc.get('summary') or ''}")
+            partial_assistant: Dict[str, Any] = {
+                "role": "assistant",
+                "content": "\n".join(lines),
+                "partial": True,
+                "interrupted": True,
+                "toolCalls": list(tool_calls_trace),
+                "timestamp": utc_now_iso(),
+            }
+            partial_history = list(history) + [user_entry, partial_assistant]
+            partial_title = sess["title"]
+            if partial_title in ("新对话", "快捷辅导", "") and len(partial_history) <= 2:
+                partial_title = _clean_session_title(text)
+            _save_session(
+                db,
+                session_id,
+                partial_history,
+                title=partial_title,
+                summary=session_summary,
+                summary_cursor=summary_cursor,
+            )
+        except Exception as persist_exc:
+            logger.debug("中断轮次持久化部分工具轨迹失败: {}", redact(persist_exc))
+
     if enable_tools:
-        res, tool_calls_trace, ui_effects = run_agent_loop(
-            platform,
-            model,
-            llm_messages,
-            db=db,
-            config_store=config_store,
-            engine=engine,
-            chaoxing_bridge=chaoxing_bridge,
-            chaoxing_ctx=chaoxing_ctx,
-            timeout=call_timeout,
-            llm_caller=call_model,
-            on_event=on_event,
-            cancel_event=cancel_event,
-            approval_gate=approval_gate,
-            auto_approve_low_risk=auto_approve_low_risk,
-            current_images=valid_images,
-        )
+        try:
+            res, tool_calls_trace, ui_effects = run_agent_loop(
+                platform,
+                model,
+                llm_messages,
+                db=db,
+                config_store=config_store,
+                engine=engine,
+                chaoxing_bridge=chaoxing_bridge,
+                chaoxing_ctx=chaoxing_ctx,
+                timeout=call_timeout,
+                llm_caller=call_model,
+                on_event=on_event,
+                cancel_event=cancel_event,
+                approval_gate=approval_gate,
+                auto_approve_low_risk=auto_approve_low_risk,
+                current_images=valid_images,
+                tool_trace_out=tool_calls_trace,
+            )
+        except BaseException as exc:
+            _persist_partial_trace(exc)
+            raise
     else:
         if cancel_event is not None and cancel_event.is_set():
             _emit_event(on_event, {"type": "cancelled"})
@@ -543,6 +629,9 @@ def chat_with_tutor(
         def _single_delta(kind: str, chunk: str) -> None:
             evt_type = "reasoning_delta" if kind == "reasoning" else "text_delta"
             _emit_event(on_event, {"type": evt_type, "delta": chunk, "step": 1})
+
+        def _single_reset() -> None:
+            _emit_event(on_event, {"type": "stream_reset", "step": 1, "resetReasoning": True})
 
         try:
             res = _invoke_llm(
@@ -554,6 +643,7 @@ def chat_with_tutor(
                 retry_count=1,
                 cancel_check=cancel_event.is_set if cancel_event is not None else None,
                 on_delta=_single_delta if on_event is not None else None,
+                on_stream_reset=_single_reset if on_event is not None else None,
             )
         except ModelCallError:
             if cancel_event is not None and cancel_event.is_set():
@@ -565,11 +655,7 @@ def chat_with_tutor(
             raise AgentRunCancelled("已取消本次 Agent 执行")
 
     now_iso = utc_now_iso()
-    user_entry: Dict[str, Any] = {"role": "user", "content": text, "timestamp": now_iso}
-    if valid_images:
-        # Persist only lightweight image metadata (never raw base64 payloads) to keep SQLite & Tauri IPC compact
-        user_entry["imageCount"] = len(valid_images)
-        user_entry["imagesMeta"] = _summarize_images_meta(valid_images)
+    user_entry = _build_user_entry(now_iso)
     normalized_usage = merge_usage(merge_usage({}, vision_usage), res.usage)
     assistant_entry: Dict[str, Any] = {
         "role": "assistant",
@@ -587,7 +673,14 @@ def chat_with_tutor(
     new_title = sess["title"]
     if new_title in ("新对话", "快捷辅导", "") and len(history) <= 2:
         new_title = _clean_session_title(text)
-    updated = db.update_agent_session(session_id, history, title=new_title, summary=session_summary)
+    updated = _save_session(
+        db,
+        session_id,
+        history,
+        title=new_title,
+        summary=session_summary,
+        summary_cursor=summary_cursor,
+    )
     return {
         "session": updated,
         "reply": assistant_entry,

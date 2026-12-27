@@ -23,32 +23,56 @@ def _row_to_session(r: Any) -> Dict[str, Any]:
         summary = str(r["Summary"] or "")
     except (KeyError, IndexError):
         summary = ""
+    summary_cursor = 0
+    try:
+        summary_cursor = max(0, int(r["SummaryCursor"] or 0))
+    except (KeyError, IndexError, TypeError, ValueError):
+        summary_cursor = 0
     return {
         "id": r["Id"],
         "title": r["Title"],
         "messages": msgs,
         "summary": summary,
+        "summaryCursor": summary_cursor,
         "updatedAt": r["UpdatedAt"],
         "createTime": r["CreateTime"],
     }
 
 
 class SessionRepo(BaseRepo):
+    def _ensure_summary_cursor_column(self) -> None:
+        if getattr(self, "_summary_cursor_migrated", False):
+            return
+        with self._write() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(AgentSessions)").fetchall()}
+            if "SummaryCursor" not in cols:
+                conn.execute("ALTER TABLE AgentSessions ADD COLUMN SummaryCursor INTEGER NOT NULL DEFAULT 0")
+        self._summary_cursor_migrated = True
+
     def list_agent_sessions(self) -> List[Dict[str, Any]]:
         with self._read() as conn:
             rows = conn.execute("SELECT * FROM AgentSessions ORDER BY UpdatedAt DESC LIMIT 50").fetchall()
             return [_row_to_session(r) for r in rows]
 
     def create_agent_session(self, title: str = "新对话") -> Dict[str, Any]:
+        self._ensure_summary_cursor_column()
         sid = uuid.uuid4().hex[:12]
         now = utc_now_iso()
         cleaned = str(title or "新对话").strip()[:80] or "新对话"
         with self._write() as conn:
             conn.execute(
-                "INSERT INTO AgentSessions (Id, Title, MessagesJson, Summary, UpdatedAt, CreateTime) VALUES (?, ?, '[]', '', ?, ?)",
+                "INSERT INTO AgentSessions (Id, Title, MessagesJson, Summary, SummaryCursor, UpdatedAt, CreateTime) VALUES (?, ?, '[]', '', 0, ?, ?)",
                 (sid, cleaned, now, now),
             )
-        return {"id": sid, "title": cleaned, "messages": [], "summary": "", "updatedAt": now, "createTime": now}
+        return {
+            "id": sid,
+            "title": cleaned,
+            "messages": [],
+            "summary": "",
+            "summaryCursor": 0,
+            "updatedAt": now,
+            "createTime": now,
+        }
 
     def get_agent_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         with self._read() as conn:
@@ -63,8 +87,11 @@ class SessionRepo(BaseRepo):
         messages: List[Dict[str, Any]],
         title: Optional[str] = None,
         summary: Optional[str] = None,
+        summary_cursor: Optional[int] = None,
     ) -> Dict[str, Any]:
+        self._ensure_summary_cursor_column()
         now = utc_now_iso()
+        dropped_from_storage = max(0, len(messages) - _MAX_SESSION_MESSAGES)
         trimmed = messages[-_MAX_SESSION_MESSAGES:]
         msgs_json = json.dumps(trimmed, ensure_ascii=False)
         sets = ["MessagesJson = ?", "UpdatedAt = ?"]
@@ -75,6 +102,10 @@ class SessionRepo(BaseRepo):
         if summary is not None:
             sets.append("Summary = ?")
             params.append(str(summary).strip()[:1200])
+        if summary_cursor is not None:
+            adjusted_cursor = max(0, min(len(trimmed), int(summary_cursor) - dropped_from_storage))
+            sets.append("SummaryCursor = ?")
+            params.append(adjusted_cursor)
         params.append(str(session_id))
         with self._write() as conn:
             conn.execute(f"UPDATE AgentSessions SET {', '.join(sets)} WHERE Id = ?", tuple(params))
@@ -93,10 +124,14 @@ class SessionRepo(BaseRepo):
             raise ValueError("消息索引越界")
         # If deleting a user message that has a direct assistant reply right after it, remove the Q&A pair together
         if msgs[idx].get("role") == "user" and idx + 1 < len(msgs) and msgs[idx + 1].get("role") == "assistant":
+            removed = 2
             del msgs[idx : idx + 2]
         else:
+            removed = 1
             del msgs[idx]
-        return self.update_agent_session(session_id, msgs)
+        cur_cursor = int(sess.get("summaryCursor") or 0)
+        new_cursor = max(0, cur_cursor - removed) if idx < cur_cursor else min(cur_cursor, len(msgs))
+        return self.update_agent_session(session_id, msgs, summary_cursor=new_cursor)
 
     def rename_agent_session(self, session_id: str, title: str) -> Dict[str, Any]:
         cleaned = str(title or "").strip()[:80]
@@ -116,7 +151,7 @@ class SessionRepo(BaseRepo):
         return sess
 
     def clear_agent_session(self, session_id: str) -> Dict[str, Any]:
-        return self.update_agent_session(session_id, [], summary="")
+        return self.update_agent_session(session_id, [], summary="", summary_cursor=0)
 
     def delete_agent_session(self, session_id: str) -> None:
         with self._write() as conn:

@@ -75,8 +75,14 @@ class _AgentRunState:
                     self.stream_reasoning += delta
                     self.stream_seq += 1
             elif etype == "stream_reset":
+                changed = False
                 if self.stream_content:
                     self.stream_content = ""
+                    changed = True
+                if event.get("resetReasoning") and self.stream_reasoning:
+                    self.stream_reasoning = ""
+                    changed = True
+                if changed:
                     self.stream_seq += 1
             elif etype == "tool_start":
                 self.phase = "running_tools"

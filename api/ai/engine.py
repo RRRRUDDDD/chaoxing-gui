@@ -10,6 +10,7 @@ Orchestrates:
 """
 from __future__ import annotations
 
+import inspect
 import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -77,6 +78,19 @@ def _error_result(
     if search_traces is not None:
         res["searchTraces"] = search_traces
     return res
+
+
+def _caller_supports_cancel(fn: Callable[..., Any]) -> bool:
+    if fn is call_model:
+        return True
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "cancel_check":
+            return True
+    return False
 
 
 class AIEngine:
@@ -155,6 +169,7 @@ class AIEngine:
         *,
         cfg: Optional[Dict[str, Any]] = None,
         allow_same_check: bool = True,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Tuple[Optional[Dict[str, Any]], str]:
         """Lookup local SQLite DB (exact match first, then optional AI same-question check)."""
         title = normalize_question_text(str(q_info.get("title") or q_info.get("question") or ""))
@@ -166,6 +181,9 @@ class AIEngine:
         exact = self.db.find_exact_local_match(title, options_text, qtype)
         if exact:
             return exact, "hit"
+
+        if callable(cancel_check) and cancel_check():
+            return None, "miss"
 
         config = cfg if cfg is not None else self.config_store.load()
         if not allow_same_check or not config["engine"].get("enableSameQuestionCheck", True):
@@ -182,13 +200,18 @@ class AIEngine:
         platform, model = text_models[0]
         prompt = _build_same_question_prompt(title, options_text, candidates)
         try:
+            call_kwargs: Dict[str, Any] = {
+                "timeout": min(30, int(config["engine"].get("modelTimeout", 45))),
+                "retry_count": 0,
+                "max_tokens": 256,
+            }
+            if cancel_check is not None and _caller_supports_cancel(call_model):
+                call_kwargs["cancel_check"] = cancel_check
             res = call_model(
                 platform,
                 model,
                 [{"role": "user", "content": prompt}],
-                timeout=min(30, int(config["engine"].get("modelTimeout", 45))),
-                retry_count=0,
-                max_tokens=256,
+                **call_kwargs,
             )
             same, matched_id = _parse_same_question_result(effective_answer_text(res))
             if same and matched_id is not None:
@@ -211,9 +234,17 @@ class AIEngine:
         validator: Optional[Callable[..., Any]] = None,
         max_correction_retries: int = MAX_CORRECTION_RETRIES,
         auto_save: Optional[bool] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         started = time.monotonic()
         request_id = uuid.uuid4().hex[:12]
+
+        def _is_cancelled() -> bool:
+            return bool(callable(cancel_check) and cancel_check())
+
+        if _is_cancelled():
+            return _error_result(request_id, "任务已取消", source="cancelled", duration_ms=0)
+
         cfg = self.config_store.load()
         engine_cfg = cfg["engine"]
         should_auto_save = bool(engine_cfg.get("autoSaveToBank", True)) if auto_save is None else bool(auto_save)
@@ -236,7 +267,13 @@ class AIEngine:
                 {"title": title, "options": options_text, "type": qtype},
                 cfg=cfg,
                 allow_same_check=allow_ai,
+                cancel_check=cancel_check,
             )
+            if _is_cancelled():
+                return _error_result(
+                    request_id, "任务已取消", source="cancelled",
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                )
             if matched and matched.get("answer"):
                 elapsed = int((time.monotonic() - started) * 1000)
                 source = "local_same" if local_status == "same_hit" else "local"
@@ -262,14 +299,26 @@ class AIEngine:
             )
 
         # 2. Collect question images & optional web search enhancement
+        if _is_cancelled():
+            return _error_result(
+                request_id, "任务已取消", source="cancelled",
+                local_search=local_status, duration_ms=int((time.monotonic() - started) * 1000),
+            )
         images = _collect_question_images(q_info) if engine_cfg.get("enableVisionForImages", True) else []
         search_traces: List[Dict[str, Any]] = []
         search_context = ""
-        if cfg["search"].get("enabled"):
+        if cfg["search"].get("enabled") and not _is_cancelled():
             trace = perform_web_search(f"{title} {options_text[:160]}".strip(), cfg["search"])
             search_traces.append(trace)
             if trace.get("status") == "success":
                 search_context = trace.get("context") or ""
+
+        if _is_cancelled():
+            return _error_result(
+                request_id, "任务已取消", source="cancelled",
+                local_search=local_status, search_traces=search_traces,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
 
         timeout = int(engine_cfg.get("modelTimeout", 45))
         retry_count = int(engine_cfg.get("modelRetryCount", 2))
@@ -290,7 +339,9 @@ class AIEngine:
                     vision_pair, v_msgs,
                     q_info=q_info, validator=answer_validator,
                     timeout=timeout, retry_count=retry_count,
-                    max_correction_retries=max_correction_retries, llm_caller=call_model,
+                    max_correction_retries=max_correction_retries,
+                    cancel_check=cancel_check,
+                    llm_caller=call_model,
                     failure_info=vision_failure,
                 )
                 if vision_out is not None:
@@ -315,6 +366,12 @@ class AIEngine:
                         "searchTraces": search_traces, "durationMs": elapsed,
                     }
                 vision_failure_reason = str(vision_failure.get("reason") or "")
+                if vision_failure_reason == "cancelled" or _is_cancelled():
+                    return _error_result(
+                        request_id, "任务已取消", source="cancelled",
+                        local_search=local_status, search_traces=search_traces,
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                    )
                 raw_model_key = vision_failure.get("model_key")
                 if isinstance(raw_model_key, tuple) and len(raw_model_key) == 2:
                     vision_failed_model_key = raw_model_key
@@ -365,8 +422,17 @@ class AIEngine:
             base_models, base_messages,
             q_info=q_info, validator=answer_validator,
             timeout=timeout, retry_count=retry_count,
-            max_correction_retries=base_correction_retries, llm_caller=call_model,
+            max_correction_retries=base_correction_retries,
+            cancel_check=cancel_check,
+            llm_caller=call_model,
         )
+
+        if _is_cancelled():
+            return _error_result(
+                request_id, "任务已取消", source="cancelled",
+                local_search=local_status, model_responses=model_responses,
+                search_traces=search_traces, duration_ms=int((time.monotonic() - started) * 1000),
+            )
 
         successful = [m for m in model_responses if m["success"] and m["answer"]]
         if not successful:
@@ -390,8 +456,16 @@ class AIEngine:
             successful, summary_models,
             title=title, options_text=options_text, qtype=qtype,
             search_context=search_context, q_info=q_info, validator=answer_validator,
-            timeout=timeout, max_correction_retries=max_correction_retries, llm_caller=call_model,
+            timeout=timeout, max_correction_retries=max_correction_retries,
+            cancel_check=cancel_check,
+            llm_caller=call_model,
         )
+        if _is_cancelled():
+            return _error_result(
+                request_id, "任务已取消", source="cancelled",
+                local_search=local_status, model_responses=model_responses,
+                search_traces=search_traces, duration_ms=int((time.monotonic() - started) * 1000),
+            )
         if summary_record is not None:
             model_responses.append(summary_record)
 

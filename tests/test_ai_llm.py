@@ -235,6 +235,73 @@ class TestRateLimiterAndRetry(unittest.TestCase):
         self.assertIn("已取消", str(ctx2.exception))
         self.assertLess(elapsed2, 0.5)
 
+    def test_rate_limiter_auto_recovers_after_consecutive_successes_or_time_window(self):
+        # 1) Recovers after N=5 consecutive successes and clears cooldown_until
+        clock = FakeClock(start=200.0)
+        limiter = ProviderRateLimiter(
+            concurrency=4,
+            stagger_seconds=0.25,
+            recovery_success_count=5,
+            recovery_window_seconds=60.0,
+            clock=clock.monotonic,
+            sleep_fn=clock.sleep,
+        )
+        limiter.record_rate_limit("1", attempt=0)
+        self.assertTrue(limiter.degraded_serial)
+        limiter.wait_before_request()
+        for _ in range(4):
+            limiter.record_success()
+            self.assertTrue(limiter.degraded_serial)
+        limiter.record_success()
+        self.assertFalse(limiter.degraded_serial)
+        self.assertIsNone(limiter.cooldown_until)
+
+        # Subsequent wait_before_request does not sleep or re-arm cooldown
+        before_sleeps = len(clock.sleeps)
+        limiter.wait_before_request()
+        self.assertEqual(len(clock.sleeps), before_sleeps)
+        self.assertIsNone(limiter.cooldown_until)
+
+        # 2) Recovers automatically after 60s without any 429
+        clock2 = FakeClock(start=500.0)
+        limiter2 = ProviderRateLimiter(
+            concurrency=4,
+            stagger_seconds=0.25,
+            recovery_window_seconds=60.0,
+            clock=clock2.monotonic,
+            sleep_fn=clock2.sleep,
+        )
+        limiter2.record_rate_limit("1", attempt=0)
+        self.assertTrue(limiter2.degraded_serial)
+        clock2.now += 61.0
+        self.assertFalse(limiter2.degraded_serial)
+        limiter2.wait_before_request()
+        self.assertIsNone(limiter2.cooldown_until)
+
+    def test_acquire_slot_responds_to_cancel_while_blocked_on_slots_or_serial_lock(self):
+        # 1) Cancel while waiting for concurrency slot
+        limiter = ProviderRateLimiter(concurrency=1)
+        cancel_ev = threading.Event()
+        with limiter.acquire_slot():
+            threading.Timer(0.05, cancel_ev.set).start()
+            started = time.monotonic()
+            with self.assertRaises(InterruptedError):
+                with limiter.acquire_slot(cancel_check=cancel_ev.is_set):
+                    pass
+            self.assertLess(time.monotonic() - started, 0.5)
+
+        # 2) Cancel while waiting on degraded serial lock
+        limiter2 = ProviderRateLimiter(concurrency=4)
+        limiter2.record_rate_limit("0", attempt=0)
+        cancel_ev2 = threading.Event()
+        with limiter2.acquire_slot():
+            threading.Timer(0.05, cancel_ev2.set).start()
+            started2 = time.monotonic()
+            with self.assertRaises(InterruptedError):
+                with limiter2.acquire_slot(cancel_check=cancel_ev2.is_set):
+                    pass
+            self.assertLess(time.monotonic() - started2, 0.5)
+
 
 class TestErrorClassificationAndKeyRedaction(unittest.TestCase):
     def test_classify_llm_error_redacts_echoed_api_key(self):
@@ -488,19 +555,15 @@ class TestLLMStreaming(unittest.TestCase):
         self.assertIn("已取消", str(ctx.exception))
         stream_resp.close.assert_called()
 
-        # 2) Non-SSE content-type gracefully falls back to _call_once
+        # 2) Non-SSE HTTP 200 JSON response is parsed directly without issuing a duplicate POST
         session2 = MagicMock()
         non_sse_resp = _mock_response(
             200,
-            {"choices": [{"message": {"content": "非流式兜底响应"}}]},
+            {"choices": [{"message": {"content": "非流式直接解析响应"}}]},
             headers={"Content-Type": "application/json"},
         )
-        fallback_resp = _mock_response(
-            200,
-            {"choices": [{"message": {"content": "非流式兜底响应"}}]},
-            headers={"Content-Type": "application/json"},
-        )
-        session2.post.side_effect = [non_sse_resp, fallback_resp]
+        session2.post.return_value = non_sse_resp
+        deltas2 = []
         res2 = call_model(
             platform,
             model,
@@ -508,10 +571,11 @@ class TestLLMStreaming(unittest.TestCase):
             retry_count=0,
             session=session2,
             rate_limiter=ProviderRateLimiter(concurrency=2),
-            on_delta=lambda _k, _c: None,
+            on_delta=lambda k, c: deltas2.append((k, c)),
         )
-        self.assertEqual(res2.content, "非流式兜底响应")
-        self.assertEqual(session2.post.call_count, 2)
+        self.assertEqual(res2.content, "非流式直接解析响应")
+        self.assertEqual(session2.post.call_count, 1)
+        self.assertEqual(deltas2, [("text", "非流式直接解析响应")])
 
     def test_sse_stream_utf8_without_charset_header_does_not_mojibake_or_split_on_0x85(self):
         platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
@@ -606,6 +670,124 @@ class TestLLMStreaming(unittest.TestCase):
         sent_payload = session.post.call_args.kwargs["json"]
         self.assertEqual(sent_payload["max_completion_tokens"], 2048)
         self.assertNotIn("max_tokens", sent_payload)
+
+    def test_mid_stream_failure_after_partial_output_respects_on_stream_reset(self):
+        platform = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test", "apiProtocol": "openai_chat"}
+        model = {"id": "openai/gpt-4o", "modelId": "gpt-4o", "displayName": "GPT-4o"}
+
+        def _broken_stream():
+            yield b'data: {"choices":[{"delta":{"reasoning_content":"\xe6\x97\xa7\xe6\x80\x9d\xe8\x80\x83"}}]}'
+            yield b'data: {"choices":[{"delta":{"content":"\xe6\x97\xa7\xe5\x8d\x8a\xe5\x8f\xa5"}}]}'
+            raise requests.exceptions.ChunkedEncodingError("connection reset mid-stream")
+
+        # 1) Without on_stream_reset: does NOT silently retry after emitting partial chunks
+        broken_resp1 = MagicMock()
+        broken_resp1.status_code = 200
+        broken_resp1.ok = True
+        broken_resp1.headers = {"Content-Type": "text/event-stream"}
+        broken_resp1.iter_lines.side_effect = lambda decode_unicode=False: _broken_stream()
+
+        session1 = MagicMock()
+        session1.post.return_value = broken_resp1
+        chunks1 = []
+        with self.assertRaises(ModelCallError) as ctx:
+            call_model(
+                platform,
+                model,
+                [{"role": "user", "content": "hi"}],
+                retry_count=2,
+                session=session1,
+                rate_limiter=ProviderRateLimiter(concurrency=2),
+                on_delta=lambda k, c: chunks1.append((k, c)),
+            )
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(session1.post.call_count, 1)
+        self.assertEqual(chunks1, [("reasoning", "旧思考"), ("text", "旧半句")])
+
+        # 2) With on_stream_reset: invokes reset callback before retry so buffer never concatenates old+new
+        broken_resp2 = MagicMock()
+        broken_resp2.status_code = 200
+        broken_resp2.ok = True
+        broken_resp2.headers = {"Content-Type": "text/event-stream"}
+        broken_resp2.iter_lines.side_effect = lambda decode_unicode=False: _broken_stream()
+
+        good_resp = _mock_sse_response([
+            'data: {"choices":[{"delta":{"reasoning_content":"新思考"}}]}',
+            'data: {"choices":[{"delta":{"content":"完整新回复"}}]}',
+            "data: [DONE]",
+        ])
+        session2 = MagicMock()
+        session2.post.side_effect = [broken_resp2, good_resp]
+
+        buf = {"text": "", "reasoning": ""}
+        resets = []
+
+        def on_delta(kind, chunk):
+            buf[kind] += chunk
+
+        def on_reset():
+            resets.append(True)
+            buf["text"] = ""
+            buf["reasoning"] = ""
+
+        res = call_model(
+            platform,
+            model,
+            [{"role": "user", "content": "hi"}],
+            retry_count=1,
+            session=session2,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=on_delta,
+            on_stream_reset=on_reset,
+        )
+        self.assertEqual(session2.post.call_count, 2)
+        self.assertEqual(len(resets), 1)
+        self.assertEqual(res.content, "完整新回复")
+        self.assertEqual(buf["text"], "完整新回复")
+        self.assertEqual(buf["reasoning"], "新思考")
+
+    def test_non_sse_http_200_parses_directly_for_anthropic_and_responses(self):
+        # Anthropic JSON returned when streaming was requested -> 1 POST only
+        anth_plat = {"id": "anthropic", "baseUrl": "https://api.anthropic.com/v1", "apiKey": "sk-ant", "apiProtocol": "anthropic"}
+        anth_mod = {"id": "anthropic/claude-sonnet", "modelId": "claude-sonnet", "displayName": "Claude"}
+        session_a = MagicMock()
+        session_a.post.return_value = _mock_response(
+            200,
+            {"content": [{"type": "text", "text": "Anthropic 非流式正文"}], "usage": {"input_tokens": 10, "output_tokens": 5}},
+            headers={"Content-Type": "application/json"},
+        )
+        res_a = call_model(
+            anth_plat,
+            anth_mod,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session_a,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda _k, _c: None,
+        )
+        self.assertEqual(res_a.content, "Anthropic 非流式正文")
+        self.assertEqual(session_a.post.call_count, 1)
+
+        # OpenAI Responses JSON returned when streaming was requested -> 1 POST only
+        resp_plat = {"id": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-oai", "apiProtocol": "openai_responses"}
+        resp_mod = {"id": "openai/o3-mini", "modelId": "o3-mini", "displayName": "o3-mini"}
+        session_r = MagicMock()
+        session_r.post.return_value = _mock_response(
+            200,
+            {"output_text": "Responses 非流式正文", "usage": {"total_tokens": 25}},
+            headers={"Content-Type": "application/json"},
+        )
+        res_r = call_model(
+            resp_plat,
+            resp_mod,
+            [{"role": "user", "content": "hi"}],
+            retry_count=0,
+            session=session_r,
+            rate_limiter=ProviderRateLimiter(concurrency=2),
+            on_delta=lambda _k, _c: None,
+        )
+        self.assertEqual(res_r.content, "Responses 非流式正文")
+        self.assertEqual(session_r.post.call_count, 1)
 
 
 if __name__ == "__main__":

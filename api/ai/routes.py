@@ -20,6 +20,7 @@ from api.ai.llm import (
     test_model_connection,
     validate_llm_base_url,
 )
+from api.ai.rate_limit import default_rate_limiters
 from api.ai.search import perform_web_search, reset_search_circuit_breaker
 from api.ai.tools.loop import clear_native_tool_capability_cache
 from api.ai.study_ai import (
@@ -140,6 +141,7 @@ def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
         saved = cfg_store.update(params)
     reset_search_circuit_breaker()
     clear_native_tool_capability_cache()
+    default_rate_limiters.reset()
     # Sync local server state if enabled flag/port changed
     desired_running = bool(saved["engine"].get("localServerEnabled", False))
     desired_port = int(saved["engine"].get("localServerPort", 3005))

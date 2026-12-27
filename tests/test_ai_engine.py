@@ -748,5 +748,81 @@ class TestWebSearchCircuitBreaker(unittest.TestCase):
             self.assertEqual(session.post.call_count, 4)
 
 
+class TestCancelCheckPropagation(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db = AIDB(os.path.join(self.tmpdir.name, "ai.db"))
+        self.cfg = AIConfigStore(os.path.join(self.tmpdir.name, "ai_config.json"))
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-test-cancel"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"]
+        cfg["selectedSummaryModels"] = ["deepseek/deepseek-flash"]
+        cfg["engine"]["enabled"] = True
+        self.cfg.save(cfg)
+        self.engine = AIEngine(self.db, self.cfg)
+
+    def tearDown(self):
+        self.db.close()
+        self.tmpdir.cleanup()
+
+    def test_solve_text_batch_and_answer_question_propagate_cancel_check_to_llm_and_voting(self):
+        import threading
+        import time
+
+        # 1) answer_questions_batch propagates cancel_check into solve_text_batch -> llm_caller
+        seen_cancel_fns = []
+        cancel_ev = threading.Event()
+
+        def batch_llm(platform, model, messages, **kwargs):
+            cc = kwargs.get("cancel_check")
+            seen_cancel_fns.append(cc)
+            cancel_ev.set()
+            if cc and cc():
+                raise ModelCallError("任务已取消", retryable=False)
+            return ModelCallResult(content='[{"id":"q1","answer":"A"},{"id":"q2","answer":"B"}]', model_name="DeepSeek")
+
+        questions = [
+            {"id": "q1", "title": "题目一", "type": "single", "options": "A. 1\nB. 2"},
+            {"id": "q2", "title": "题目二", "type": "single", "options": "A. 1\nB. 2"},
+        ]
+        with patch("api.ai.engine.call_model", side_effect=batch_llm):
+            results = self.engine.answer_questions_batch(
+                questions,
+                allow_local=False,
+                cancel_check=cancel_ev.is_set,
+            )
+        self.assertEqual(len(seen_cancel_fns), 1)
+        self.assertIsNotNone(seen_cancel_fns[0])
+        self.assertTrue(all(r["source"] == "cancelled" for r in results))
+
+        # 2) answer_question propagates cancel_check into multi-model voting pool and aborts promptly
+        cancel_ev2 = threading.Event()
+        voting_cancel_seen = []
+
+        def slow_voting_llm(platform, model, messages, **kwargs):
+            cc = kwargs.get("cancel_check")
+            voting_cancel_seen.append(cc)
+            for _ in range(100):
+                if cc and cc():
+                    raise ModelCallError("任务已取消", retryable=False)
+                time.sleep(0.01)
+            return ModelCallResult(content='{"answer":"正确"}', model_name=model["displayName"])
+
+        threading.Timer(0.05, cancel_ev2.set).start()
+        started = time.monotonic()
+        with patch("api.ai.engine.call_model", side_effect=slow_voting_llm):
+            res = self.engine.answer_question(
+                {"title": "多模型取消传播测试", "type": "judgement"},
+                allow_local=False,
+                cancel_check=cancel_ev2.is_set,
+            )
+        elapsed = time.monotonic() - started
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["source"], "cancelled")
+        self.assertGreaterEqual(len(voting_cancel_seen), 1)
+        self.assertTrue(all(fn is not None for fn in voting_cancel_seen))
+        self.assertLess(elapsed, 0.8)
+
+
 if __name__ == "__main__":
     unittest.main()

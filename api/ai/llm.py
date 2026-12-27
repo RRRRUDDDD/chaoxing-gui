@@ -701,6 +701,99 @@ def _emit_delta(on_delta: Optional[Callable[[str, str], None]], kind: str, chunk
         logger.debug("流式回调执行失败: {}", redact(exc))
 
 
+def _parse_non_stream_json_response(
+    protocol: str,
+    data: Any,
+    *,
+    api_key: str = "",
+) -> Tuple[str, str, Dict[str, Any], List[Dict[str, Any]]]:
+    """Parse a JSON completion body across Anthropic, OpenAI Responses, and OpenAI Chat protocols."""
+    if not isinstance(data, dict):
+        raise ModelCallError("模型返回的响应不是有效 JSON 对象", retryable=False)
+    tool_calls: List[Dict[str, Any]] = []
+    if protocol == "anthropic":
+        if data.get("error"):
+            msg, err_code, retryable = _analyze_llm_error(None, data, "", api_key)
+            raise ModelCallError(msg, retryable=retryable, error_code=err_code)
+        text_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        for idx, block in enumerate(data.get("content", [])):
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text":
+                text_parts.append(str(block.get("text") or ""))
+            elif btype == "thinking":
+                reasoning_parts.append(str(block.get("thinking") or ""))
+            elif btype == "tool_use" and block.get("name"):
+                tool_calls.append({
+                    "id": str(block.get("id") or f"call_{idx + 1}"),
+                    "name": str(block["name"]),
+                    "arguments": _parse_tool_arguments(block.get("input")),
+                })
+        content = "".join(text_parts).strip()
+        reasoning = "\n".join(reasoning_parts).strip()
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        return content, reasoning, usage, tool_calls
+
+    if protocol == "openai_responses":
+        if data.get("error"):
+            msg, err_code, retryable = _analyze_llm_error(None, data, "", api_key)
+            raise ModelCallError(msg, retryable=retryable, error_code=err_code)
+        content = str(data.get("output_text") or "").strip()
+        reasoning_parts = []
+        if isinstance(data.get("output"), list):
+            parts = []
+            for idx, item in enumerate(data["output"]):
+                if not isinstance(item, dict):
+                    continue
+                itype = item.get("type")
+                if itype == "reasoning":
+                    for s in item.get("summary") or []:
+                        if isinstance(s, dict) and s.get("text"):
+                            reasoning_parts.append(str(s["text"]))
+                elif itype == "message":
+                    parts.append(_join_text_parts(item.get("content")))
+                elif itype == "function_call" and item.get("name"):
+                    tool_calls.append({
+                        "id": str(item.get("call_id") or item.get("id") or f"call_{idx + 1}"),
+                        "name": str(item["name"]),
+                        "arguments": _parse_tool_arguments(item.get("arguments")),
+                    })
+            if not content:
+                content = "".join(parts).strip()
+        reasoning = "\n".join(reasoning_parts).strip()
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        return content, reasoning, usage, tool_calls
+
+    if data.get("error"):
+        msg, err_code, retryable = _analyze_llm_error(None, data, "", api_key)
+        raise ModelCallError(msg, retryable=retryable, error_code=err_code)
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        raise ModelCallError("模型未返回有效 choices", retryable=True)
+    message = choices[0].get("message") or {}
+    content = _join_text_parts(message.get("content")).strip()
+    reasoning = str(
+        message.get("reasoning_content")
+        or message.get("reasoning")
+        or ""
+    ).strip()
+    for idx, tc in enumerate(message.get("tool_calls") or []):
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        name = str(fn.get("name") or tc.get("name") or "").strip()
+        if name:
+            tool_calls.append({
+                "id": str(tc.get("id") or f"call_{idx + 1}"),
+                "name": name,
+                "arguments": _parse_tool_arguments(fn.get("arguments")),
+            })
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    return content, reasoning, usage, tool_calls
+
+
 def _call_once_stream(
     platform: Dict[str, Any],
     model: Dict[str, Any],
@@ -712,6 +805,7 @@ def _call_once_stream(
     tools: Optional[List[Dict[str, Any]]] = None,
     session: Optional[requests.Session] = None,
     on_delta: Optional[Callable[[str, str], None]] = None,
+    on_stream_reset: Optional[Callable[[], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> ModelCallResult:
     protocol, endpoint, headers, payload, runtime_model, api_key = _build_protocol_request(
@@ -763,16 +857,31 @@ def _call_once_stream(
         ctype = str(resp_headers.get("Content-Type") or resp_headers.get("content-type") or "").lower()
 
     if "text/event-stream" not in ctype:
-        _close_response_quietly(resp)
-        return _call_once(
-            platform,
-            model,
-            messages,
-            timeout=timeout,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            tools=tools,
-            session=session,
+        try:
+            try:
+                data = resp.json()
+            except Exception as exc:
+                raise ModelCallError("模型返回的非流式响应不是有效 JSON", retryable=False) from exc
+            content, reasoning, usage, tool_calls = _parse_non_stream_json_response(
+                protocol, data, api_key=api_key
+            )
+        finally:
+            _close_response_quietly(resp)
+        content, reasoning = _extract_think_tags(content, reasoning)
+        if reasoning:
+            _emit_delta(on_delta, "reasoning", reasoning)
+        if content:
+            _emit_delta(on_delta, "text", content)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        return ModelCallResult(
+            content=content,
+            reasoning=reasoning,
+            model_id=str(model.get("id") or runtime_model),
+            model_name=str(model.get("displayName") or runtime_model),
+            platform_name=str(platform.get("displayName") or platform.get("name") or ""),
+            duration_ms=elapsed_ms,
+            usage=usage,
+            tool_calls=tool_calls,
         )
 
     content_parts: List[str] = []
@@ -979,7 +1088,12 @@ def _call_once_stream(
                 tools=tools,
                 session=session,
             )
-        raise ModelCallError(f"流式响应读取中断: {redact(exc)}", retryable=True) from exc
+        can_retry = on_stream_reset is not None
+        raise ModelCallError(
+            f"流式响应读取中断: {redact(exc)}",
+            retryable=can_retry,
+            error_code="stream_interrupted",
+        ) from exc
     finally:
         _close_response_quietly(resp)
 
@@ -1268,6 +1382,7 @@ def call_model(
     rate_limiter: Optional[ProviderRateLimiter] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     on_delta: Optional[Callable[[str, str], None]] = None,
+    on_stream_reset: Optional[Callable[[], None]] = None,
 ) -> ModelCallResult:
     limiter = rate_limiter if rate_limiter is not None else default_rate_limiters.get_for_platform(platform)
     configured_retries = max(0, int(retry_count))
@@ -1276,14 +1391,21 @@ def call_model(
     general_attempt = 0
     rate_limit_attempt = 0
 
+    def _safe_stream_reset() -> None:
+        if on_stream_reset is not None:
+            try:
+                on_stream_reset()
+            except Exception as reset_exc:
+                logger.debug("流式重置回调执行失败: {}", redact(reset_exc))
+
     while True:
         if cancel_check is not None and cancel_check():
             raise ModelCallError("任务已取消", retryable=False)
         try:
-            with limiter.acquire_slot():
-                limiter.wait_before_request(cancel_check=cancel_check)
+            limiter.wait_before_request(cancel_check=cancel_check)
+            with limiter.acquire_slot(cancel_check=cancel_check):
                 if on_delta is not None:
-                    return _call_once_stream(
+                    res = _call_once_stream(
                         platform,
                         model,
                         messages,
@@ -1293,18 +1415,22 @@ def call_model(
                         tools=tools,
                         session=session,
                         on_delta=on_delta,
+                        on_stream_reset=on_stream_reset,
                         cancel_check=cancel_check,
                     )
-                return _call_once(
-                    platform,
-                    model,
-                    messages,
-                    timeout=timeout,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools,
-                    session=session,
-                )
+                else:
+                    res = _call_once(
+                        platform,
+                        model,
+                        messages,
+                        timeout=timeout,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        tools=tools,
+                        session=session,
+                    )
+                limiter.record_success()
+                return res
         except InterruptedError as exc:
             raise ModelCallError("任务已取消", retryable=False) from exc
         except ModelCallError as exc:
@@ -1326,6 +1452,8 @@ def call_model(
             general_attempt += 1
             if not exc.retryable or general_attempt >= max_general_attempts:
                 raise
+            if exc.error_code == "stream_interrupted":
+                _safe_stream_reset()
             logger.warning(
                 "AI 模型重试 ({}/{}) {}: {}",
                 general_attempt,
