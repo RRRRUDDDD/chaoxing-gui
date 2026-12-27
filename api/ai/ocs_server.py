@@ -19,6 +19,8 @@ from api.privacy import redact
 from api.ai.config import AIConfigStore
 from api.ai.engine import AIEngine
 
+MAX_OCS_REQUEST_BYTES = 4 * 1024 * 1024  # 4 MiB
+
 
 def is_trusted_ocs_origin(origin: str) -> bool:
     """Return True only for Chaoxing HTTPS origins and localhost origins."""
@@ -71,6 +73,18 @@ class LocalOcsServer:
 
     def _build_app(self) -> Flask:
         srv_app = Flask("ai_ocs_local_server")
+        srv_app.config["MAX_CONTENT_LENGTH"] = MAX_OCS_REQUEST_BYTES
+
+        @srv_app.before_request
+        def _enforce_content_length():
+            limit = srv_app.config.get("MAX_CONTENT_LENGTH")
+            content_length = request.content_length
+            if limit is not None and content_length is not None and content_length > limit:
+                return jsonify({"code": 0, "msg": "请求体过大，超过限制"}), 413
+
+        @srv_app.errorhandler(413)
+        def _handle_payload_too_large(_exc):
+            return jsonify({"code": 0, "msg": "请求体过大，超过限制"}), 413
 
         @srv_app.after_request
         def _add_cors(resp):
@@ -96,7 +110,7 @@ class LocalOcsServer:
             auth = request.headers.get("Authorization", "").strip()
             if auth.lower().startswith("bearer "):
                 auth = auth[7:].strip()
-            token = auth or request.headers.get("X-AI-Token", "").strip() or request.args.get("token", "").strip()
+            token = auth or request.headers.get("X-AI-Token", "").strip()
             if not token:
                 return False
             return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))

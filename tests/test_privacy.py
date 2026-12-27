@@ -166,3 +166,100 @@ class PrivacyTests(unittest.TestCase):
 
         extra = privacy.safe_extra({"streamName": "NEWLIVE_SECRET", "count": 2})
         self.assertEqual(extra, {"streamName": "[redacted]", "count": 2})
+
+    def test_hyphenated_secret_headers_redacted_in_text_and_extra(self):
+        cases = [
+            ("X-API-Key: sk-unregistered-9999", "X-API-Key: [redacted]"),
+            ("x-goog-api-key: AIzaSyUnregistered123", "x-goog-api-key: [redacted]"),
+            ("X-Auth-Token: tok-unregistered-4567", "X-Auth-Token: [redacted]"),
+            ("X-Client-Secret: sec-unregistered-8888", "X-Client-Secret: [redacted]"),
+            ("X-Custom-Auth: Basic dXNlcjpwYXNz", "X-Custom-Auth: [redacted]"),
+            ("Proxy-Authorization: Bearer proxy-tok-1234", "Proxy-Authorization: [redacted]"),
+            ("X-Hub-Signature-256: sha256=deadbeef1234", "X-Hub-Signature-256: [redacted]"),
+            ("X-Session-Cookie: sid=abc123; theme=dark", "X-Session-Cookie: [redacted cookies]"),
+            (
+                '{"X-API-Key": "sk-json-123", "x-goog-api-key": "gk-json-456", "X-Title": "Chaoxing"}',
+                '{"X-API-Key": [redacted], "x-goog-api-key": [redacted], "X-Title": "Chaoxing"}',
+            ),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(privacy.redact(raw), expected)
+
+        extra = privacy.safe_extra({
+            "X-API-Key": "sk-extra-1",
+            "X-Auth-Token": "tok-extra-2",
+            "x-goog-api-key": "gk-extra-3",
+            "X-Hub-Signature-256": "sha256=extra-4",
+            "X-Client-Secret": "sec-extra-5",
+            "X-Custom-Auth": "auth-extra-6",
+            "X-Session-Cookie": "ck-extra-7",
+            "X-Title": "Chaoxing",
+            "Content-Type": "application/json",
+            "X-Author": "alice",
+            "prompt_tokens": 120,
+            "maxTokens": 4096,
+            "fromKey": "node-1",
+        })
+        for secret_key in (
+            "X-API-Key",
+            "X-Auth-Token",
+            "x-goog-api-key",
+            "X-Hub-Signature-256",
+            "X-Client-Secret",
+            "X-Custom-Auth",
+            "X-Session-Cookie",
+        ):
+            self.assertEqual(extra[secret_key], "[redacted]")
+        self.assertEqual(extra["X-Title"], "Chaoxing")
+        self.assertEqual(extra["Content-Type"], "application/json")
+        self.assertEqual(extra["X-Author"], "alice")
+        self.assertEqual(extra["prompt_tokens"], 120)
+        self.assertEqual(extra["maxTokens"], 4096)
+        self.assertEqual(extra["fromKey"], "node-1")
+
+    def test_is_sensitive_header_and_register_config_hyphenated_headers(self):
+        for header in (
+            "X-API-Key",
+            "x-goog-api-key",
+            "X-Auth-Token",
+            "X-AI-Token",
+            "X-Client-Secret",
+            "CF-Access-Client-Secret",
+            "X-Custom-Auth",
+            "Proxy-Authorization",
+            "X-Session-Cookie",
+            "X-Hub-Signature-256",
+            "Ocp-Apim-Subscription-Key",
+        ):
+            with self.subTest(sensitive=header):
+                self.assertTrue(privacy.is_sensitive_header(header))
+
+        for header in (
+            "Content-Type",
+            "User-Agent",
+            "HTTP-Referer",
+            "X-Title",
+            "X-Request-Id",
+            "X-Author",
+        ):
+            with self.subTest(benign=header):
+                self.assertFalse(privacy.is_sensitive_header(header))
+
+        privacy.register_config({
+            "customHeaders": {
+                "X-API-Key": "canary-x-api-key-val",
+                "X-Auth-Token": "Bearer canary-bearer-val",
+                "x-goog-api-key": "canary-goog-key-val",
+                "X-Hub-Signature-256": "canary-sig-val",
+                "X-Title": "BenignAppTitle",
+            }
+        })
+        for leaked in (
+            "canary-x-api-key-val",
+            "canary-bearer-val",
+            "canary-goog-key-val",
+            "canary-sig-val",
+        ):
+            self.assertNotIn(leaked, privacy.redact(f"upstream error: {leaked}"))
+        self.assertIn("BenignAppTitle", privacy.redact("app=BenignAppTitle"))

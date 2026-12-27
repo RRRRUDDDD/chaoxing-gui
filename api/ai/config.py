@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from api.logger import logger
 from api.paths import data_dir
-from api.privacy import register_config, register_secret
+from api.privacy import is_sensitive_header, register_config, register_header_secret, register_secret
 
 MAX_ANSWER_MODELS = 5
 PRESET_VERSION = 3
@@ -772,6 +772,11 @@ def _register_secrets(cfg: Dict[str, Any]) -> None:
         key = platform.get("apiKey")
         if key:
             register_secret(key)
+        custom_headers = platform.get("customHeaders")
+        if isinstance(custom_headers, dict):
+            for header_name, header_value in custom_headers.items():
+                if is_sensitive_header(header_name):
+                    register_header_secret(header_value)
     search = cfg.get("search", {})
     for meta in SEARCH_PROVIDERS_META:
         key = search.get(meta["keyField"])

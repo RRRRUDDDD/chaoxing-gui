@@ -83,7 +83,7 @@ class TestLocalOcsServerSecurity(unittest.TestCase):
             self.assertEqual(resp.status_code, 401, f"expected 401 for {headers} {query_string}")
         self.engine.answer_question.assert_not_called()
 
-    def test_valid_token_via_bearer_header_or_query_returns_200(self):
+    def test_valid_token_via_headers_returns_200_and_query_token_rejected(self):
         self.cfg.update({"engine": {"localServerToken": "secret-token-123456"}})
         client = self.server._build_app().test_client()
 
@@ -104,8 +104,14 @@ class TestLocalOcsServerSecurity(unittest.TestCase):
         )
         self.assertEqual(resp2.status_code, 200)
 
-        resp3 = client.get("/query?title=3%2B3&token=secret-token-123456")
+        resp3 = client.get(
+            "/query?title=3%2B3",
+            headers={"X-AI-Token": "secret-token-123456"},
+        )
         self.assertEqual(resp3.status_code, 200)
+
+        resp_query_token = client.get("/query?title=3%2B3&token=secret-token-123456")
+        self.assertEqual(resp_query_token.status_code, 401)
         self.assertEqual(self.engine.answer_question.call_count, 3)
 
     def test_ensure_token_persists_random_token_and_populates_ocs_config(self):
