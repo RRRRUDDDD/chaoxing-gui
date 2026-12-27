@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
-import { queryClient, queryKeys } from '../../app/queryClient';
+import { queryKeys } from '../../app/queryClient';
 import { emptyRecord, parseOptionLines } from './practiceHelpers';
 
 export function usePracticeState({ intent, onStatsChanged, onToast }) {
+  const queryClient = useQueryClient();
   const [folders, setFolders] = useState([]);
   const [folderId, setFolderId] = useState(() => (intent?.folderId !== undefined ? String(intent.folderId) : '-1'));
   const [mode, setMode] = useState(() => intent?.mode || 'smart');
@@ -223,6 +225,7 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
       updateCurrentRec({ submitted: res });
       void loadHistory().catch(() => {});
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiPracticeHistory });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
       onStatsChanged?.();
       if (autoAdvance && res.isCorrect && index + 1 < queue.length) {
         cancelAutoAdvance();
@@ -235,7 +238,7 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
     } finally {
       setSubmitting(false);
     }
-  }, [current, submitting, currentRec.submitted, currentUserAnswer, updateCurrentRec, loadHistory, onStatsChanged, autoAdvance, index, queue.length, cancelAutoAdvance]);
+  }, [current, submitting, currentRec.submitted, currentUserAnswer, updateCurrentRec, loadHistory, queryClient, onStatsChanged, autoAdvance, index, queue.length, cancelAutoAdvance]);
 
   const handleExplain = useCallback(async () => {
     if (!current || explaining) return;
@@ -275,6 +278,8 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
         }));
       }
       setShowCorrection(false);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiQuestions });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
       onStatsChanged?.();
       notify('本题参考答案与解析已原地更新', 'success');
     } catch (err) {
@@ -291,6 +296,8 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
       await aiApi.setCorrection({ id: current.id, pending: true });
       setQueue((prev) => prev.map((q) => (q.id === current.id ? { ...q, isPendingCorrection: true } : q)));
       setShowCorrection(false);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiQuestions });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
       onStatsChanged?.();
       notify('已标记为待修正错题', 'info');
     } catch (err) {
@@ -313,6 +320,7 @@ export function usePracticeState({ intent, onStatsChanged, onToast }) {
         }
         return next;
       });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.aiStudyGraph });
       notify(`已关联到知识点「${nodeInfo.nodeName}」`, 'success');
     } catch (err) {
       setErrorMsg(err?.message || '关联知识点失败');

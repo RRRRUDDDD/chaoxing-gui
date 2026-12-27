@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
+import { AppProviders } from '../../app/providers';
+import { createAppQueryClient, queryKeys } from '../../app/queryClient';
 import { PracticePage } from './PracticePage';
 
 vi.mock('../../api/aiApi', () => ({
@@ -86,14 +88,19 @@ afterEach(() => {
 });
 
 describe('PracticePage', () => {
-  it('submits wrong option, reveals linked knowledge node chip, and navigates to /graph', async () => {
+  it('submits wrong option, invalidates Provider-injected queryClient, reveals linked knowledge node chip, and navigates to /graph', async () => {
+    const qc = createAppQueryClient();
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
     render(
-      <MemoryRouter initialEntries={['/practice']}>
-        <Routes>
-          <Route path="/practice" element={<PracticePage />} />
-          <Route path="/graph" element={<GraphRouteEcho />} />
-        </Routes>
-      </MemoryRouter>,
+      <AppProviders queryClient={qc}>
+        <MemoryRouter initialEntries={['/practice']}>
+          <Routes>
+            <Route path="/practice" element={<PracticePage />} />
+            <Route path="/graph" element={<GraphRouteEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
     );
 
     expect(await screen.findByText(/Belady 异常/)).toBeTruthy();
@@ -109,6 +116,11 @@ describe('PracticePage', () => {
       });
     });
 
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiPracticeHistory });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
+    });
+
     expect(await screen.findByText(/回答有误，已加入错题强化/)).toBeTruthy();
 
     const nodeChipBtn = await screen.findByRole('button', { name: /页面置换算法 · 留存 42%/ });
@@ -119,10 +131,13 @@ describe('PracticePage', () => {
   });
 
   it('supports desktop keyboard shortcuts A/Enter/E and protects inputs from shortcut bleed', async () => {
+    const qc = createAppQueryClient();
     render(
-      <MemoryRouter initialEntries={['/practice']}>
-        <PracticePage />
-      </MemoryRouter>,
+      <AppProviders queryClient={qc}>
+        <MemoryRouter initialEntries={['/practice']}>
+          <PracticePage />
+        </MemoryRouter>
+      </AppProviders>,
     );
 
     expect(await screen.findByText(/Belady 异常/)).toBeTruthy();

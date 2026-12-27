@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
+import { AppProviders } from '../../app/providers';
+import { createAppQueryClient, queryKeys } from '../../app/queryClient';
 import { GraphCanvas } from './GraphCanvas';
 import { StudyGraphPage } from './StudyGraphPage';
 import { layoutNodes } from './layout';
@@ -138,11 +140,16 @@ describe('GraphCanvas & StudyGraphPage', () => {
     expect(node3.getAttribute('opacity')).toBe('0.28');
   });
 
-  it('opens FSRS review panel with interval previews and updates check-in via reviewGraphNode', async () => {
+  it('opens FSRS review panel with interval previews and invalidates Provider-injected queryClient on reviewGraphNode', async () => {
+    const qc = createAppQueryClient();
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
     render(
-      <MemoryRouter>
-        <StudyGraphPage />
-      </MemoryRouter>,
+      <AppProviders queryClient={qc}>
+        <MemoryRouter>
+          <StudyGraphPage />
+        </MemoryRouter>
+      </AppProviders>,
     );
 
     const nodeCard = await screen.findByLabelText(/知识点 分页存储管理/);
@@ -155,6 +162,12 @@ describe('GraphCanvas & StudyGraphPage', () => {
 
     await waitFor(() => {
       expect(aiApi.reviewGraphNode).toHaveBeenCalledWith(2, 'good');
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStudyGraph });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiSubjects });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
     });
   });
 });

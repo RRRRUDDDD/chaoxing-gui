@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
-import { queryClient, queryKeys } from '../../app/queryClient';
+import { queryKeys } from '../../app/queryClient';
 import { VIEW_H, VIEW_W, computeFitTransform, layoutNodes } from './layout';
 
 export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
+  const queryClient = useQueryClient();
   const [subjects, setSubjects] = useState([]);
   const [activeSubjectId, setActiveSubjectId] = useState(null);
   const [graph, setGraph] = useState(null);
@@ -48,7 +50,7 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.aiSubjects });
     void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
     onStatsChanged?.();
-  }, [onStatsChanged]);
+  }, [queryClient, onStatsChanged]);
 
   const applyRouteState = useCallback((state) => {
     if (!state || typeof state !== 'object') return;
@@ -279,6 +281,8 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
   const handleAddEdge = (fromId, toId, relation) => activeSubjectId && runAction(async () => {
     await aiApi.saveGraphEdge({ subjectId: activeSubjectId, fromId, toId, relation });
     await loadGraph(activeSubjectId);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiStudyGraph });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiSubjects });
     notify('知识连边已建立', 'success');
     return true;
   }, '建立连边失败');
@@ -286,12 +290,15 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
   const handleDeleteEdge = (edgeId) => runAction(async () => {
     await aiApi.deleteGraphEdge(edgeId);
     await loadGraph(activeSubjectId);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiStudyGraph });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiSubjects });
     notify('连边已移除', 'info');
   }, '移除连边失败');
 
   const handleToggleLinkQuestion = (questionId, currentlyLinked) => selectedNode && runAction(async () => {
     await aiApi.linkQuestionNode({ questionId, nodeId: selectedNode.id, unlink: currentlyLinked });
     await loadGraph(activeSubjectId);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.aiStudyGraph });
     notify(currentlyLinked ? '已解绑该题目' : '已关联到该知识点', 'success');
   }, '更新关联失败');
 

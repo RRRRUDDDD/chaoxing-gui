@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as queryClientModule from './queryClient';
 import {
   applyAgentEffects,
   createAppQueryClient,
   DEFAULT_STALE_TIME_MS,
-  queryClient,
   queryKeys,
   scopedQueryKeys,
 } from './queryClient';
@@ -13,14 +13,15 @@ afterEach(() => {
 });
 
 describe('queryClient and applyAgentEffects', () => {
-  it('configures default options suitable for local backend (30s staleTime, retry 1, no focus refetch)', () => {
+  it('configures default options suitable for local backend (30s staleTime, retry 1, no focus refetch) without exporting an unmounted singleton', () => {
     const client = createAppQueryClient();
     const defaults = client.getDefaultOptions();
     expect(defaults.queries.staleTime).toBe(DEFAULT_STALE_TIME_MS);
     expect(defaults.queries.staleTime).toBe(30_000);
     expect(defaults.queries.retry).toBe(1);
     expect(defaults.queries.refetchOnWindowFocus).toBe(false);
-    expect(queryClient.getDefaultOptions().queries.staleTime).toBe(30_000);
+    expect('queryClient' in queryClientModule).toBe(false);
+    expect('default' in queryClientModule).toBe(false);
   });
 
   it('exposes all canonical queryKeys and scopedQueryKeys builders', () => {
@@ -113,11 +114,20 @@ describe('queryClient and applyAgentEffects', () => {
     expect(summary.invalidatedKeys).toHaveLength(6);
   });
 
-  it('safely ignores empty or non-array effects', () => {
+  it('safely ignores empty or non-array effects and tolerates omitted queryClient', () => {
     const qc = createAppQueryClient();
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
     expect(applyAgentEffects(null, { queryClient: qc })).toEqual({ handled: [], invalidatedKeys: [] });
     expect(applyAgentEffects([], { queryClient: qc })).toEqual({ handled: [], invalidatedKeys: [] });
     expect(invalidateSpy).not.toHaveBeenCalled();
+
+    const summary = applyAgentEffects([{ type: 'bank_changed' }]);
+    expect(summary.handled).toEqual(['bank_changed']);
+    expect(summary.invalidatedKeys).toEqual([
+      queryKeys.aiQuestions,
+      queryKeys.aiFolders,
+      queryKeys.aiStats,
+      queryKeys.aiPracticeQueue,
+    ]);
   });
 });

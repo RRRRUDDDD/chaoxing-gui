@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
+import { AppProviders } from '../../app/providers';
+import { createAppQueryClient, queryKeys } from '../../app/queryClient';
 import { QuestionBankPage } from './QuestionBankPage';
 
 vi.mock('../../api/aiApi', () => ({
@@ -79,6 +81,7 @@ beforeEach(() => {
   });
   aiApi.moveFolder.mockResolvedValue({ ok: true });
   aiApi.clearFolder.mockResolvedValue({ deleted: 2 });
+  aiApi.saveQuestion.mockResolvedValue({ id: 103 });
   aiApi.setCorrection.mockResolvedValue({ ok: true });
   aiApi.runQuery.mockResolvedValue({
     answer: '3次',
@@ -94,13 +97,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('QuestionBankPage', () => {
-  it('supports difficulty and importance filters', async () => {
-    render(
+function renderQuestionBankPage() {
+  const qc = createAppQueryClient();
+  const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+  const view = render(
+    <AppProviders queryClient={qc}>
       <MemoryRouter>
         <QuestionBankPage />
-      </MemoryRouter>,
-    );
+      </MemoryRouter>
+    </AppProviders>,
+  );
+  return { ...view, queryClient: qc, invalidateSpy };
+}
+
+describe('QuestionBankPage', () => {
+  it('supports difficulty and importance filters', async () => {
+    renderQuestionBankPage();
 
     expect(await screen.findByText('TCP 建立连接需要几次握手？')).toBeTruthy();
     expect(screen.getByText('HTTP 默认端口号是多少？')).toBeTruthy();
@@ -116,11 +128,7 @@ describe('QuestionBankPage', () => {
   });
 
   it('triggers folders.move and folders.clear from explicit folder menu with confirmation', async () => {
-    render(
-      <MemoryRouter>
-        <QuestionBankPage />
-      </MemoryRouter>,
-    );
+    renderQuestionBankPage();
 
     await screen.findByText('TCP 建立连接需要几次握手？');
 
@@ -151,12 +159,38 @@ describe('QuestionBankPage', () => {
     });
   });
 
+  it('invalidates Provider-injected queryClient caches when saving a question', async () => {
+    const { invalidateSpy } = renderQuestionBankPage();
+
+    await screen.findByText('TCP 建立连接需要几次握手？');
+
+    fireEvent.click(screen.getByRole('button', { name: '新增题目' }));
+    fireEvent.change(await screen.findByPlaceholderText('输入题目题干...'), {
+      target: { value: 'HTTPS 默认端口号是多少？' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('输入标准答案...'), {
+      target: { value: '443' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存题目' }));
+
+    await waitFor(() => {
+      expect(aiApi.saveQuestion).toHaveBeenCalledWith(
+        expect.objectContaining({
+          question: 'HTTPS 默认端口号是多少？',
+          answer: '443',
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiQuestions });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiFolders });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
+    });
+  });
+
   it('enters correction triage mode, runs AI web verification, and accepts suggestion', async () => {
-    render(
-      <MemoryRouter>
-        <QuestionBankPage />
-      </MemoryRouter>,
-    );
+    const { invalidateSpy } = renderQuestionBankPage();
 
     const triageBtn = await screen.findByRole('button', { name: /逐题核对（1 题）/ });
     fireEvent.click(triageBtn);
@@ -188,6 +222,11 @@ describe('QuestionBankPage', () => {
           answer: '3次',
         }),
       );
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiQuestions });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
     });
   });
 });

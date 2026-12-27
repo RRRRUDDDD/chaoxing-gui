@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster, toast } from 'sonner';
 import { TooltipProvider } from '../components/ui/Tooltip';
-import { queryClient as defaultQueryClient } from './queryClient';
+import { createAppQueryClient } from './queryClient';
 
 /**
  * Application root providers aggregating:
@@ -11,11 +12,14 @@ import { queryClient as defaultQueryClient } from './queryClient';
  */
 export function AppProviders({
   children,
-  queryClient = defaultQueryClient,
+  queryClient,
   tooltipDelayDuration = 250,
 }) {
+  const [fallbackQueryClient] = useState(() => createAppQueryClient());
+  const activeQueryClient = queryClient ?? fallbackQueryClient;
+
   return (
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={activeQueryClient}>
       <TooltipProvider delayDuration={tooltipDelayDuration}>
         {children}
         <Toaster

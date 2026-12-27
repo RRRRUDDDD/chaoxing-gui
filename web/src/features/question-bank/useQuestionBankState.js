@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
-import { queryClient, queryKeys } from '../../app/queryClient';
+import { queryKeys } from '../../app/queryClient';
 import { downloadExportedQuestions } from './ImportExportSheet';
 
 export function useQuestionBankState({ intent, externalPendingCount, onStatsChanged, onToast }) {
+  const queryClient = useQueryClient();
   const [folders, setFolders] = useState([]);
   const [activeFolderId, setActiveFolderId] = useState(() => (intent?.folderId !== undefined ? intent.folderId : -1));
   const [questions, setQuestions] = useState([]);
@@ -57,7 +59,7 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
     void queryClient.invalidateQueries({ queryKey: queryKeys.aiFolders });
     void queryClient.invalidateQueries({ queryKey: queryKeys.aiStats });
     onStatsChanged?.();
-  }, [onStatsChanged]);
+  }, [queryClient, onStatsChanged]);
 
   const applyRouteState = useCallback((state) => {
     if (!state || typeof state !== 'object') return;

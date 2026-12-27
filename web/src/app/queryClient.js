@@ -23,8 +23,6 @@ export function createAppQueryClient(overrides = {}) {
   });
 }
 
-export const queryClient = createAppQueryClient();
-
 /**
  * Unified canonical TanStack Query keys across Chaoxing & AI modules.
  * Every entry is a frozen prefix tuple so invalidateQueries({ queryKey }) cleanly
@@ -72,7 +70,7 @@ function resolveTaskStore(taskStore) {
 export function applyAgentEffects(
   effects,
   {
-    queryClient: qc = queryClient,
+    queryClient: qc,
     taskStore,
     username,
     onNotify,
@@ -166,5 +164,3 @@ export function applyAgentEffects(
 
   return { handled, invalidatedKeys };
 }
-
-export default queryClient;
