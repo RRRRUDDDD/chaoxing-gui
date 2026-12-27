@@ -352,6 +352,7 @@ class TestAISubsystem(unittest.TestCase):
                     "params": {
                         "message": "帮我以 1.5 倍速刷高等数学",
                         "enableTools": True,
+                        "autoApproveLowRisk": True,
                         "chaoxing": {"username": "13800138000", "password": "", "use_cookies": True},
                     },
                 },
@@ -1220,6 +1221,115 @@ class TestAISubsystem(unittest.TestCase):
         remaining = r_del.get_json()["data"]["messages"]
         self.assertEqual(len(remaining), 2)
         self.assertEqual(remaining[0]["content"], "改问：先讲微积分基本定理")
+
+    def test_rpc_input_limits_ssrf_guard_and_sync_fail_closed(self):
+        test_app = Flask(__name__)
+        test_app.register_blueprint(
+            create_ai_blueprint(lambda: self.db, lambda: self.cfg, lambda: self.engine, lambda: self.server)
+        )
+        client = test_app.test_client()
+
+        # 1) agent.chat & agent.chat.start reject oversized messages (>64K chars) with HTTP 400
+        too_long = "A" * 65_537
+        for action in ("agent.chat", "agent.chat.start"):
+            with self.subTest(action=action):
+                resp = client.post(
+                    "/api/ai/rpc",
+                    json={"action": action, "params": {"message": too_long}},
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertFalse(resp.get_json()["status"])
+                self.assertIn("消息内容过长", resp.get_json()["msg"])
+
+        # 2) questions.import rejects oversized content and excessive item counts (JSON & CSV) with HTTP 400
+        big_content = "x" * (4 * 1024 * 1024 + 1)
+        resp_big = client.post(
+            "/api/ai/rpc",
+            json={"action": "questions.import", "params": {"format": "json", "content": big_content}},
+        )
+        self.assertEqual(resp_big.status_code, 400)
+        self.assertIn("导入内容过大", resp_big.get_json()["msg"])
+
+        too_many_json = json.dumps([{"question": f"q{i}", "answer": "A"} for i in range(5001)])
+        resp_many_json = client.post(
+            "/api/ai/rpc",
+            json={"action": "questions.import", "params": {"format": "json", "content": too_many_json}},
+        )
+        self.assertEqual(resp_many_json.status_code, 400)
+        self.assertIn("5000", resp_many_json.get_json()["msg"])
+
+        too_many_csv = "question,answer\n" + "".join(f"q{i},A\n" for i in range(5001))
+        resp_many_csv = client.post(
+            "/api/ai/rpc",
+            json={"action": "questions.import", "params": {"format": "csv", "content": too_many_csv}},
+        )
+        self.assertEqual(resp_many_csv.status_code, 400)
+        self.assertIn("5000", resp_many_csv.get_json()["msg"])
+
+        # 3) models.test & config.save reject unsafe schemes, cloud metadata, and non-local internal IPs
+        unsafe_urls = [
+            "file:///etc/passwd",
+            "ftp://api.openai.com/v1",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.100.100.200/latest/meta-data",
+            "http://[::ffff:169.254.169.254]/v1",
+            "http://metadata.google.internal/computeMetadata/v1",
+            "http://2852039166/latest/meta-data",
+            "http://127.0.0.1:5000/v1",
+            "http://localhost:8080/v1",
+            "http://10.0.0.1/v1",
+            "http://192.168.1.1/v1",
+            "http://0.0.0.0:11434/v1",
+        ]
+        for bad_url in unsafe_urls:
+            with self.subTest(bad_url=bad_url):
+                r_test = client.post(
+                    "/api/ai/rpc",
+                    json={
+                        "action": "models.test",
+                        "params": {
+                            "platform": {"id": "custom", "baseUrl": bad_url, "apiKey": "sk-test"},
+                            "model": {"id": "custom/m1", "modelId": "m1"},
+                        },
+                    },
+                )
+                self.assertEqual(r_test.status_code, 400)
+                self.assertFalse(r_test.get_json()["status"])
+
+        # Explicit local mode allows localhost/127.0.0.1, but STILL blocks cloud metadata 169.254.169.254
+        r_local_meta = client.post(
+            "/api/ai/rpc",
+            json={
+                "action": "models.test",
+                "params": {
+                    "allowLocal": True,
+                    "platform": {"id": "ollama", "baseUrl": "http://169.254.169.254/v1", "apiKey": ""},
+                    "model": {"id": "ollama/qwen3:8b", "modelId": "qwen3:8b"},
+                },
+            },
+        )
+        self.assertEqual(r_local_meta.status_code, 400)
+
+        with patch("api.ai.routes.test_model_connection", return_value={"ok": True, "latencyMs": 10, "reply": "OK"}) as mock_test:
+            r_local_ok = client.post(
+                "/api/ai/rpc",
+                json={
+                    "action": "models.test",
+                    "params": {
+                        "platform": {"id": "ollama", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "ollama"},
+                        "model": {"id": "ollama/qwen3:8b", "modelId": "qwen3:8b"},
+                    },
+                },
+            )
+            self.assertEqual(r_local_ok.status_code, 200)
+            self.assertTrue(r_local_ok.get_json()["data"]["ok"])
+            mock_test.assert_called_once()
+
+        # config.save also blocks dangerous baseUrl
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["baseUrl"] = "http://169.254.169.254/latest/meta-data"
+        r_save = client.post("/api/ai/rpc", json={"action": "config.save", "params": {"config": cfg}})
+        self.assertEqual(r_save.status_code, 400)
 
 
 if __name__ == "__main__":

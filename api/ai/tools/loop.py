@@ -397,37 +397,34 @@ def run_agent_loop(
             }
             t_effects = []
         else:
-            approval_summary = (
-                active_registry.check_approval(
-                    t_name,
-                    t_args,
-                    tool_ctx,
-                    auto_approve_low_risk=auto_approve_low_risk,
-                )
-                if approval_gate is not None
-                else None
+            approval_req = active_registry.check_approval(
+                t_name,
+                t_args,
+                tool_ctx,
+                auto_approve_low_risk=auto_approve_low_risk,
             )
-            if approval_summary is not None:
-                approved = bool(approval_gate(approval_summary))
-                _check_cancelled()
-                if not approved:
+            should_execute = True
+            if approval_req is not None:
+                if approval_gate is None:
+                    should_execute = False
                     t_res = {
                         "ok": False,
                         "rejected": True,
-                        "error": "用户拒绝了该操作，请勿重试，直接说明已取消。",
+                        "error": "同步模式不支持高危操作确认，请使用交互式对话流执行",
                     }
                     t_effects = []
                 else:
-                    t_res, t_effects = active_registry.execute(t_name, t_args, tool_ctx)
-                    with cache_lock:
-                        if t_res.get("ok"):
-                            if t_name in read_only_tools:
-                                readonly_result_cache[call_key] = dict(t_res)
-                            else:
-                                readonly_result_cache.clear()
-                        else:
-                            failed_call_counts[call_key] = failed_call_counts.get(call_key, 0) + 1
-            else:
+                    approved = bool(approval_gate(approval_req))
+                    _check_cancelled()
+                    if not approved:
+                        should_execute = False
+                        t_res = {
+                            "ok": False,
+                            "rejected": True,
+                            "error": "用户拒绝了该操作，请勿重试，直接说明已取消。",
+                        }
+                        t_effects = []
+            if should_execute:
                 t_res, t_effects = active_registry.execute(t_name, t_args, tool_ctx)
                 with cache_lock:
                     if t_res.get("ok"):
@@ -446,9 +443,9 @@ def run_agent_loop(
             "label": tool_labels.get(t_name, t_name),
             "arguments": sanitize_args_for_trace(t_args),
             "ok": bool(t_res.get("ok")),
-            "summary": active_registry.summarize(t_name, t_res),
+            "summary": redact(active_registry.summarize(t_name, t_res)),
             "durationMs": t_ms,
-            "resultPreview": serialized[:1500],
+            "resultPreview": redact(serialized)[:1500],
         }
         if t_res.get("rejected"):
             trace_item["rejected"] = True

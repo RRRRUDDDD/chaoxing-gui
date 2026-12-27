@@ -1,7 +1,10 @@
 """Unified Flask Blueprint for all AI features (/api/ai/rpc)."""
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
+import io
+import json
 import re
 from typing import Any, Callable, Dict, List, Optional
 
@@ -9,7 +12,14 @@ from flask import Blueprint, jsonify, request
 
 from api.ai.agent_runs import agent_run_manager
 from api.ai.config import SEARCH_PROVIDERS_META, default_platforms
-from api.ai.llm import ModelCallError, list_ollama_models, ollama_tags_url, test_model_connection
+from api.ai.llm import (
+    ModelCallError,
+    is_local_platform,
+    list_ollama_models,
+    ollama_tags_url,
+    test_model_connection,
+    validate_llm_base_url,
+)
 from api.ai.search import perform_web_search, reset_search_circuit_breaker
 from api.ai.tools.loop import clear_native_tool_capability_cache
 from api.ai.study_ai import (
@@ -47,6 +57,9 @@ _AGENT_IMAGE_DATA_URL_RE = re.compile(
 _MAX_AGENT_IMAGES = 3
 _MAX_SINGLE_IMAGE_CHARS = 1_200_000
 _MAX_TOTAL_IMAGES_CHARS = 2_800_000
+_MAX_AGENT_MESSAGE_CHARS = 65_536
+_MAX_IMPORT_CONTENT_CHARS = 4 * 1024 * 1024
+_MAX_IMPORT_ITEMS = 5_000
 
 
 def _validate_agent_images(raw_images: Any) -> List[str]:
@@ -83,9 +96,15 @@ def _validate_agent_images(raw_images: Any) -> List[str]:
 
 def _extract_agent_chat_kwargs(ctx: _RpcContext, params: Dict[str, Any]) -> Dict[str, Any]:
     """Shared parameter extraction for both synchronous `agent.chat` and async `agent.chat.start`."""
+    raw_message = params.get("message")
+    if raw_message is not None and not isinstance(raw_message, str):
+        raise ValueError("message 参数必须为字符串")
+    message = str(raw_message or "")
+    if len(message) > _MAX_AGENT_MESSAGE_CHARS:
+        raise ValueError(f"消息内容过长，最多支持 {_MAX_AGENT_MESSAGE_CHARS} 个字符")
     return {
         "session_id": str(params.get("sessionId") or ""),
-        "message": str(params.get("message") or ""),
+        "message": message,
         "images": _validate_agent_images(params.get("images")),
         "include_bank": params.get("includeBank", True) is not False,
         "include_mistakes": bool(params.get("includeMistakes", False)),
@@ -101,10 +120,23 @@ def _extract_agent_chat_kwargs(ctx: _RpcContext, params: Dict[str, Any]) -> Dict
     }
 
 
+def _validate_platforms_base_urls(raw_platforms: Any) -> None:
+    if not isinstance(raw_platforms, list):
+        return
+    for platform in raw_platforms:
+        if not isinstance(platform, dict):
+            continue
+        base_url = str(platform.get("baseUrl") or "").strip()
+        if base_url:
+            validate_llm_base_url(base_url, allow_local=is_local_platform(platform))
+
+
 def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     if "config" in params and isinstance(params["config"], dict):
+        _validate_platforms_base_urls(params["config"].get("platforms"))
         saved = cfg_store.save(params["config"])
     else:
+        _validate_platforms_base_urls(params.get("platforms"))
         saved = cfg_store.update(params)
     reset_search_circuit_breaker()
     clear_native_tool_capability_cache()
@@ -169,15 +201,25 @@ def _discover_platform_models(cfg_store, params: Dict[str, Any]) -> Dict[str, An
 
 
 def _test_model(cfg_store, params: Dict[str, Any]) -> Dict[str, Any]:
+    allow_local_override = bool(params.get("allowLocal", False))
     platform = params.get("platform")
     model = params.get("model")
     if isinstance(platform, dict) and isinstance(model, dict):
-        return test_model_connection(platform, model)
+        base_url = str(platform.get("baseUrl") or "").strip()
+        allow_local = allow_local_override or is_local_platform(platform)
+        validate_llm_base_url(base_url, allow_local=allow_local)
+        effective_platform = {**platform, "allowLocal": allow_local} if allow_local else platform
+        return test_model_connection(effective_platform, model)
     model_id = str(params.get("modelId") or "").strip()
     pair = cfg_store.find_model(model_id)
     if not pair:
         raise ValueError("未找到指定模型，请先保存配置")
-    return test_model_connection(pair[0], pair[1])
+    plat, mod = pair
+    base_url = str(plat.get("baseUrl") or "").strip()
+    allow_local = allow_local_override or is_local_platform(plat)
+    validate_llm_base_url(base_url, allow_local=allow_local)
+    effective_platform = {**plat, "allowLocal": allow_local} if allow_local else plat
+    return test_model_connection(effective_platform, mod)
 
 
 def _test_search(cfg_store, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -229,8 +271,49 @@ def _handle_query_run(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+def _handle_questions_import(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
+    fmt = str(p.get("format") or "json").strip().lower()
+    raw_content = p.get("content")
+    if raw_content is not None and not isinstance(raw_content, str):
+        raise ValueError("导入内容必须为字符串")
+    content = str(raw_content or "")
+    if len(content) > _MAX_IMPORT_CONTENT_CHARS:
+        raise ValueError(f"导入内容过大，最大支持 {_MAX_IMPORT_CONTENT_CHARS} 字符")
+    if fmt == "json":
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSON 格式无效: {exc.msg}") from None
+        if isinstance(parsed, dict) and isinstance(parsed.get("items"), list):
+            items_list = parsed["items"]
+        elif isinstance(parsed, list):
+            items_list = parsed
+        else:
+            raise ValueError("JSON 导入格式必须为数组或包含 items 数组的对象")
+        if len(items_list) > _MAX_IMPORT_ITEMS:
+            raise ValueError(f"单次最多导入 {_MAX_IMPORT_ITEMS} 道题目，当前包含 {len(items_list)} 条")
+    elif fmt == "csv":
+        row_count = 0
+        for _row in csv.DictReader(io.StringIO(content)):
+            row_count += 1
+            if row_count > _MAX_IMPORT_ITEMS:
+                raise ValueError(f"单次最多导入 {_MAX_IMPORT_ITEMS} 道题目")
+    else:
+        raise ValueError(f"不支持的导入格式: {fmt}")
+    return ctx.db.import_questions(
+        fmt=fmt,
+        content=content,
+        folder_id=int(p.get("folderId") or 0),
+    )
+
+
 def _handle_agent_chat(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
-    return chat_with_tutor(ctx.db, ctx.cfg_store, **_extract_agent_chat_kwargs(ctx, p))
+    return chat_with_tutor(
+        ctx.db,
+        ctx.cfg_store,
+        **_extract_agent_chat_kwargs(ctx, p),
+        approval_gate=None,
+    )
 
 
 def _handle_agent_chat_start(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
@@ -305,11 +388,7 @@ RPC_HANDLERS: Dict[str, RpcHandler] = {
         corrected_answer=p.get("answer"),
         explanation=p.get("explanation"),
     ),
-    "questions.import": lambda c, p: c.db.import_questions(
-        fmt=str(p.get("format") or "json"),
-        content=str(p.get("content") or ""),
-        folder_id=int(p.get("folderId") or 0),
-    ),
+    "questions.import": _handle_questions_import,
     "questions.export": lambda c, p: c.db.export_questions(
         fmt=str(p.get("format") or "json"),
         folder_id=p.get("folderId") if p.get("folderId") is not None else None,

@@ -167,7 +167,15 @@ class ToolRegistry:
         args = arguments if isinstance(arguments, dict) else {}
         summary: Optional[Dict[str, Any]] = None
         if spec.approval_formatter is not None:
-            summary = spec.approval_formatter(args, ctx)
+            try:
+                summary = spec.approval_formatter(args, ctx)
+            except Exception as exc:
+                logger.warning("Agent 工具 {} 风险评估异常，已按高危操作要求确认: {}", name, redact(exc))
+                summary = {
+                    "title": spec.label,
+                    "risk": "high",
+                    "details": ["风险评估异常，已按高危操作要求确认。"],
+                }
         elif spec.risk_level == "confirm":
             summary = {
                 "title": spec.label,

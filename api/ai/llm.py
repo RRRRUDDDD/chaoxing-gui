@@ -103,10 +103,68 @@ def _resolve_protocol(platform: Dict[str, Any], model: Dict[str, Any]) -> str:
     return "openai_chat"
 
 
-def _normalize_endpoint(base_url: str, suffix: str) -> str:
-    url = (base_url or "").strip().rstrip("/")
-    if not url:
+def is_local_platform(platform: Optional[Dict[str, Any]]) -> bool:
+    """Return True when the platform explicitly declares local/self-hosted mode."""
+    if not isinstance(platform, dict):
+        return False
+    pid = str(platform.get("id") or "").strip().lower()
+    if pid in _LOCAL_PLATFORM_IDS:
+        return True
+    return bool(platform.get("allowLocal") or platform.get("isLocal"))
+
+
+def validate_llm_base_url(base_url: str, *, allow_local: bool = False) -> str:
+    """Validate an LLM platform base URL against SSRF, metadata endpoints, and unsafe schemes."""
+    if not isinstance(base_url, str):
+        raise ValueError("平台接口地址无效")
+    raw = base_url.strip()
+    if not raw or len(raw) > 2048 or _UNSAFE_URL_RE.search(raw):
+        raise ValueError("平台接口地址格式无效")
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+    except ValueError:
+        raise ValueError("平台接口地址端口无效") from None
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("平台接口地址仅支持 http 或 https 协议")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("平台接口地址不允许包含认证凭据")
+    if parts.fragment:
+        raise ValueError("平台接口地址不允许包含锚点")
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("平台接口地址缺少主机名")
+    if host in _CLOUD_METADATA_HOSTS or host.endswith(".metadata.google.internal"):
+        raise ValueError("拒绝访问云元数据地址")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if _OBFUSCATED_IPV4_RE.fullmatch(host):
+            raise ValueError("平台接口地址包含不受支持的数字/进制主机名") from None
+        if not allow_local and (host == "localhost" or host.endswith(".localhost")):
+            raise ValueError("非本机模式拒绝访问本机或内网地址")
+    else:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip in _CLOUD_METADATA_IPS or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise ValueError("拒绝访问云元数据或不受信任的网络地址")
+        if not allow_local and (ip.is_loopback or ip.is_private or ip.is_reserved):
+            raise ValueError("非本机模式拒绝访问本机或内网地址")
+    path = (parts.path or "").rstrip("/")
+    if ".." in path.split("/"):
+        raise ValueError("平台接口路径无效")
+    return urlunsplit((scheme, parts.netloc, path, parts.query, ""))
+
+
+def _normalize_endpoint(base_url: str, suffix: str, *, allow_local: bool = False) -> str:
+    raw = (base_url or "").strip()
+    if not raw:
         raise ModelCallError("未配置平台 Base URL", retryable=False)
+    try:
+        url = validate_llm_base_url(raw, allow_local=allow_local).rstrip("/")
+    except ValueError as exc:
+        raise ModelCallError(str(exc), retryable=False) from exc
     if url.endswith(suffix):
         return url
     return f"{url}{suffix}"
@@ -131,6 +189,23 @@ def _join_text_parts(value: Any) -> str:
 
 _API_KEY_REDACTED = "[已隐藏 API Key]"
 _UNSAFE_URL_RE = re.compile(r"[\x00-\x20\x7f\\]")
+_OBFUSCATED_IPV4_RE = re.compile(
+    r"^(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)){0,3}$",
+    re.I,
+)
+_LOCAL_PLATFORM_IDS = frozenset({"ollama", "lmstudio", "local", "vllm", "llamacpp"})
+_CLOUD_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+    "metadata.azure.internal",
+})
+_CLOUD_METADATA_IPS = frozenset({
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
 _MAX_ERROR_SUMMARY_CHARS = 240
 _QUOTA_ERROR_CODES = frozenset({
     "insufficient_quota",
@@ -535,8 +610,9 @@ def _build_protocol_request(
             if k and v is not None:
                 headers[str(k)] = str(v)
 
+    allow_local = is_local_platform(platform)
     if protocol == "anthropic":
-        endpoint = _normalize_endpoint(base_url, "/messages")
+        endpoint = _normalize_endpoint(base_url, "/messages", allow_local=allow_local)
         if api_key:
             headers["x-api-key"] = api_key
         headers.setdefault("anthropic-version", "2023-06-01")
@@ -561,7 +637,7 @@ def _build_protocol_request(
         else:
             payload["temperature"] = temp
     elif protocol == "openai_responses":
-        endpoint = _normalize_endpoint(base_url, "/responses")
+        endpoint = _normalize_endpoint(base_url, "/responses", allow_local=allow_local)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         instructions, input_items = _to_openai_responses_input(messages)
@@ -583,7 +659,7 @@ def _build_protocol_request(
         else:
             payload["temperature"] = temp
     else:
-        endpoint = _normalize_endpoint(base_url, "/chat/completions")
+        endpoint = _normalize_endpoint(base_url, "/chat/completions", allow_local=allow_local)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         lower_model = runtime_model.lower()
@@ -650,7 +726,7 @@ def _call_once_stream(
     )
     started = time.monotonic()
     http = session or requests
-    resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True)
+    resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True, allow_redirects=False)
     _ensure_utf8_encoding(resp)
 
     # Some OpenAI-compatible relays reject `stream_options` with 400/422; retry once without it.
@@ -668,8 +744,12 @@ def _call_once_stream(
         if "stream_options" in err_preview or "unknown" in err_preview or "unrecognized" in err_preview:
             _close_response_quietly(resp)
             payload.pop("stream_options", None)
-            resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True)
+            resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True, allow_redirects=False)
             _ensure_utf8_encoding(resp)
+
+    if 300 <= resp.status_code < 400:
+        _close_response_quietly(resp)
+        raise ModelCallError("模型服务返回了重定向响应，已拒绝跟随", status_code=resp.status_code, retryable=False)
 
     if not resp.ok:
         try:
@@ -978,9 +1058,10 @@ def _call_once(
     started = time.monotonic()
     http = session or requests
     tool_calls: List[Dict[str, Any]] = []
+    allow_local = is_local_platform(platform)
 
     if protocol == "anthropic":
-        endpoint = _normalize_endpoint(base_url, "/messages")
+        endpoint = _normalize_endpoint(base_url, "/messages", allow_local=allow_local)
         if api_key:
             headers["x-api-key"] = api_key
         headers.setdefault("anthropic-version", "2023-06-01")
@@ -1002,8 +1083,10 @@ def _call_once(
                 payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
         else:
             payload["temperature"] = temp
-        resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
         _ensure_utf8_encoding(resp)
+        if 300 <= resp.status_code < 400:
+            raise ModelCallError("模型服务返回了重定向响应，已拒绝跟随", status_code=resp.status_code, retryable=False)
         if not resp.ok:
             raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
@@ -1028,7 +1111,7 @@ def _call_once(
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
 
     elif protocol == "openai_responses":
-        endpoint = _normalize_endpoint(base_url, "/responses")
+        endpoint = _normalize_endpoint(base_url, "/responses", allow_local=allow_local)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         instructions, input_items = _to_openai_responses_input(messages)
@@ -1047,8 +1130,10 @@ def _call_once(
             payload["reasoning"] = {"effort": thinking_effort}
         else:
             payload["temperature"] = temp
-        resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
         _ensure_utf8_encoding(resp)
+        if 300 <= resp.status_code < 400:
+            raise ModelCallError("模型服务返回了重定向响应，已拒绝跟随", status_code=resp.status_code, retryable=False)
         if not resp.ok:
             raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
@@ -1081,7 +1166,7 @@ def _call_once(
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
 
     else:
-        endpoint = _normalize_endpoint(base_url, "/chat/completions")
+        endpoint = _normalize_endpoint(base_url, "/chat/completions", allow_local=allow_local)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         lower_model = runtime_model.lower()
@@ -1101,8 +1186,10 @@ def _call_once(
                 payload["reasoning_effort"] = thinking_effort
         else:
             payload["temperature"] = temp
-        resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, allow_redirects=False)
         _ensure_utf8_encoding(resp)
+        if 300 <= resp.status_code < 400:
+            raise ModelCallError("模型服务返回了重定向响应，已拒绝跟随", status_code=resp.status_code, retryable=False)
         if not resp.ok:
             raise _format_http_error(resp, api_key=api_key)
         data = resp.json()
@@ -1280,16 +1367,21 @@ def validate_ollama_base_url(base_url: str) -> str:
         raise ValueError("Ollama 服务地址不允许包含认证凭据")
     if parts.query or parts.fragment:
         raise ValueError("Ollama 服务地址不允许包含查询参数或锚点")
-    host = (parts.hostname or "").strip().lower()
+    host = (parts.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError("Ollama 服务地址缺少主机名")
+    if host in _CLOUD_METADATA_HOSTS or host.endswith(".metadata.google.internal"):
+        raise ValueError("拒绝访问不受信任的网络地址")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_unspecified or ip.is_link_local or ip.is_multicast:
+    except ValueError:
+        if _OBFUSCATED_IPV4_RE.fullmatch(host):
+            raise ValueError("拒绝访问不受信任的网络地址") from None
+    else:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip in _CLOUD_METADATA_IPS or ip.is_unspecified or ip.is_link_local or ip.is_multicast:
             raise ValueError("拒绝访问不受信任的网络地址")
-    except ValueError as exc:
-        if str(exc) == "拒绝访问不受信任的网络地址":
-            raise
     path = (parts.path or "").rstrip("/")
     if ".." in path.split("/"):
         raise ValueError("Ollama 服务路径无效")

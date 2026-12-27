@@ -1,6 +1,9 @@
 """Chaoxing course, task, and settings tools for the AI Agent."""
 from __future__ import annotations
 
+import math
+import os
+import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,8 +16,124 @@ from api.ai.tools.registry import (
     coerce_float,
     coerce_int,
 )
+from api.fs_policy import parse_download_dir, reject_links
 from api.logger import logger
+from api.paths import data_dir as resolve_data_dir
 from api.privacy import redact
+from api.url_policy import UrlMessages, canonical_https_url
+
+_CHAOXING_READ_URL_MESSAGES = UrlMessages(
+    invalid="阅读链接格式无效",
+    untrusted="仅允许超星受信任域名（*.chaoxing.com）的章节链接",
+)
+_HOST_RE = re.compile(r"[a-z0-9.-]+")
+_MAX_READ_TIME_URLS = 50
+
+
+def _bounded_int(
+    args: Dict[str, Any],
+    key: str,
+    default: int,
+    low: int,
+    high: int,
+    label: str,
+) -> Tuple[Optional[int], Optional[str]]:
+    if key not in args or args.get(key) is None:
+        return default, None
+    val = coerce_int(args.get(key))
+    if val is None or not (low <= val <= high):
+        return None, f"{label}必须在 {low} 到 {high} 之间"
+    return val, None
+
+
+def _bounded_float(
+    args: Dict[str, Any],
+    key: str,
+    default: float,
+    low: float,
+    high: float,
+    label: str,
+) -> Tuple[Optional[float], Optional[str]]:
+    if key not in args or args.get(key) is None:
+        return default, None
+    val = coerce_float(args.get(key))
+    if val is None or not math.isfinite(val) or not (low <= val <= high):
+        return None, f"{label}必须在 {low} 到 {high} 之间"
+    return val, None
+
+
+def _controlled_download_root(ctx: ToolContext) -> str:
+    base_dir: Optional[str] = None
+    bridge = ctx.chaoxing_bridge
+    if bridge is not None:
+        getter = getattr(bridge, "_get_data_dir", None) or getattr(bridge, "get_data_dir", None)
+        if callable(getter):
+            try:
+                candidate = getter()
+                if isinstance(candidate, str) and candidate.strip():
+                    base_dir = candidate.strip()
+            except Exception as exc:
+                logger.debug("读取受控下载根目录失败，回退默认数据目录: {}", redact(exc))
+    if not base_dir:
+        base_dir = resolve_data_dir()
+    return os.path.realpath(os.path.abspath(os.path.join(base_dir, "downloads")))
+
+
+def _validate_controlled_download_dir(raw_dir: Any, ctx: ToolContext) -> Optional[str]:
+    parsed = parse_download_dir(raw_dir)
+    if parsed is None:
+        return None
+    reject_links(parsed)
+    root_real = _controlled_download_root(ctx)
+    target_real = os.path.realpath(os.path.abspath(parsed))
+    try:
+        common = os.path.commonpath([root_real, target_real])
+    except ValueError:
+        raise ValueError("下载目录必须位于受控下载根目录内") from None
+    if os.path.normcase(common) != os.path.normcase(root_real):
+        raise ValueError("下载目录超出受控下载根目录范围，已拒绝")
+    return target_real
+
+
+def _validate_read_time_urls(raw_urls: Any) -> Tuple[List[str], Optional[str]]:
+    if isinstance(raw_urls, str):
+        raw_urls = [raw_urls]
+    if not isinstance(raw_urls, list):
+        return [], "urls 参数必须为链接列表"
+    cleaned = [str(u).strip() for u in raw_urls if str(u).strip()]
+    if not cleaned:
+        return [], "请提供至少一条有效的超星章节链接"
+    if len(cleaned) > _MAX_READ_TIME_URLS:
+        return [], f"单次最多支持 {_MAX_READ_TIME_URLS} 条阅读链接"
+    validated: List[str] = []
+    for url in cleaned:
+        try:
+            canonical = canonical_https_url(
+                url,
+                messages=_CHAOXING_READ_URL_MESSAGES,
+                allowed=lambda host, _parts: bool(
+                    _HOST_RE.fullmatch(host)
+                    and (host == "chaoxing.com" or host.endswith(".chaoxing.com"))
+                ),
+            )
+        except ValueError as exc:
+            return [], str(exc)
+        if canonical not in validated:
+            validated.append(canonical)
+    return validated, None
+
+
+def _read_effective_web_settings(ctx: ToolContext) -> Dict[str, Any]:
+    bridge = ctx.chaoxing_bridge
+    if bridge is None or not hasattr(bridge, "get_web_settings"):
+        return {}
+    username = str((ctx.chaoxing_ctx or {}).get("username") or "").strip() or None
+    try:
+        cfg = bridge.get_web_settings(username)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception as exc:
+        logger.debug("读取已持久化学习通设置用于风险判定失败: {}", redact(exc))
+        return {}
 
 
 def _require_bridge(ctx: ToolContext) -> Optional[str]:
@@ -191,8 +310,16 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
     if r_err:
         return {"ok": False, "error": r_err}, effects
 
-    spd = coerce_float(args.get("speed"))
-    jobs_val = coerce_int(args.get("jobs"))
+    spd: Optional[float] = None
+    if "speed" in args and args.get("speed") is not None:
+        spd = coerce_float(args.get("speed"))
+        if spd is None or not math.isfinite(spd) or not (1.0 <= spd <= 2.0):
+            return {"ok": False, "error": "倍速必须在 1.0 到 2.0 之间"}, effects
+    jobs_val: Optional[int] = None
+    if "jobs" in args and args.get("jobs") is not None:
+        jobs_val = coerce_int(args.get("jobs"))
+        if jobs_val is None or not (1 <= jobs_val <= 8):
+            return {"ok": False, "error": "并发数必须在 1 到 8 之间"}, effects
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
     include_hw_val = coerce_bool(args.get("include_homework"))
     start_kwargs: Dict[str, Any] = {
@@ -265,9 +392,15 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
         resolved_ids, r_err = _resolve_ids_arg()
         if r_err:
             return {"ok": False, "error": r_err}, effects
+        count, c_err = _bounded_int(args, "count", 10, 1, 1000, "学习次数 count")
+        if c_err or count is None:
+            return {"ok": False, "error": c_err or "学习次数无效"}, effects
+        interval, i_err = _bounded_float(args, "interval", 30.0, 1.0, 3600.0, "请求间隔 interval")
+        if i_err or interval is None:
+            return {"ok": False, "error": i_err or "请求间隔无效"}, effects
         tool_options = {
-            "count": coerce_int(args.get("count"), 10) or 10,
-            "interval": coerce_float(args.get("interval"), 30.0) or 30.0,
+            "count": count,
+            "interval": interval,
         }
     elif task_type == "catalog":
         resolved_ids, r_err = _resolve_ids_arg()
@@ -295,29 +428,40 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
         if r_err:
             return {"ok": False, "error": r_err}, effects
         mode = str(args.get("mode") or "custom").strip().lower()
+        if mode not in ("custom", "full", "full_course"):
+            return {"ok": False, "error": "video_time 的 mode 仅支持 custom、full 或 full_course"}, effects
         if mode == "full_course":
+            speed, sp_err = _bounded_float(args, "speed", 1.0, 1.0, 2.0, "播放倍速 speed")
+            if sp_err or speed is None:
+                return {"ok": False, "error": sp_err or "播放倍速无效"}, effects
             tool_options = {
                 "mode": "full_course",
-                "speed": coerce_float(args.get("speed"), 1.0) or 1.0,
+                "speed": speed,
             }
         elif mode == "full":
             src, res_ids, s_err = _extract_source_and_resources()
             if s_err:
                 return {"ok": False, "error": s_err}, effects
+            speed, sp_err = _bounded_float(args, "speed", 1.0, 1.0, 2.0, "播放倍速 speed")
+            if sp_err or speed is None:
+                return {"ok": False, "error": sp_err or "播放倍速无效"}, effects
             tool_options = {
                 "mode": "full",
                 "source_task_id": src,
                 "resource_ids": res_ids,
-                "speed": coerce_float(args.get("speed"), 1.0) or 1.0,
+                "speed": speed,
             }
         else:
             src, res_ids, s_err = _extract_source_and_resources()
             if s_err:
                 return {"ok": False, "error": s_err}, effects
+            minutes, m_err = _bounded_float(args, "minutes", 30.0, 0.1, 1440.0, "目标时长 minutes")
+            if m_err or minutes is None:
+                return {"ok": False, "error": m_err or "目标时长无效"}, effects
             tool_options = {
                 "source_task_id": src,
                 "resource_ids": res_ids,
-                "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
+                "minutes": minutes,
             }
     elif task_type == "download":
         resolved_ids, r_err = _resolve_ids_arg()
@@ -327,16 +471,29 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
         if s_err:
             return {"ok": False, "error": s_err}, effects
         tool_options = {"source_task_id": src, "resource_ids": res_ids}
-        if args.get("download_dir"):
-            tool_options["download_dir"] = str(args["download_dir"]).strip()
+        if args.get("download_dir") is not None and str(args.get("download_dir")).strip():
+            try:
+                validated_dir = _validate_controlled_download_dir(args.get("download_dir"), ctx)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}, effects
+            if validated_dir:
+                tool_options["download_dir"] = validated_dir
     elif task_type == "read_time":
-        urls = args.get("urls")
-        if isinstance(urls, str):
-            urls = [urls]
-        if isinstance(urls, list) and any(str(u).strip() for u in urls):
+        minutes, m_err = _bounded_float(args, "minutes", 30.0, 0.1, 1440.0, "目标时长 minutes")
+        if m_err or minutes is None:
+            return {"ok": False, "error": m_err or "目标时长无效"}, effects
+        raw_urls = args.get("urls")
+        has_urls_arg = (
+            (isinstance(raw_urls, str) and bool(raw_urls.strip()))
+            or (isinstance(raw_urls, list) and len(raw_urls) > 0)
+        )
+        if has_urls_arg:
+            validated_urls, u_err = _validate_read_time_urls(raw_urls)
+            if u_err:
+                return {"ok": False, "error": u_err}, effects
             tool_options = {
-                "urls": [str(u).strip() for u in urls if str(u).strip()],
-                "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
+                "urls": validated_urls,
+                "minutes": minutes,
             }
         else:
             resolved_ids, r_err = _resolve_ids_arg()
@@ -348,7 +505,7 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
             tool_options = {
                 "source_task_id": src,
                 "resource_ids": res_ids,
-                "minutes": coerce_float(args.get("minutes"), 30.0) or 30.0,
+                "minutes": minutes,
             }
 
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
@@ -554,13 +711,17 @@ def _handle_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dic
 
 
 def _approval_start_study(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
-    del ctx
     raw_ids = args.get("course_ids")
     if isinstance(raw_ids, str):
         raw_ids = [raw_ids]
     course_list = [str(c).strip() for c in (raw_ids or []) if str(c).strip()] if isinstance(raw_ids, list) else []
-    shutdown = bool(coerce_bool(args.get("shutdown_on_complete")))
-    include_hw = coerce_bool(args.get("include_homework"))
+    shutdown_arg = coerce_bool(args.get("shutdown_on_complete"))
+    include_hw_arg = coerce_bool(args.get("include_homework"))
+    persisted: Dict[str, Any] = {}
+    if shutdown_arg is None or include_hw_arg is None:
+        persisted = _read_effective_web_settings(ctx)
+    shutdown = bool(shutdown_arg) if shutdown_arg is not None else bool(coerce_bool(persisted.get("shutdown_on_complete")))
+    include_hw = bool(include_hw_arg) if include_hw_arg is not None else bool(coerce_bool(persisted.get("include_homework")))
     speed = coerce_float(args.get("speed"))
     jobs = coerce_int(args.get("jobs"))
     details = [
@@ -571,9 +732,11 @@ def _approval_start_study(args: Dict[str, Any], ctx: ToolContext) -> Optional[Di
     if jobs is not None:
         details.append(f"并发数：{jobs}")
     if include_hw:
-        details.append("同时自动完成独立作业：是")
+        suffix = "（沿用已保存设置）" if include_hw_arg is None else ""
+        details.append(f"同时自动完成独立作业：是{suffix}")
     if shutdown:
-        details.append("高危提示：任务完成后将自动关闭电脑")
+        suffix = "（沿用已保存设置）" if shutdown_arg is None else ""
+        details.append(f"高危提示：任务完成后将自动关闭电脑{suffix}")
     return {
         "title": "启动学习通自动刷课（含自动关机）" if shutdown else "启动学习通自动刷课",
         "risk": "high" if (shutdown or include_hw) else "medium",
@@ -584,8 +747,14 @@ def _approval_start_study(args: Dict[str, Any], ctx: ToolContext) -> Optional[Di
 def _approval_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
     del ctx
     task_type = str(args.get("task_type") or "").strip()
+    mode = str(args.get("mode") or "custom").strip().lower()
     shutdown = bool(coerce_bool(args.get("shutdown_on_complete")))
-    if task_type != "homework" and not shutdown:
+    requires_confirm = (
+        task_type in ("homework", "download")
+        or (task_type == "video_time" and mode == "full_course")
+        or shutdown
+    )
+    if not requires_confirm:
         return None
     raw_ids = args.get("course_ids")
     if isinstance(raw_ids, str):
@@ -595,13 +764,30 @@ def _approval_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Optio
     if course_list:
         details.append(f"目标课程：{'、'.join(course_list[:5])}")
     if task_type == "homework":
-        submit_mode = str(args.get("submit_mode") or "save").strip()
+        submit_mode = str(args.get("submit_mode") or "save").strip().lower()
         mode_text = "自动交卷（submit）" if submit_mode == "submit" else "仅暂存草稿（save）"
         details.append(f"提交模式：{mode_text}")
+    elif task_type == "download":
+        raw_dir = str(args.get("download_dir") or "").strip()
+        details.append(f"保存目录：{raw_dir or '默认受控下载目录'}")
+    elif task_type == "video_time" and mode == "full_course":
+        speed = coerce_float(args.get("speed"), 1.0)
+        details.append(f"模式：全课强制刷满（full_course，{speed}x）")
     if shutdown:
         details.append("高危提示：任务完成后将自动关闭电脑")
+
+    if task_type == "homework":
+        title = "执行独立作业自动答题"
+    elif task_type == "download":
+        title = "批量下载课程课件"
+    elif task_type == "video_time" and mode == "full_course":
+        title = "强制刷满整门课程音视频时长"
+    else:
+        title = f"启动课程工具（{task_type} · 含自动关机）"
+    if shutdown and "自动关机" not in title:
+        title = f"{title}（含自动关机）"
     return {
-        "title": "执行独立作业自动答题" if task_type == "homework" else f"启动课程工具（{task_type} · 含自动关机）",
+        "title": title,
         "risk": "high",
         "details": details,
     }
@@ -613,6 +799,75 @@ def _approval_stop_task(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict
         "title": "停止正在运行的学习通任务",
         "risk": "high",
         "details": [f"目标任务：{tid}", "停止后当前进行中的章节与计时将中断。"],
+    }
+
+
+def _approval_resume_task(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
+    tid = str(args.get("task_id") or (ctx.chaoxing_ctx or {}).get("activeTaskId") or "").strip()
+    details = [f"目标任务：{tid or '最近中断的任务'}"]
+    risk = "high"  # Fail-closed when target task metadata cannot be inspected
+    bridge = ctx.chaoxing_bridge
+    username = str((ctx.chaoxing_ctx or {}).get("username") or "").strip()
+    if bridge is not None and username and hasattr(bridge, "get_task_status"):
+        try:
+            info = bridge.get_task_status(username, task_id=tid or None, log_limit=1)
+        except Exception as exc:
+            logger.debug("检查待恢复任务状态失败，按高危确认处理: {}", redact(exc))
+            info = None
+        if isinstance(info, dict) and info.get("hasTask") and isinstance(info.get("status"), dict):
+            st = info["status"]
+            resolved_id = str(info.get("taskId") or tid or "").strip()
+            if resolved_id:
+                details[0] = f"目标任务：{resolved_id}"
+            task_type = str(st.get("task_type") or "study").strip()
+            shutdown = bool(st.get("shutdown_on_complete"))
+            include_hw = bool(st.get("include_homework"))
+            submit_mode = str(
+                st.get("homework_submit_mode") or st.get("submit_mode") or st.get("submit") or ""
+            ).strip().lower()
+            mode = str(st.get("mode") or "").strip().lower()
+            details.append(f"任务类型：{task_type}")
+            if include_hw:
+                details.append("高危标记：包含独立作业自动完成")
+            if submit_mode == "submit":
+                details.append("高危标记：包含自动交卷（submit）")
+            if shutdown:
+                details.append("高危标记：任务完成后将自动关闭电脑")
+            is_high = (
+                shutdown
+                or include_hw
+                or submit_mode == "submit"
+                or task_type in ("homework", "download")
+                or (task_type == "video_time" and mode == "full_course")
+            )
+            risk = "high" if is_high else "medium"
+        else:
+            details.append("未能读取目标任务风险标记，已按高危操作要求确认。")
+    else:
+        details.append("未能读取目标任务风险标记，已按高危操作要求确认。")
+    return {
+        "title": "恢复中断的学习通任务（含高危标记）" if risk == "high" else "恢复中断的学习通任务",
+        "risk": risk,
+        "details": details,
+    }
+
+
+def _approval_update_settings(args: Dict[str, Any], ctx: ToolContext) -> Optional[Dict[str, Any]]:
+    del ctx
+    details: List[str] = []
+    if coerce_bool(args.get("include_homework")) is True:
+        details.append("开启默认刷课时自动完成独立作业（include_homework=true）")
+    submit_mode = str(args.get("submit_mode") or args.get("submit") or "").strip().lower()
+    if submit_mode == "submit":
+        details.append("将默认提交策略设为自动交卷（submit_mode=submit）")
+    if coerce_bool(args.get("shutdown_on_complete")) is True:
+        details.append("开启默认完成后自动关机（shutdown_on_complete=true）")
+    if not details:
+        return None
+    return {
+        "title": "修改高危学习通默认设置",
+        "risk": "high",
+        "details": details,
     }
 
 
@@ -872,6 +1127,8 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                 "required": [],
             },
             handler=_handle_resume_task,
+            risk_level="confirm",
+            approval_formatter=_approval_resume_task,
             summarizer=lambda r: f"任务恢复状态：{r.get('status')}（{r.get('taskId')}）",
         ),
         ToolSpec(
@@ -930,6 +1187,7 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
                 "required": [],
             },
             handler=_handle_update_settings,
+            approval_formatter=_approval_update_settings,
             summarizer=lambda _r: "设置已更新并保存",
         ),
     ]
