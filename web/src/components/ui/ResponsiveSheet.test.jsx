@@ -1,5 +1,22 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const capturedDrawerProps = vi.hoisted(() => ({ last: null }));
+
+vi.mock('vaul', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    Drawer: {
+      ...actual.Drawer,
+      Root: (props) => {
+        capturedDrawerProps.last = props;
+        return actual.Drawer.Root(props);
+      },
+    },
+  };
+});
+
 import { ResponsiveSheet } from './ResponsiveSheet';
 
 const originalMatchMedia = window.matchMedia;
@@ -67,6 +84,30 @@ describe('ResponsiveSheet', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(capturedDrawerProps.last?.snapPoints).toEqual([0.65, 0.95]);
+    expect('activeSnapPoint' in (capturedDrawerProps.last || {})).toBe(false);
+  });
+
+  it('forwards both snapPoints and controlled activeSnapPoint when provided', () => {
+    mockViewportWidth(390);
+    const setActiveSnapPoint = vi.fn();
+
+    render(
+      <ResponsiveSheet
+        open
+        onOpenChange={vi.fn()}
+        title="知识点详情"
+        snapPoints={[0.55, 0.92]}
+        activeSnapPoint={0.55}
+        setActiveSnapPoint={setActiveSnapPoint}
+      >
+        <p>节点内容</p>
+      </ResponsiveSheet>,
+    );
+
+    expect(capturedDrawerProps.last?.snapPoints).toEqual([0.55, 0.92]);
+    expect(capturedDrawerProps.last?.activeSnapPoint).toBe(0.55);
+    expect(capturedDrawerProps.last?.setActiveSnapPoint).toBe(setActiveSnapPoint);
   });
 
   it('renders centered MD3 Dialog when viewport >= 768px and desktopVariant is dialog', () => {

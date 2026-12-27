@@ -327,7 +327,10 @@ export default function DesktopStartup({
 
     return (
       <DesktopUpdateContext.Provider value={updateContextValue}>
-        <div className="flex min-h-dvh flex-col bg-surface-container text-on-surface">
+        <div
+          data-testid="desktop-startup-shell"
+          className="flex min-h-dvh flex-col bg-surface-container text-on-surface min-[840px]:h-dvh min-[840px]:overflow-hidden"
+        >
           {notice && (
             <div
               role="status"

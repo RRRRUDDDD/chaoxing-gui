@@ -1,7 +1,8 @@
 import { Suspense, lazy, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeftClose } from 'lucide-react';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../components/ui/Tooltip';
+import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/Tooltip';
+import ErrorBoundary from '../components/ErrorBoundary';
 import { ResponsiveSheet } from '../components/ui/ResponsiveSheet';
 import { Skeleton, SkeletonCard } from '../components/ui/Skeleton';
 import { useMediaQuery, useWindowSizeClass } from '../hooks/useMediaQuery';
@@ -16,6 +17,7 @@ import { CommandPalette } from './CommandPalette';
 import {
   ALL_NAV_ITEMS,
   NAV_GROUPS,
+  getCompactSecondaryNavGroup,
   getRouteMeta,
   matchesRoutePrefixes,
 } from './navConfig';
@@ -194,6 +196,7 @@ function NavigationRail({
                     data-active={active ? 'true' : 'false'}
                     className={cn(
                       'md-state-layer relative inline-flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-150 ease-md-emphasized',
+                      'group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-primary',
                       active
                         ? 'bg-secondary-container text-on-secondary-container'
                         : 'bg-transparent text-on-surface-variant group-hover:text-on-surface',
@@ -231,6 +234,42 @@ function NavigationRail({
         })}
       </nav>
     </aside>
+  );
+}
+
+function CompactSecondaryNav({ group, pathname, onNavigate, badgeState }) {
+  if (!group) return null;
+  return (
+    <nav
+      data-testid="compact-secondary-nav"
+      data-nav-group={group.id}
+      aria-label={group.label}
+      className="shrink-0 bg-surface-container px-3 pb-2 pt-0.5"
+    >
+      <div className="inline-flex w-full items-center gap-1 rounded-full bg-surface-container-high p-1">
+        {group.items.map((item) => {
+          const active = matchesRoutePrefixes(pathname, item.matchPrefixes);
+          const badge = getNavBadge(item.id, badgeState);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onNavigate(item.path)}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'md-state-layer flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] transition-colors duration-150 ease-md-emphasized',
+                active
+                  ? 'bg-secondary-container font-semibold text-on-secondary-container'
+                  : 'font-medium text-on-surface-variant hover:text-on-surface',
+              )}
+            >
+              <span className="truncate">{item.label}</span>
+              <NavBadgeIndicator badge={badge} />
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }
 
@@ -276,6 +315,7 @@ export function AppShell({
 
   const pathname = location.pathname || '/courses';
   const routeMeta = getRouteMeta(pathname);
+  const compactSecondaryGroup = getCompactSecondaryNavGroup(pathname);
 
   const isCompact = sizeClass === 'compact';
   const isLarge = sizeClass === 'large';
@@ -321,157 +361,166 @@ export function AppShell({
     : null;
 
   return (
-    <TooltipProvider delayDuration={300}>
+    <div
+      data-testid="app-shell"
+      data-size-class={sizeClass}
+      data-height-locked={shouldLockHeight ? 'true' : 'false'}
+      style={isFullHeightMobile ? { height: 'var(--vkb-viewport-height, 100dvh)' } : undefined}
+      className={cn(
+        'flex w-full flex-col bg-surface-container text-on-surface',
+        shouldLockHeight
+          ? 'h-full min-h-0 flex-1 overflow-hidden'
+          : 'min-h-dvh',
+        className,
+      )}
+    >
+      <TopUtilityBar
+        sizeClass={sizeClass}
+        effectiveCollapsed={effectiveCollapsed}
+        pageTitle={pageTitle}
+        headerExtra={headerExtra}
+        onOpenMobileDrawer={() => setTempDrawerOpen(true)}
+        onLogout={onLogout}
+      />
+
+      {isCompact && compactSecondaryGroup && (
+        <CompactSecondaryNav
+          group={compactSecondaryGroup}
+          pathname={pathname}
+          onNavigate={handleNavigate}
+          badgeState={badgeState}
+        />
+      )}
+
       <div
-        data-testid="app-shell"
-        data-size-class={sizeClass}
-        data-height-locked={shouldLockHeight ? 'true' : 'false'}
-        style={isFullHeightMobile ? { height: 'var(--vkb-viewport-height, 100dvh)' } : undefined}
         className={cn(
-          'flex w-full flex-col bg-surface-container text-on-surface',
-          shouldLockHeight
-            ? 'h-dvh overflow-hidden'
-            : 'min-h-dvh',
-          className,
+          'flex flex-1',
+          shouldLockHeight ? 'min-h-0 overflow-hidden' : 'min-h-0',
         )}
       >
-        <TopUtilityBar
-          sizeClass={sizeClass}
-          effectiveCollapsed={effectiveCollapsed}
-          pageTitle={pageTitle}
-          headerExtra={headerExtra}
-          onOpenMobileDrawer={() => setTempDrawerOpen(true)}
-          onLogout={onLogout}
-        />
-
-        <div
-          className={cn(
-            'flex flex-1',
-            shouldLockHeight ? 'min-h-0 overflow-hidden' : 'min-h-0',
-          )}
-        >
-          {/* Desktop / Tablet Primary Navigation */}
-          {!isCompact && (
-            isLarge && !effectiveCollapsed ? (
-              <ExpandedDrawerNav
-                pathname={pathname}
-                onNavigate={handleNavigate}
-                onToggleCollapse={toggleSidebar}
-                badgeState={badgeState}
-              />
-            ) : (
-              <NavigationRail
-                pathname={pathname}
-                onNavigate={handleNavigate}
-                badgeState={badgeState}
-              />
-            )
-          )}
-
-          {/* NotebookLM 24px Rounded Main Work Canvas */}
-          <div
-            className={cn(
-              'flex min-w-0 flex-1 flex-col',
-              !isCompact && 'pb-3 pr-3',
-              isCompact && !hideBottomNav && (
-                isFullHeightMobile
-                  ? 'pb-[calc(84px+env(safe-area-inset-bottom,0px))]'
-                  : 'pb-[calc(76px+env(safe-area-inset-bottom,0px)+12px)]'
-              ),
-              shouldLockHeight && 'min-h-0 overflow-hidden',
-            )}
-          >
-            <main
-              data-testid="app-main-canvas"
-              className={cn(
-                'flex-1 bg-[var(--app-canvas-main)] text-on-surface',
-                !isCompact && 'rounded-[24px]',
-                isCompact && !isFullHeightMobile && 'rounded-t-[24px]',
-                shouldLockHeight
-                  ? 'min-h-0 overflow-y-auto overscroll-contain'
-                  : 'min-h-[calc(100dvh-132px)]',
-              )}
-            >
-              {children ?? <Outlet />}
-            </main>
-          </div>
-
-          {/* Large Desktop Independent 24px Rounded Docked AI Copilot Split Panel */}
-          {showDockedCopilot && (
-            <div
-              data-testid="copilot-docked-slot"
-              className="flex w-[400px] shrink-0 flex-col pb-3 pr-3 min-h-0"
-            >
-              <aside
-                aria-label="AI 助手分屏面板"
-                className="flex h-full min-h-0 flex-col overflow-hidden rounded-[24px] bg-[var(--app-canvas-main)] text-on-surface"
-              >
-                {renderedCopilot}
-              </aside>
-            </div>
-          )}
-        </div>
-
-        {/* Compact (<600px) Mobile Bottom Navigation & Floating Task Pill */}
-        {isCompact && !hideBottomNav && (
-          <>
-            <FloatingTaskPill placement="mobile-floating" isCompact />
-            <MobileBottomNav badges={badges} />
-          </>
-        )}
-
-        {/* Temporary Navigation Drawer for Rail modes (medium / expanded) */}
-        {!isCompact && !isLarge && (
-          <ResponsiveSheet
-            open={tempDrawerOpen}
-            onOpenChange={setTempDrawerOpen}
-            title="应用导航"
-            desktopVariant="side"
-            desktopSize="sm"
-            zIndexClass="z-40"
-            bodyClassName="px-3 pb-4"
-          >
+        {/* Desktop / Tablet Primary Navigation */}
+        {!isCompact && (
+          isLarge && !effectiveCollapsed ? (
             <ExpandedDrawerNav
               pathname={pathname}
               onNavigate={handleNavigate}
+              onToggleCollapse={toggleSidebar}
               badgeState={badgeState}
-              className="w-full bg-transparent px-0 pb-0 pt-0"
             />
-          </ResponsiveSheet>
+          ) : (
+            <NavigationRail
+              pathname={pathname}
+              onNavigate={handleNavigate}
+              badgeState={badgeState}
+            />
+          )
         )}
 
-        {/* Overlay AI Copilot Sheet when not docked (z-[52] above QuizReviewSheet z-[50]) */}
-        {showOverlayCopilot && (
-          <ResponsiveSheet
-            open={copilotOpen}
-            onOpenChange={(next) => {
-              if (!next && !useUiStore.getState().copilotDocked) closeCopilot();
-            }}
-            title="AI 助手"
-            titleHidden
-            showCloseButton={false}
-            desktopVariant="side"
-            desktopSize="md"
-            snapPoints={[0.65, 0.95]}
-            zIndexClass={pendingQuizReview ? 'z-[52]' : 'z-40'}
-            bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+        {/* NotebookLM 24px Rounded Main Work Canvas */}
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 flex-col',
+            !isCompact && 'pb-3 pr-3',
+            isCompact && !hideBottomNav && (
+              isFullHeightMobile
+                ? 'pb-[calc(84px+env(safe-area-inset-bottom,0px))]'
+                : 'pb-[calc(76px+env(safe-area-inset-bottom,0px)+12px)]'
+            ),
+            shouldLockHeight && 'min-h-0 overflow-hidden',
+          )}
+        >
+          <main
+            data-testid="app-main-canvas"
+            className={cn(
+              'flex-1 bg-[var(--app-canvas-main)] text-on-surface',
+              !isCompact && 'rounded-[24px]',
+              isCompact && !isFullHeightMobile && 'rounded-t-[24px]',
+              shouldLockHeight
+                ? 'min-h-0 overflow-y-auto overscroll-contain'
+                : 'min-h-[calc(100dvh-132px)]',
+            )}
           >
-            <div data-testid="copilot-overlay-slot" className="flex h-full min-h-0 flex-1 flex-col">
+            <ErrorBoundary embedded resetKey={pathname}>
+              {children ?? <Outlet />}
+            </ErrorBoundary>
+          </main>
+        </div>
+
+        {/* Large Desktop Independent 24px Rounded Docked AI Copilot Split Panel */}
+        {showDockedCopilot && (
+          <div
+            data-testid="copilot-docked-slot"
+            className="flex w-[400px] shrink-0 flex-col pb-3 pr-3 min-h-0"
+          >
+            <aside
+              aria-label="AI 助手分屏面板"
+              className="flex h-full min-h-0 flex-col overflow-hidden rounded-[24px] bg-[var(--app-canvas-main)] text-on-surface"
+            >
               {renderedCopilot}
-            </div>
-          </ResponsiveSheet>
+            </aside>
+          </div>
         )}
-
-        {/* Site-wide Penetrating Interrupt Host (z-[60] / z-[55] / z-[50]) */}
-        <TaskInterruptHost
-          renderFaceVerify={renderFaceVerify}
-          renderQuizReview={renderQuizReview}
-        />
-
-        {/* Global Command Palette (z-[65]) & Keyboard Shortcuts (Ctrl+K / Ctrl+J / Ctrl+B) */}
-        <CommandPalette />
       </div>
-    </TooltipProvider>
+
+      {/* Compact (<600px) Mobile Bottom Navigation & Floating Task Pill */}
+      {isCompact && !hideBottomNav && (
+        <>
+          <FloatingTaskPill placement="mobile-floating" isCompact />
+          <MobileBottomNav badges={badges} />
+        </>
+      )}
+
+      {/* Temporary Navigation Drawer for Rail modes (medium / expanded) */}
+      {!isCompact && !isLarge && (
+        <ResponsiveSheet
+          open={tempDrawerOpen}
+          onOpenChange={setTempDrawerOpen}
+          title="应用导航"
+          desktopVariant="side"
+          desktopSize="sm"
+          zIndexClass="z-40"
+          bodyClassName="px-3 pb-4"
+        >
+          <ExpandedDrawerNav
+            pathname={pathname}
+            onNavigate={handleNavigate}
+            badgeState={badgeState}
+            className="w-full bg-transparent px-0 pb-0 pt-0"
+          />
+        </ResponsiveSheet>
+      )}
+
+      {/* Overlay AI Copilot Sheet when not docked (z-[52] above QuizReviewSheet z-[50]) */}
+      {showOverlayCopilot && (
+        <ResponsiveSheet
+          open={copilotOpen}
+          onOpenChange={(next) => {
+            if (!next && !useUiStore.getState().copilotDocked) closeCopilot();
+          }}
+          title="AI 助手"
+          titleHidden
+          showCloseButton={false}
+          desktopVariant="side"
+          desktopSize="md"
+          snapPoints={[0.65, 0.95]}
+          zIndexClass={pendingQuizReview ? 'z-[52]' : 'z-40'}
+          bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+        >
+          <div data-testid="copilot-overlay-slot" className="flex h-full min-h-0 flex-1 flex-col">
+            {renderedCopilot}
+          </div>
+        </ResponsiveSheet>
+      )}
+
+      {/* Site-wide Penetrating Interrupt Host (z-[60] / z-[55] / z-[50]) */}
+      <TaskInterruptHost
+        renderFaceVerify={renderFaceVerify}
+        renderQuizReview={renderQuizReview}
+      />
+
+      {/* Global Command Palette (z-[65]) & Keyboard Shortcuts (Ctrl+K / Ctrl+J / Ctrl+B) */}
+      <CommandPalette />
+    </div>
   );
 }
 

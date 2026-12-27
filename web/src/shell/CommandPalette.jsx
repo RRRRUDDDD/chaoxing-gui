@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { Command } from 'cmdk';
+import { toast } from 'sonner';
 import {
   Activity,
   ClipboardCheck,
@@ -156,7 +157,11 @@ export function CommandPalette() {
                     </Command.Item>
                     <Command.Item
                       value="停止当前运行任务 stop task"
-                      onSelect={() => runAction(() => { void stopTask(); })}
+                      onSelect={() => runAction(() => {
+                        void Promise.resolve(stopTask()).catch((err) => {
+                          toast.error(err?.message || '停止任务失败，请稍后重试');
+                        });
+                      })}
                       className={ITEM_CLASS}
                     >
                       <Square className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />

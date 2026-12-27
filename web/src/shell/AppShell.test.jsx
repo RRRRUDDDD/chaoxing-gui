@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { toast } from 'sonner';
 
 const closeBridgeMock = vi.hoisted(() => ({
   handler: null,
@@ -275,5 +276,111 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
 
     const trayBtn = screen.getByRole('button', { name: '最小化到托盘' });
     expect(trayBtn.className).toContain('bg-primary');
+  });
+
+  it('renders compact (<600px) secondary switcher bar for Knowledge and AI groups so all sub-routes are reachable', () => {
+    mockViewportWidth(390);
+    renderShell('/practice');
+
+    const knowledgeNav = screen.getByTestId('compact-secondary-nav');
+    expect(knowledgeNav.getAttribute('data-nav-group')).toBe('knowledge');
+    fireEvent.click(screen.getByRole('button', { name: '题库管理' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/bank');
+
+    fireEvent.click(screen.getByRole('button', { name: '知识图谱' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/graph');
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/tutor');
+    const aiNav = screen.getByTestId('compact-secondary-nav');
+    expect(aiNav.getAttribute('data-nav-group')).toBe('ai');
+    fireEvent.click(screen.getByRole('button', { name: '在线查题' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/ai/hub');
+
+    fireEvent.click(screen.getByRole('button', { name: '课程' }));
+    expect(screen.queryByTestId('compact-secondary-nav')).toBeNull();
+  });
+
+  it('isolates route render errors inside AppShell ErrorBoundary without destroying TaskInterruptHost and resets on navigation', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockViewportWidth(1440);
+
+    function CrashPage() {
+      throw new Error('路由页面渲染崩溃');
+    }
+
+    act(() => {
+      useTaskStore.setState({
+        scheduledShutdown: true,
+        taskData: {
+          shutdown: { state: 'scheduled', delay_seconds: 60 },
+        },
+      });
+    });
+
+    render(
+      <AppProviders>
+        <MemoryRouter initialEntries={['/crash']}>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="/crash" element={<CrashPage />} />
+              <Route path="/courses" element={<><LocationProbe /><div>正常课程页</div></>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    const routeAlert = screen.getByTestId('route-error-boundary');
+    expect(routeAlert.textContent).toContain('路由页面渲染崩溃');
+    // Global TaskInterruptHost remains mounted outside <main>'s ErrorBoundary
+    expect(screen.getByTestId('global-shutdown-banner')).toBeTruthy();
+
+    // Navigating to a healthy route resets the route ErrorBoundary automatically
+    fireEvent.click(screen.getByRole('button', { name: '课程与任务' }));
+    expect(screen.queryByTestId('route-error-boundary')).toBeNull();
+    expect(screen.getByText('正常课程页')).toBeTruthy();
+  });
+
+  it('catches stopTask rejection in CommandPalette and surfaces toast.error', async () => {
+    mockViewportWidth(1440);
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => {});
+    const stopTaskSpy = vi.fn().mockRejectedValue(new Error('后端停止失败'));
+
+    act(() => {
+      useTaskStore.setState({
+        taskId: 'task-err-1',
+        status: 'running',
+        isRunning: true,
+        isTerminal: false,
+        stopTask: stopTaskSpy,
+      });
+    });
+
+    renderShell('/courses');
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByTestId('command-palette');
+
+    fireEvent.click(await screen.findByText('停止当前任务'));
+
+    await waitFor(() => {
+      expect(stopTaskSpy).toHaveBeenCalledOnce();
+      expect(toastErrorSpy).toHaveBeenCalledWith('后端停止失败');
+    });
+  });
+
+  it('restores visible focus-visible ring classes on NavigationRail and MobileBottomNav pills', () => {
+    mockViewportWidth(1024);
+    const railView = renderShell('/courses');
+    const railPill = screen.getByTestId('nav-rail').querySelector('[data-active="true"]');
+    expect(railPill.className).toContain('group-focus-visible:outline-2');
+    expect(railPill.className).toContain('group-focus-visible:outline-primary');
+    railView.unmount();
+
+    mockViewportWidth(390);
+    renderShell('/courses');
+    const bottomPill = screen.getByTestId('mobile-bottom-nav').querySelector('[data-active="true"]');
+    expect(bottomPill.className).toContain('group-focus-visible:outline-2');
+    expect(bottomPill.className).toContain('group-focus-visible:outline-primary');
   });
 });

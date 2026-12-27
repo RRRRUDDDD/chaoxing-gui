@@ -49,11 +49,33 @@ function readViewportMetrics(keyboardThreshold) {
   };
 }
 
+const activeCssVarRefCounts = new Map();
+
+function retainCssVar(cssVarName) {
+  if (!cssVarName) return;
+  activeCssVarRefCounts.set(cssVarName, (activeCssVarRefCounts.get(cssVarName) || 0) + 1);
+}
+
+function releaseCssVar(root, cssVarName) {
+  if (!cssVarName) return;
+  const next = (activeCssVarRefCounts.get(cssVarName) || 0) - 1;
+  if (next > 0) {
+    activeCssVarRefCounts.set(cssVarName, next);
+    return;
+  }
+  activeCssVarRefCounts.delete(cssVarName);
+  if (root) {
+    root.style.removeProperty(cssVarName);
+  }
+}
+
 /**
  * Track `window.visualViewport` resize/scroll events to keep mobile chat and graph layouts
  * pinned cleanly above iOS/Android virtual keyboards.
  *
- * Optionally writes the current height to `--vkb-viewport-height` on `document.documentElement`.
+ * Optionally writes the current height to `--vkb-viewport-height` on `document.documentElement`,
+ * using module-level reference counting so unmounting a secondary overlay (e.g. `QuickTutorPanel`)
+ * never clears the CSS variable while another consumer (e.g. `AppShell`) still relies on it.
  *
  * @param {UseVisualViewportOptions} [options]
  * @returns {VisualViewportState}
@@ -71,6 +93,9 @@ export function useVisualViewport(options = {}) {
     if (!enabled || typeof window === 'undefined') return undefined;
 
     const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (root && cssVarName) {
+      retainCssVar(cssVarName);
+    }
 
     const syncCssVar = (height) => {
       if (root && cssVarName && height > 0) {
@@ -111,7 +136,7 @@ export function useVisualViewport(options = {}) {
       }
       window.removeEventListener('resize', handleUpdate);
       if (root && cssVarName) {
-        root.style.removeProperty(cssVarName);
+        releaseCssVar(root, cssVarName);
       }
     };
   }, [enabled, cssVarName, keyboardThreshold]);

@@ -339,6 +339,16 @@
     min-height: 100vh;
   }
 
+  @media (min-width: 840px) {
+    .App {
+      display: flex;
+      flex: 1 1 0%;
+      flex-direction: column;
+      min-height: 0;
+      height: 100%;
+    }
+  }
+
   ::selection {
     background: var(--md-sys-color-primary-container);
     color: var(--md-sys-color-on-primary-container);
@@ -475,8 +485,29 @@
     padding-inline: clamp(1rem, 2.5vw, 2.5rem);
   }
 
+  /* MD3 不确定进度条纯 CSS 关键帧动画（替代 JS setInterval） */
+  @keyframes md-progress-indeterminate {
+    0% {
+      transform: translateX(-100%);
+    }
+    50% {
+      transform: translateX(150%);
+    }
+    100% {
+      transform: translateX(260%);
+    }
+  }
+  .md-progress-indeterminate-bar {
+    will-change: transform;
+    animation: md-progress-indeterminate 1.6s var(--md-sys-motion-emphasized) infinite;
+  }
+
   /* 无动效降级 */
   @media (prefers-reduced-motion: reduce) {
+    .md-progress-indeterminate-bar {
+      animation: none !important;
+      transform: translateX(0%) !important;
+    }
     *,
     *::before,
     *::after {

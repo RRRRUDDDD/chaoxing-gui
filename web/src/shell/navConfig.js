@@ -197,6 +197,32 @@ export const MOBILE_NAV_TABS = Object.freeze([
   },
 ]);
 
+export const COMPACT_SECONDARY_NAV_GROUPS = Object.freeze([
+  {
+    id: 'knowledge',
+    label: '知识模块切换',
+    matchPrefixes: ['/practice', '/bank', '/graph'],
+    items: [
+      { id: 'practice', path: '/practice', label: '刷题练习', matchPrefixes: ['/practice'] },
+      { id: 'bank', path: '/bank', label: '题库管理', matchPrefixes: ['/bank'] },
+      { id: 'graph', path: '/graph', label: '知识图谱', matchPrefixes: ['/graph'] },
+    ],
+  },
+  {
+    id: 'ai',
+    label: 'AI 模块切换',
+    matchPrefixes: ['/tutor', '/ai/hub'],
+    items: [
+      { id: 'tutor', path: '/tutor', label: 'AI 对话', matchPrefixes: ['/tutor'] },
+      { id: 'ai-hub', path: '/ai/hub', label: '在线查题', matchPrefixes: ['/ai/hub'] },
+    ],
+  },
+]);
+
+export function getCompactSecondaryNavGroup(pathname = '') {
+  return COMPACT_SECONDARY_NAV_GROUPS.find((group) => matchesRoutePrefixes(pathname, group.matchPrefixes)) || null;
+}
+
 export function matchesRoutePrefixes(pathname, prefixes = []) {
   if (!pathname) return false;
   return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));

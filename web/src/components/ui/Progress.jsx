@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { cn } from '../../lib/utils';
 
 const FILL_CLASSES = {
@@ -27,35 +27,14 @@ function clamp(num, min, max) {
 }
 
 function IndeterminateBar({ variant = 'primary' }) {
-  const [phase, setPhase] = useState(0);
-
-  useEffect(() => {
-    if (
-      typeof window !== 'undefined'
-      && typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) {
-      return undefined;
-    }
-
-    const timer = setInterval(() => {
-      setPhase((prev) => (prev + 1) % 2);
-    }, 850);
-
-    return () => clearInterval(timer);
-  }, []);
-
   return (
     <div className="relative h-full w-full overflow-hidden rounded-full bg-secondary-container">
       <div
         data-progress-indeterminate-bar="true"
         className={cn(
-          'absolute inset-y-0 left-0 w-2/5 rounded-full transition-transform duration-700 ease-md-emphasized',
+          'md-progress-indeterminate-bar absolute inset-y-0 left-0 w-2/5 rounded-full',
           FILL_CLASSES[variant] || FILL_CLASSES.primary,
         )}
-        style={{
-          transform: phase === 0 ? 'translateX(0%)' : 'translateX(150%)',
-        }}
       />
     </div>
   );

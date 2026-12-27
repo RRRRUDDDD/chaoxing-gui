@@ -1,8 +1,11 @@
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LinearProgress, Progress } from './Progress';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('Progress (MD3 LinearProgress)', () => {
   it('renders determinate progress with proper ARIA attributes and trailing stop indicator', () => {
@@ -57,12 +60,16 @@ describe('Progress (MD3 LinearProgress)', () => {
     expect(bar.querySelector('[data-progress-stop="true"]')).toBeTruthy();
   });
 
-  it('renders indeterminate mode without aria-valuenow', () => {
+  it('renders indeterminate mode with pure CSS keyframes and zero JS timers', () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     render(<Progress indeterminate ariaLabel="正在连接服务" />);
 
     const bar = screen.getByRole('progressbar', { name: '正在连接服务' });
     expect(bar.getAttribute('data-state')).toBe('indeterminate');
     expect(bar.hasAttribute('aria-valuenow')).toBe(false);
-    expect(bar.querySelector('[data-progress-indeterminate-bar="true"]')).toBeTruthy();
+    const fill = bar.querySelector('[data-progress-indeterminate-bar="true"]');
+    expect(fill).toBeTruthy();
+    expect(fill.className).toContain('md-progress-indeterminate-bar');
+    expect(setIntervalSpy).not.toHaveBeenCalled();
   });
 });

@@ -69,9 +69,11 @@ export function ResponsiveSheet({
       modal: true,
       shouldScaleBackground: false,
     };
-    if (Array.isArray(snapPoints) && snapPoints.length > 0 && activeSnapPoint !== undefined) {
+    if (Array.isArray(snapPoints) && snapPoints.length > 0) {
       drawerProps.snapPoints = snapPoints;
-      drawerProps.activeSnapPoint = activeSnapPoint;
+      if (activeSnapPoint !== undefined) {
+        drawerProps.activeSnapPoint = activeSnapPoint;
+      }
     }
     if (typeof setActiveSnapPoint === 'function') {
       drawerProps.setActiveSnapPoint = setActiveSnapPoint;

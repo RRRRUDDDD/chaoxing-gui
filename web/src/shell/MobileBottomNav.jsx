@@ -99,6 +99,7 @@ export function MobileBottomNav({
                 data-active={active ? 'true' : 'false'}
                 className={cn(
                   'md-state-layer relative inline-flex h-8 w-16 items-center justify-center rounded-full transition-colors duration-150 ease-md-emphasized',
+                  'group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-primary',
                   active
                     ? 'bg-secondary-container text-on-secondary-container'
                     : 'bg-transparent text-on-surface-variant group-hover:text-on-surface',
