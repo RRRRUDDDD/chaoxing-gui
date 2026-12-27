@@ -10,21 +10,24 @@ import {
 } from 'lucide-react';
 import { Button } from '../../components/ui';
 import { cn } from '../../lib/utils';
+import { useTaskStore } from '../../stores';
 
 /**
  * Mobile / Tablet single-slot sticky bottom bar for `/courses`:
  * - Idle (`isRunning === false`): parameter summary (opens 75% ResponsiveSheet) + start button.
  * - Running (`isRunning === true`): fuses IN PLACE into a single running / interrupt status bar,
  *   preventing double-stacked bottom bars above `MobileBottomNav`.
+ * Subscribes directly to high-frequency `taskData` and interrupt signals so desktop `CoursesPage`
+ * never re-renders on polling ticks.
  */
 export function MobileCoursesBar({
   isCompact,
-  isRunning,
-  pendingFaceVerify,
-  pendingQuizReview,
-  scheduledShutdown,
-  taskData,
-  lastActiveCourse,
+  isRunning: isRunningProp,
+  pendingFaceVerify: pendingFaceVerifyProp,
+  pendingQuizReview: pendingQuizReviewProp,
+  scheduledShutdown: scheduledShutdownProp,
+  taskData: taskDataProp,
+  lastActiveCourse: lastActiveCourseProp,
   summaryText,
   startLabel,
   selectedCount,
@@ -34,9 +37,26 @@ export function MobileCoursesBar({
   onOpenConfig,
   onStart,
   onOpenMonitor,
-  onRestoreFaceVerify,
-  onRestoreQuizReview,
+  onRestoreFaceVerify: onRestoreFaceVerifyProp,
+  onRestoreQuizReview: onRestoreQuizReviewProp,
 }) {
+  const storeIsRunning = useTaskStore((s) => s.isRunning);
+  const storePendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
+  const storePendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
+  const storeScheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const storeTaskData = useTaskStore((s) => s.taskData);
+  const storeLastActiveCourse = useTaskStore((s) => s.lastActiveCourse);
+  const storeRestoreFaceVerify = useTaskStore((s) => s.restoreFaceVerify);
+  const storeRestoreQuizReview = useTaskStore((s) => s.restoreQuizReview);
+
+  const isRunning = isRunningProp ?? storeIsRunning;
+  const pendingFaceVerify = pendingFaceVerifyProp !== undefined ? pendingFaceVerifyProp : storePendingFaceVerify;
+  const pendingQuizReview = pendingQuizReviewProp !== undefined ? pendingQuizReviewProp : storePendingQuizReview;
+  const scheduledShutdown = scheduledShutdownProp !== undefined ? scheduledShutdownProp : storeScheduledShutdown;
+  const taskData = taskDataProp !== undefined ? taskDataProp : storeTaskData;
+  const lastActiveCourse = lastActiveCourseProp !== undefined ? lastActiveCourseProp : storeLastActiveCourse;
+  const onRestoreFaceVerify = onRestoreFaceVerifyProp ?? storeRestoreFaceVerify;
+  const onRestoreQuizReview = onRestoreQuizReviewProp ?? storeRestoreQuizReview;
   const bottomOffsetClass = isCompact
     ? 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))]'
     : 'bottom-0 pb-safe';

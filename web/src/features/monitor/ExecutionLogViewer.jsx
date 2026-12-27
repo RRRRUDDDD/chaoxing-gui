@@ -24,7 +24,7 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
   const [level, setLevel] = useState('all');
   const [query, setQuery] = useState('');
   const [following, setFollowing] = useState(true);
-  const [pausedAtLength, setPausedAtLength] = useState(0);
+  const [pausedAtSeq, setPausedAtSeq] = useState(0);
   const [copyStatus, setCopyStatus] = useState('');
   const [manualText, setManualText] = useState(null);
   const [copying, setCopying] = useState(false);
@@ -72,12 +72,22 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
   const virtualItems = virtualizer.getVirtualItems();
   const useFallbackRender = displayLogs.length > 0 && virtualItems.length === 0;
 
+  const lastSeq = displayLogs.at(-1)?.seq ?? 0;
+
   useEffect(() => {
     const container = containerRef.current;
     if (container && following) container.scrollTop = container.scrollHeight;
-  }, [displayLogs.length, following]);
+  }, [lastSeq, displayLogs.length, following]);
 
-  const unseenCount = following ? 0 : Math.max(0, displayLogs.length - pausedAtLength);
+  const unseenCount = useMemo(() => {
+    if (following || displayLogs.length === 0) return 0;
+    let count = 0;
+    for (let i = displayLogs.length - 1; i >= 0; i -= 1) {
+      if ((displayLogs[i].seq ?? 0) > pausedAtSeq) count += 1;
+      else break;
+    }
+    return count;
+  }, [following, displayLogs, pausedAtSeq]);
 
   const handleScroll = useCallback((event) => {
     const el = event.currentTarget;
@@ -85,18 +95,19 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
     if (distanceFromBottom > 24) {
       if (following) {
         setFollowing(false);
-        setPausedAtLength(displayLogs.length);
+        setPausedAtSeq(lastSeq);
       }
     } else if (!following) {
       setFollowing(true);
+      setPausedAtSeq(lastSeq);
     }
-  }, [following, displayLogs.length]);
+  }, [following, lastSeq]);
 
   const handleJumpLatest = useCallback(() => {
     setFollowing(true);
-    setPausedAtLength(displayLogs.length);
+    setPausedAtSeq(lastSeq);
     if (containerRef.current) containerRef.current.scrollTop = containerRef.current.scrollHeight;
-  }, [displayLogs.length]);
+  }, [lastSeq]);
 
   const handleCopy = useCallback(async () => {
     if (copying || filtered.length === 0) return;

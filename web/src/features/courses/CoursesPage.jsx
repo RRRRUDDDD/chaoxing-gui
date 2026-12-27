@@ -52,20 +52,13 @@ function CoursesPageContent({
   const isCompact = sizeClass === 'compact';
 
   const taskId = useTaskStore((s) => s.taskId);
-  const taskData = useTaskStore((s) => s.taskData);
-  const lastActiveCourse = useTaskStore((s) => s.lastActiveCourse);
   const isRunning = useTaskStore((s) => s.isRunning);
-  const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
-  const pendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
-  const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
   const taskNotice = useTaskStore((s) => s.taskNotice);
   const storeStarting = useTaskStore((s) => s.starting);
   const storeStartError = useTaskStore((s) => s.startError);
   const expiredTaskMessage = useTaskStore((s) => s.expiredTaskMessage);
   const recoveryError = useTaskStore((s) => s.recoveryError);
   const pollError = useTaskStore((s) => s.pollError);
-  const restoreFaceVerify = useTaskStore((s) => s.restoreFaceVerify);
-  const restoreQuizReview = useTaskStore((s) => s.restoreQuizReview);
 
   const isLoggingOut = useSessionStore((s) => s.isLoggingOut);
   const sessionError = useSessionStore((s) => s.sessionError);
@@ -338,11 +331,6 @@ function CoursesPageContent({
           <MobileCoursesBar
             isCompact={isCompact}
             isRunning={isRunning}
-            pendingFaceVerify={pendingFaceVerify}
-            pendingQuizReview={pendingQuizReview}
-            scheduledShutdown={scheduledShutdown}
-            taskData={taskData}
-            lastActiveCourse={lastActiveCourse}
             summaryText={mobileSummaryText}
             startLabel={startLabel}
             selectedCount={selectedCount}
@@ -352,8 +340,6 @@ function CoursesPageContent({
             onOpenConfig={() => setSheetOpen(true)}
             onStart={() => void handleStart()}
             onOpenMonitor={navigateToMonitor}
-            onRestoreFaceVerify={restoreFaceVerify}
-            onRestoreQuizReview={restoreQuizReview}
           />
 
           <ResponsiveSheet

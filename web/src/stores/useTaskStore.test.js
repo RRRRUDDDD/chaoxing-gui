@@ -536,4 +536,53 @@ describe('useTaskStore (singleton TaskEngine)', () => {
     expect(api.post).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('preserves pendingFaceVerify and pendingQuizReview object identity across poll rounds when unchanged', async () => {
+    let pollNum = 0;
+    api.get.mockImplementation(() => {
+      pollNum += 1;
+      const pollCount = pollNum >= 3 ? 2 : 1;
+      return Promise.resolve(ok({
+        status: 'running',
+        progress: pollNum,
+        total: 10,
+        pending_face_verify: {
+          verify_id: 'fv-stable',
+          course_name: '高等数学',
+          chapter_name: '第一章',
+          job_name: '1.1',
+          qr_base64: 'AAA',
+          poll_count: pollCount,
+        },
+        pending_quiz_review: {
+          review_id: 'qr-stable',
+          course_name: '高等数学',
+          chapter_name: '第一章',
+          title: '章节测验',
+          status: 'pending',
+          questions: [{ id: 1 }],
+        },
+      }));
+    });
+
+    useTaskStore.getState().attachTask('stable-1', { username: 'alice' });
+    await vi.advanceTimersByTimeAsync(0);
+    const firstFace = useTaskStore.getState().pendingFaceVerify;
+    const firstQuiz = useTaskStore.getState().pendingQuizReview;
+    expect(firstFace?.verify_id).toBe('fv-stable');
+    expect(firstQuiz?.review_id).toBe('qr-stable');
+
+    // Poll round 2: fresh JSON objects with identical fields -> exact same object references preserved
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pollNum).toBe(2);
+    expect(useTaskStore.getState().pendingFaceVerify).toBe(firstFace);
+    expect(useTaskStore.getState().pendingQuizReview).toBe(firstQuiz);
+
+    // Poll round 3: face verify poll_count changed -> face verify updates while unchanged quiz keeps ref
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pollNum).toBe(3);
+    expect(useTaskStore.getState().pendingFaceVerify).not.toBe(firstFace);
+    expect(useTaskStore.getState().pendingFaceVerify.poll_count).toBe(2);
+    expect(useTaskStore.getState().pendingQuizReview).toBe(firstQuiz);
+  });
 });

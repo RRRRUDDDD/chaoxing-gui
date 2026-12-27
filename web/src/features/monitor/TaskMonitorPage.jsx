@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useInRouterContext, useNavigate } from 'react-router-dom';
+import { useInRouterContext, useNavigate, useParams } from 'react-router-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { Bot, MonitorPlay } from 'lucide-react';
 import { courseToolLabels } from '../../components/CourseToolSettings';
 import { Button, EmptyState, SegmentedButton } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
+import { validTaskId } from '../../lib/sessionStore';
 import { isTerminalStatus } from '../../lib/taskPolling';
 import { useSessionStore, useTaskStore, useUiStore } from '../../stores';
 import { ActiveJobsCard } from './ActiveJobsCard';
@@ -22,13 +24,35 @@ import { MobileCompactProgressCard, TaskMonitorSummary } from './TaskMonitorSumm
 const TOOL_TASK_TYPES = new Set([
   'visits', 'catalog', 'video_time', 'read_time', 'download', 'homework_list', 'homework',
 ]);
+const EMPTY_COURSES = Object.freeze([]);
 
-function RouterNavBridge({ navRef }) {
+function RouterMonitorBridge({ navRef, preview, username }) {
   const navigate = useNavigate();
+  const { taskId: routeTaskId } = useParams();
+  const syncedRouteTaskIdRef = useRef(null);
+
   useEffect(() => {
     navRef.current = navigate;
     return () => { navRef.current = null; };
   }, [navigate, navRef]);
+
+  useEffect(() => {
+    if (preview || !routeTaskId || !validTaskId(routeTaskId)) return;
+    if (syncedRouteTaskIdRef.current === routeTaskId) return;
+    syncedRouteTaskIdRef.current = routeTaskId;
+    const state = useTaskStore.getState();
+    if (state.taskId === routeTaskId || state.recovering) return;
+    const owner = state.recentTasks.find((t) => t.taskId === routeTaskId)?.username
+      || username
+      || state.username
+      || null;
+    state.attachTask(routeTaskId, {
+      username: owner,
+      persist: false,
+      startPolling: true,
+    });
+  }, [preview, routeTaskId, username]);
+
   return null;
 }
 
@@ -66,7 +90,27 @@ export function TaskMonitorPage({
     cancellingShutdown,
     cancelShutdownError,
     recentTasks,
-  } = useTaskStore();
+  } = useTaskStore(useShallow((s) => ({
+    taskId: s.taskId,
+    username: s.username,
+    status: s.status,
+    taskData: s.taskData,
+    details: s.details,
+    logs: s.logs,
+    logsTruncated: s.logsTruncated,
+    finalDetailsReady: s.finalDetailsReady,
+    recovering: s.recovering,
+    recoveryError: s.recoveryError,
+    pollError: s.pollError,
+    taskNotice: s.taskNotice,
+    starting: s.starting,
+    startError: s.startError,
+    stopping: s.stopping,
+    stopError: s.stopError,
+    cancellingShutdown: s.cancellingShutdown,
+    cancelShutdownError: s.cancelShutdownError,
+    recentTasks: s.recentTasks,
+  })));
   const sessionUser = useSessionStore((s) => s.userInfo);
   const storePreview = useSessionStore((s) => s.previewMode);
   const isLoggingOut = useSessionStore((s) => s.isLoggingOut);
@@ -119,7 +163,10 @@ export function TaskMonitorPage({
     [terminal, rawActiveJobs],
   );
 
-  const statusInfo = resolveStatusInfo({ recovering, recoveryError, missing, taskStatus, stopPending, isToolTask });
+  const statusInfo = useMemo(
+    () => resolveStatusInfo({ recovering, recoveryError, missing, taskStatus, stopPending, isToolTask }),
+    [recovering, recoveryError, missing, taskStatus, stopPending, isToolTask],
+  );
   const pageTitle = isToolTask
     ? `${taskStatus?.task_label || courseToolLabels[taskStatus?.task_type] || '课程工具'}进度`
     : '实时任务监控';
@@ -127,14 +174,16 @@ export function TaskMonitorPage({
   const pendingFaceVerify = !preview && !missing && !terminal ? (taskStatus?.pending_face_verify || null) : null;
   const pendingQuizReview = !preview && !missing && !terminal ? (taskStatus?.pending_quiz_review || null) : null;
   const shutdownInfo = taskStatus?.shutdown || null;
-  const shutdownFlags = {
+  const shutdownOnComplete = taskStatus?.shutdown_on_complete === true;
+  const shutdownFlags = useMemo(() => ({
     shutdownInfo,
     shutdownScheduled: !missing && shutdownInfo?.state === 'scheduled',
     shutdownCancelled: !missing && shutdownInfo?.state === 'cancelled',
     shutdownFailed: !missing && shutdownInfo?.state === 'failed',
-    shutdownArmed: !missing && !terminal && taskStatus?.shutdown_on_complete === true && shutdownInfo?.state !== 'cancelled',
-  };
+    shutdownArmed: !missing && !terminal && shutdownOnComplete && shutdownInfo?.state !== 'cancelled',
+  }), [missing, terminal, shutdownOnComplete, shutdownInfo]);
   const catalogReadyForSelection = isCatalogLike && catalogReady && ['completed', 'partial'].includes(taskStatus?.status);
+  const detailCourses = taskDetails?.courses || EMPTY_COURSES;
 
   const toggleCourse = useCallback((courseId) => {
     setExpandedCourses((prev) => {
@@ -150,6 +199,24 @@ export function TaskMonitorPage({
     if (username) useTaskStore.getState().recoverActiveTask(username, { taskId: taskId || undefined }).catch(() => {});
   }, [username, taskId]);
   const handleCancelShutdown = useCallback(() => { useTaskStore.getState().cancelShutdown().catch(() => {}); }, []);
+  const handleRestoreFaceVerify = useCallback(() => { useTaskStore.getState().restoreFaceVerify(); }, []);
+  const handleRestoreQuizReview = useCallback(() => { useTaskStore.getState().restoreQuizReview(); }, []);
+  const handleSelectRecentTask = useCallback((nextTaskId) => {
+    if (typeof onSelectRecentTask === 'function') {
+      onSelectRecentTask(nextTaskId);
+      return;
+    }
+    if (!validTaskId(nextTaskId) || nextTaskId === taskId) return;
+    const owner = recentTasks.find((item) => item.taskId === nextTaskId)?.username || username || null;
+    useTaskStore.getState().attachTask(nextTaskId, {
+      username: owner,
+      persist: false,
+      startPolling: true,
+    });
+    if (navRef.current) {
+      navRef.current(`/monitor/${encodeURIComponent(nextTaskId)}`);
+    }
+  }, [onSelectRecentTask, taskId, recentTasks, username]);
   const handleJumpToIssues = useCallback(() => {
     setChapterFilter('issues');
     setDesktopTab('details');
@@ -192,7 +259,7 @@ export function TaskMonitorPage({
   if (!preview && !taskId && !recovering) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center p-4">
-        {inRouter && <RouterNavBridge navRef={navRef} />}
+        {inRouter && <RouterMonitorBridge navRef={navRef} preview={preview} username={username} />}
         <EmptyState
           icon={<MonitorPlay className="h-6 w-6" />}
           title="当前没有正在运行的任务"
@@ -213,9 +280,9 @@ export function TaskMonitorPage({
       stopPending={stopPending}
       taskStatus={taskStatus}
       pendingFaceVerify={pendingFaceVerify}
-      onRestoreFaceVerify={() => useTaskStore.getState().restoreFaceVerify()}
+      onRestoreFaceVerify={handleRestoreFaceVerify}
       pendingQuizReview={pendingQuizReview}
-      onRestoreQuizReview={() => useTaskStore.getState().restoreQuizReview()}
+      onRestoreQuizReview={handleRestoreQuizReview}
       shutdownFlags={shutdownFlags}
       cancellingShutdown={cancellingShutdown}
       cancelShutdownError={cancelShutdownError}
@@ -247,7 +314,7 @@ export function TaskMonitorPage({
     catalogReadyForSelection,
     onJumpToIssues: handleJumpToIssues,
     recentTasks,
-    onSelectRecentTask,
+    onSelectRecentTask: handleSelectRecentTask,
     shutdownFlags,
   };
 
@@ -267,7 +334,7 @@ export function TaskMonitorPage({
 
   const chapterListEl = (
     <ChapterProgressList
-      courses={taskDetails?.courses || []}
+      courses={detailCourses}
       expandedCourses={expandedCourses}
       onToggleCourse={toggleCourse}
       currentCourse={taskStatus?.current_course || ''}
@@ -284,7 +351,7 @@ export function TaskMonitorPage({
 
     return (
       <div className="flex min-h-[calc(100dvh-132px)] flex-col gap-3 p-3">
-        {inRouter && <RouterNavBridge navRef={navRef} />}
+        {inRouter && <RouterMonitorBridge navRef={navRef} preview={preview} username={username} />}
         <MobileCompactProgressCard
           title={pageTitle}
           statusInfo={statusInfo}
@@ -335,7 +402,7 @@ export function TaskMonitorPage({
 
   return (
     <div className="flex flex-col gap-4 p-4 lg:flex-row lg:items-start">
-      {inRouter && <RouterNavBridge navRef={navRef} />}
+      {inRouter && <RouterMonitorBridge navRef={navRef} preview={preview} username={username} />}
       <div className="min-w-0 flex-1 space-y-5 rounded-[24px] bg-app-canvas p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">

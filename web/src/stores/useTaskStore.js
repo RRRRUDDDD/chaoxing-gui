@@ -47,15 +47,52 @@ export const selectQuizReviewOpen = (state) => {
   return state.minimizedQuizReviewId !== (pending.review_id || 'pending');
 };
 
-function computeDerived(state) {
+function isSameFaceVerify(prev, next) {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return (
+    prev.verify_id === next.verify_id
+    && prev.course_name === next.course_name
+    && prev.chapter_name === next.chapter_name
+    && prev.job_name === next.job_name
+    && prev.qr_base64 === next.qr_base64
+    && prev.poll_count === next.poll_count
+    && prev.status === next.status
+    && prev.message === next.message
+  );
+}
+
+function isSameQuizReview(prev, next) {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return (
+    prev.review_id === next.review_id
+    && prev.course_name === next.course_name
+    && prev.chapter_name === next.chapter_name
+    && prev.title === next.title
+    && prev.status === next.status
+    && prev.work_id === next.work_id
+    && prev.submit_mode === next.submit_mode
+    && prev.updated_at === next.updated_at
+    && (prev.questions?.length ?? 0) === (next.questions?.length ?? 0)
+  );
+}
+
+function computeDerived(state, prevState = null) {
   const isTerminal = selectIsTerminal(state);
   const isRunning = Boolean(state.taskId) && !isTerminal;
-  const pendingFaceVerify = !isTerminal && state.taskData?.pending_face_verify
+  const rawFaceVerify = !isTerminal && state.taskData?.pending_face_verify
     ? state.taskData.pending_face_verify
     : null;
-  const pendingQuizReview = !isTerminal && state.taskData?.pending_quiz_review
+  const rawQuizReview = !isTerminal && state.taskData?.pending_quiz_review
     ? state.taskData.pending_quiz_review
     : null;
+  const pendingFaceVerify = isSameFaceVerify(prevState?.pendingFaceVerify, rawFaceVerify)
+    ? (prevState?.pendingFaceVerify ?? rawFaceVerify)
+    : rawFaceVerify;
+  const pendingQuizReview = isSameQuizReview(prevState?.pendingQuizReview, rawQuizReview)
+    ? (prevState?.pendingQuizReview ?? rawQuizReview)
+    : rawQuizReview;
   const scheduledShutdown = state.status !== 'missing' && state.taskData?.shutdown?.state === 'scheduled';
   return {
     isRunning,
@@ -206,7 +243,7 @@ export const useTaskStore = create((set, get) => {
       const partial = typeof updater === 'function' ? updater(state) : updater;
       if (!partial || typeof partial !== 'object') return state;
       const merged = { ...state, ...partial };
-      return { ...partial, ...computeDerived(merged) };
+      return { ...partial, ...computeDerived(merged, state) };
     });
   };
 
@@ -330,23 +367,32 @@ export const useTaskStore = create((set, get) => {
       const nextTaskType = statusData.task_type || get().taskType;
       const nextActiveCourse = statusData.current_course || get().lastActiveCourse;
 
-      patchState((state) => ({
-        status: nextStatus,
-        taskType: nextTaskType,
-        taskData: statusData,
-        lastActiveCourse: nextActiveCourse,
-        // Reset terminal readiness flags if status is non-terminal; keep existing values on terminal
-        // until both details and logs fetches explicitly complete.
-        finalDetailsReady: terminal ? state.finalDetailsReady : false,
-        finalLogsReady: terminal ? state.finalLogsReady : false,
-        cancelShutdownError: statusData.shutdown?.state !== 'scheduled' ? '' : state.cancelShutdownError,
-        recentTasks: upsertRecentTask(state.recentTasks, {
-          taskId,
-          username: state.username,
-          taskType: nextTaskType,
+      patchState((state) => {
+        const stableStatusData = { ...statusData };
+        if (isSameFaceVerify(state.pendingFaceVerify, stableStatusData.pending_face_verify)) {
+          stableStatusData.pending_face_verify = state.pendingFaceVerify;
+        }
+        if (isSameQuizReview(state.pendingQuizReview, stableStatusData.pending_quiz_review)) {
+          stableStatusData.pending_quiz_review = state.pendingQuizReview;
+        }
+        return {
           status: nextStatus,
-        }),
-      }));
+          taskType: nextTaskType,
+          taskData: stableStatusData,
+          lastActiveCourse: nextActiveCourse,
+          // Reset terminal readiness flags if status is non-terminal; keep existing values on terminal
+          // until both details and logs fetches explicitly complete.
+          finalDetailsReady: terminal ? state.finalDetailsReady : false,
+          finalLogsReady: terminal ? state.finalLogsReady : false,
+          cancelShutdownError: stableStatusData.shutdown?.state !== 'scheduled' ? '' : state.cancelShutdownError,
+          recentTasks: upsertRecentTask(state.recentTasks, {
+            taskId,
+            username: state.username,
+            taskType: nextTaskType,
+            status: nextStatus,
+          }),
+        };
+      });
 
       if (nextStatus === 'interrupted' && !runtime.recoveryController && get().username) {
         triggerAutoRecover = true;

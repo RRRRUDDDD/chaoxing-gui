@@ -135,4 +135,40 @@ describe('ExecutionLogViewer', () => {
     expect(logRegion.scrollTop).toBe(1000);
     expect(screen.queryByRole('button', { name: /回到最新/ })).toBeNull();
   });
+
+  it('tracks tail sequence number so auto-scroll and +N badge still work when capped at 500 lines', () => {
+    const makeWindow = (startSeq, count) => Array.from({ length: count }, (_, idx) => ({
+      seq: startSeq + idx,
+      timestamp: 1700000000 + startSeq + idx,
+      level: 'info',
+      message: `Log line #${startSeq + idx}`,
+    }));
+
+    const { rerender } = render(<ExecutionLogViewer logs={makeWindow(1, 500)} truncated />);
+    const logRegion = screen.getByRole(logRole, { name: '执行日志' });
+
+    let currentScrollHeight = 14000;
+    Object.defineProperties(logRegion, {
+      scrollHeight: { configurable: true, get: () => currentScrollHeight },
+      clientHeight: { configurable: true, value: 300 },
+      scrollTop: { configurable: true, writable: true, value: 13700 },
+    });
+
+    // While following at 500-line cap, shifting window (length stays 500, tail seq 500 -> 502) still auto-scrolls
+    currentScrollHeight = 14056;
+    rerender(<ExecutionLogViewer logs={makeWindow(3, 500)} truncated />);
+    expect(logRegion.scrollTop).toBe(14056);
+
+    // Pause by scrolling up > 24px
+    logRegion.scrollTop = 10000;
+    fireEvent.scroll(logRegion);
+
+    // Shift 500-line window by 3 new entries (length still 500, tail seq 502 -> 505)
+    rerender(<ExecutionLogViewer logs={makeWindow(6, 500)} truncated />);
+    expect(screen.getByRole('button', { name: /回到最新 \(\+3 条\)/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /回到最新 \(\+3 条\)/ }));
+    expect(logRegion.scrollTop).toBe(14056);
+    expect(screen.queryByRole('button', { name: /回到最新/ })).toBeNull();
+  });
 });
