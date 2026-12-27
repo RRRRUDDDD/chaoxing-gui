@@ -1,0 +1,357 @@
+import api from '../api/axios';
+import { sessionStore } from '../lib/sessionStore';
+import { appendLogPage, isTerminalStatus, LOG_LIMIT } from '../lib/taskPolling';
+import {
+  isDocumentHidden,
+  isSameFaceVerify,
+  isSameQuizReview,
+  responseBody,
+  TASK_BACKOFF_STEPS_MS,
+  TASK_CRUISE_INTERVAL_MS,
+  TASK_HIDDEN_INTERVAL_MS,
+  TASK_POLL_INTERVAL_MS,
+  upsertRecentTask,
+} from './taskStoreState';
+
+export function createTaskRuntime() {
+  return {
+    generation: 0,
+    pollTimer: null,
+    pollInFlight: false,
+    pollController: null,
+    resyncDetailsAfterRound: false,
+    detailSeenForGeneration: false,
+    listenersAttached: false,
+    recoveryController: null,
+    recoveryPromise: null,
+    recoveryKey: null,
+    actionControllers: {
+      start: null,
+      stop: null,
+      cancelShutdown: null,
+      faceVerify: null,
+      quizReview: null,
+    },
+    starting: false,
+  };
+}
+
+export function clearPollTimer(runtime) {
+  if (runtime.pollTimer !== null) {
+    clearTimeout(runtime.pollTimer);
+    runtime.pollTimer = null;
+  }
+}
+
+export function abortController(ctrl) {
+  if (ctrl && !ctrl.signal.aborted) {
+    ctrl.abort();
+  }
+}
+
+export function abortAllActionControllers(runtime) {
+  for (const key of Object.keys(runtime.actionControllers)) {
+    abortController(runtime.actionControllers[key]);
+    runtime.actionControllers[key] = null;
+  }
+}
+
+export function createPollingEngine({ runtime, get, patchState }) {
+  const detachEnvironmentListeners = () => {
+    if (!runtime.listenersAttached) return;
+    runtime.listenersAttached = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleOnline);
+    }
+  };
+
+  const attachEnvironmentListeners = () => {
+    if (runtime.listenersAttached) return;
+    runtime.listenersAttached = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
+  };
+
+  const stopPollingLoop = ({ keepListeners = false } = {}) => {
+    clearPollTimer(runtime);
+    abortController(runtime.pollController);
+    runtime.pollController = null;
+    runtime.pollInFlight = false;
+    runtime.resyncDetailsAfterRound = false;
+    if (!keepListeners) {
+      detachEnvironmentListeners();
+    }
+  };
+
+  const needsPolling = (state) => {
+    if (!state.taskId || state.recovering || state.recoveryError || state.status === 'missing') {
+      return false;
+    }
+    if (!isTerminalStatus(state.status)) return true;
+    // Two-stage terminal fence: terminal status still requires both final details
+    // and final logs to succeed whenever detailSubscribed is active.
+    return state.detailSubscribed && (!state.finalDetailsReady || !state.finalLogsReady);
+  };
+
+  const computeNextDelay = (state) => {
+    if (state.isOfflineRetrying && state.retryAttempt > 0) {
+      const idx = Math.min(state.retryAttempt - 1, TASK_BACKOFF_STEPS_MS.length - 1);
+      const backoff = TASK_BACKOFF_STEPS_MS[idx];
+      return isDocumentHidden() ? Math.max(backoff, TASK_HIDDEN_INTERVAL_MS) : backoff;
+    }
+    if (isDocumentHidden()) return TASK_HIDDEN_INTERVAL_MS;
+    return state.detailSubscribed ? TASK_POLL_INTERVAL_MS : TASK_CRUISE_INTERVAL_MS;
+  };
+
+  const scheduleNextPoll = (generation) => {
+    clearPollTimer(runtime);
+    if (generation !== runtime.generation || runtime.pollInFlight) return;
+    const state = get();
+    if (!needsPolling(state)) {
+      detachEnvironmentListeners();
+      return;
+    }
+    attachEnvironmentListeners();
+    const delay = computeNextDelay(state);
+    runtime.pollTimer = setTimeout(() => {
+      runtime.pollTimer = null;
+      void runPollRound(generation);
+    }, delay);
+  };
+
+  const markTaskMissing = (generation) => {
+    if (generation !== undefined && generation !== runtime.generation) return;
+    stopPollingLoop();
+    const currentId = get().taskId;
+    patchState((state) => ({
+      status: 'missing',
+      taskData: state.taskData ? { ...state.taskData, status: 'missing', shutdown: null } : null,
+      pollError: '',
+      isOfflineRetrying: false,
+      retryAttempt: 0,
+      cancelShutdownError: '',
+      minimizedFaceVerifyId: null,
+      minimizedQuizReviewId: null,
+      recentTasks: currentId
+        ? upsertRecentTask(state.recentTasks, { taskId: currentId, status: 'missing' })
+        : state.recentTasks,
+    }));
+    sessionStore.rememberTask(null).catch(() => {});
+  };
+
+  const runPollRound = async (generation) => {
+    if (generation !== runtime.generation || runtime.pollInFlight) return;
+    const initial = get();
+    if (!needsPolling(initial)) {
+      detachEnvironmentListeners();
+      return;
+    }
+
+    clearPollTimer(runtime);
+    attachEnvironmentListeners();
+    const controller = new AbortController();
+    runtime.pollController = controller;
+    runtime.pollInFlight = true;
+    runtime.resyncDetailsAfterRound = false;
+
+    const { signal } = controller;
+    const taskId = initial.taskId;
+    const taskPath = `/task/${encodeURIComponent(taskId)}`;
+    const includeDetailsAtStart = initial.detailSubscribed;
+    let shouldStopAfterRound = false;
+    let triggerAutoRecover = false;
+
+    try {
+      const statusBody = responseBody(await api.get(taskPath, { signal }));
+      if (signal.aborted || generation !== runtime.generation) return;
+      const statusData = statusBody.data || {};
+      const nextStatus = statusData.status;
+      const terminal = isTerminalStatus(nextStatus);
+      const nextTaskType = statusData.task_type || get().taskType;
+      const nextActiveCourse = statusData.current_course || get().lastActiveCourse;
+
+      patchState((state) => {
+        const stableStatusData = { ...statusData };
+        if (isSameFaceVerify(state.pendingFaceVerify, stableStatusData.pending_face_verify)) {
+          stableStatusData.pending_face_verify = state.pendingFaceVerify;
+        }
+        if (isSameQuizReview(state.pendingQuizReview, stableStatusData.pending_quiz_review)) {
+          stableStatusData.pending_quiz_review = state.pendingQuizReview;
+        }
+        return {
+          status: nextStatus,
+          taskType: nextTaskType,
+          taskData: stableStatusData,
+          lastActiveCourse: nextActiveCourse,
+          // Reset terminal readiness flags if status is non-terminal; keep existing values on terminal
+          // until both details and logs fetches explicitly complete.
+          finalDetailsReady: terminal ? state.finalDetailsReady : false,
+          finalLogsReady: terminal ? state.finalLogsReady : false,
+          cancelShutdownError: stableStatusData.shutdown?.state !== 'scheduled' ? '' : state.cancelShutdownError,
+          recentTasks: upsertRecentTask(state.recentTasks, {
+            taskId,
+            username: state.username,
+            taskType: nextTaskType,
+            status: nextStatus,
+          }),
+        };
+      });
+
+      if (nextStatus === 'interrupted' && !runtime.recoveryController && get().username) {
+        triggerAutoRecover = true;
+      }
+
+      const fetchDetailsNow = includeDetailsAtStart || get().detailSubscribed;
+      let roundSucceeded = true;
+
+      if (fetchDetailsNow) {
+        runtime.resyncDetailsAfterRound = false;
+        const cursorBefore = get().logCursor;
+        const results = await Promise.allSettled([
+          api.get(`${taskPath}/details`, { signal }).then(responseBody),
+          api.get(`/logs/${encodeURIComponent(taskId)}`, {
+            signal,
+            params: { after: cursorBefore },
+          }).then(responseBody),
+        ]);
+        if (signal.aborted || generation !== runtime.generation) return;
+
+        if (results.some((r) => r.status === 'rejected' && r.reason?.response?.status === 404)) {
+          markTaskMissing(generation);
+          return;
+        }
+
+        const detailsResult = results[0];
+        const logsResult = results[1];
+
+        if (detailsResult.status === 'fulfilled') {
+          patchState({
+            details: detailsResult.value.data,
+            finalDetailsReady: terminal,
+          });
+        }
+
+        if (logsResult.status === 'fulfilled') {
+          patchState((state) => {
+            const appended = appendLogPage(
+              { logs: state.logs, cursor: state.logCursor, truncated: state.logsTruncated },
+              logsResult.value,
+              LOG_LIMIT,
+            );
+            return {
+              logs: appended.logs,
+              logCursor: appended.cursor,
+              logsTruncated: appended.truncated,
+              finalLogsReady: terminal,
+            };
+          });
+        }
+
+        const failure = results.find((r) => r.status === 'rejected');
+        if (failure) {
+          roundSucceeded = false;
+          throw failure.reason;
+        }
+      }
+
+      if (roundSucceeded) {
+        patchState({
+          pollError: '',
+          isOfflineRetrying: false,
+          retryAttempt: 0,
+        });
+        if (terminal) {
+          // Stop only if we are not subscribed to details, OR both final details and final logs succeeded.
+          shouldStopAfterRound = !get().detailSubscribed || (get().finalDetailsReady && get().finalLogsReady);
+        }
+      }
+    } catch (error) {
+      if (signal.aborted || generation !== runtime.generation) return;
+      if (error?.response?.status === 404) {
+        markTaskMissing(generation);
+        return;
+      }
+      shouldStopAfterRound = false;
+      const message = error?.response?.data?.msg || error?.message || '获取任务信息失败，将自动重试';
+      patchState((state) => ({
+        pollError: message,
+        isOfflineRetrying: true,
+        retryAttempt: state.retryAttempt + 1,
+      }));
+    } finally {
+      if (runtime.pollController === controller) {
+        runtime.pollController = null;
+      }
+      if (generation === runtime.generation) {
+        runtime.pollInFlight = false;
+      }
+    }
+
+    if (generation !== runtime.generation) return;
+
+    if (triggerAutoRecover) {
+      const current = get();
+      if (current.taskId === taskId && current.username) {
+        void get().recoverActiveTask(current.username, { taskId });
+      }
+      return;
+    }
+
+    const latest = get();
+    if (runtime.resyncDetailsAfterRound && latest.detailSubscribed && needsPolling(latest)) {
+      runtime.resyncDetailsAfterRound = false;
+      void runPollRound(generation);
+      return;
+    }
+
+    if (!shouldStopAfterRound && needsPolling(latest)) {
+      scheduleNextPoll(generation);
+    } else if (!needsPolling(latest)) {
+      detachEnvironmentListeners();
+    }
+  };
+
+  function handleVisibilityChange() {
+    const gen = runtime.generation;
+    const state = get();
+    if (runtime.pollInFlight || !needsPolling(state)) return;
+    if (runtime.pollTimer === null) return;
+
+    clearPollTimer(runtime);
+    if (!isDocumentHidden()) {
+      // Returning to foreground: catch up immediately instead of waiting out 15s.
+      void runPollRound(gen);
+    } else {
+      scheduleNextPoll(gen);
+    }
+  }
+
+  function handleOnline() {
+    const gen = runtime.generation;
+    const state = get();
+    if (runtime.pollInFlight || !needsPolling(state)) return;
+    if (state.isOfflineRetrying || runtime.pollTimer !== null) {
+      clearPollTimer(runtime);
+      patchState({ retryAttempt: 0 });
+      void runPollRound(gen);
+    }
+  }
+
+  return {
+    attachEnvironmentListeners,
+    detachEnvironmentListeners,
+    stopPollingLoop,
+    needsPolling,
+    computeNextDelay,
+    scheduleNextPoll,
+    markTaskMissing,
+    runPollRound,
+  };
+}
