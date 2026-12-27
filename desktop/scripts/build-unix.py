@@ -627,6 +627,83 @@ def run_macos_tauri_build(
     create_macos_dmg_direct(app_bundle, dmg_output, volname=app_bundle.stem)
 
 
+def cleanup_linux_appimage_artifacts(bundle_root: Path, cache_dir: Path | None = None) -> None:
+    appimage_dir = bundle_root / "appimage"
+    if appimage_dir.exists():
+        shutil.rmtree(appimage_dir)
+
+    if cache_dir is not None and cache_dir.is_dir():
+        for item in cache_dir.iterdir():
+            if item.is_file() and item.stat().st_size == 0:
+                item.unlink(missing_ok=True)
+
+
+def run_linux_tauri_build(
+    *,
+    target: str,
+    bundles: str,
+    jobs: str,
+    tauri_env: dict[str, str],
+    bundle_root: Path,
+    appimage_attempts: int = 3,
+    retry_delay: float = 5.0,
+) -> None:
+    requested = [item.strip() for item in bundles.split(",") if item.strip()]
+    tauri_base = [
+        "npm",
+        "--prefix",
+        "desktop",
+        "run",
+        "tauri",
+        "--",
+        "build",
+        "--ci",
+        "--target",
+        target,
+    ]
+    cargo_tail = ["--", "--locked", "-j", jobs, "--no-default-features"]
+
+    if "appimage" not in requested:
+        run_cmd([*tauri_base, "--bundles", bundles, *cargo_tail], env=tauri_env)
+        return
+
+    # Build non-AppImage bundles first so Rust compilation and deb/rpm packaging do not
+    # repeat if tauri-bundler hits a transient HTTP error downloading AppImage tools.
+    non_appimage = [item for item in requested if item != "appimage"]
+    if non_appimage:
+        run_cmd(
+            [*tauri_base, "--bundles", ",".join(non_appimage), *cargo_tail],
+            env=tauri_env,
+        )
+
+    xdg_cache_home = tauri_env.get("XDG_CACHE_HOME", "").strip()
+    tauri_cache_dir = (Path(xdg_cache_home) if xdg_cache_home else Path.home() / ".cache") / "tauri"
+
+    attempts = max(1, appimage_attempts)
+    last_error: RuntimeError | None = None
+    for attempt in range(1, attempts + 1):
+        cleanup_linux_appimage_artifacts(bundle_root, tauri_cache_dir)
+        try:
+            run_cmd(
+                [*tauri_base, "--bundles", "appimage", *cargo_tail],
+                env=tauri_env,
+            )
+            return
+        except RuntimeError as exc:
+            last_error = exc
+            cleanup_linux_appimage_artifacts(bundle_root, tauri_cache_dir)
+            if attempt < attempts:
+                print(
+                    f"Linux Tauri AppImage bundling attempt {attempt}/{attempts} failed; "
+                    "cleaned partial outputs and retrying...",
+                    file=sys.stderr,
+                )
+                time.sleep(retry_delay * attempt)
+
+    assert last_error is not None
+    raise last_error
+
+
 def verify_linux_deb(deb_path: Path) -> None:
     proc = run_cmd(["dpkg-deb", "-c", str(deb_path)], capture=True)
     entries = []
@@ -733,6 +810,14 @@ def build_tauri_unix(
             tauri_env=tauri_env,
             bundle_root=bundle_root,
             version=version,
+        )
+    elif plat.startswith("linux-"):
+        run_linux_tauri_build(
+            target=target,
+            bundles=bundles,
+            jobs=jobs,
+            tauri_env=tauri_env,
+            bundle_root=bundle_root,
         )
     else:
         run_cmd(

@@ -484,6 +484,14 @@ jobs:
           workspaces: desktop/src-tauri -> target
           shared-key: ${{ matrix.platform }}-tauri-rust-1.95.0
 
+      - name: Cache Linux Tauri bundler tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri
+          key: ${{ matrix.platform }}-tauri-bundler-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            ${{ matrix.platform }}-tauri-bundler-
+
       - name: Validate source, lock and release versions
         env:
           REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}

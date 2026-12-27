@@ -336,6 +336,114 @@ class UnixPackagingTests(unittest.TestCase):
                 self.assertEqual(mock_symlink.call_args.args[0], "/Applications")
                 self.assertEqual(mock_symlink.call_args.args[1].name, "Applications")
 
+    def test_cleanup_linux_appimage_artifacts_removes_partial_outputs_and_empty_cache_files(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-linux-clean-") as tmp:
+            root = Path(tmp)
+            bundle_root = root / "bundle"
+            (bundle_root / "deb").mkdir(parents=True)
+            (bundle_root / "rpm").mkdir(parents=True)
+            (bundle_root / "appimage" / "chaoxing-gui.AppDir").mkdir(parents=True)
+            deb_file = bundle_root / "deb" / "chaoxing-gui_1.6.0_amd64.deb"
+            rpm_file = bundle_root / "rpm" / "chaoxing-gui-1.6.0-1.x86_64.rpm"
+            deb_file.write_bytes(b"deb")
+            rpm_file.write_bytes(b"rpm")
+
+            cache_dir = root / "cache" / "tauri"
+            cache_dir.mkdir(parents=True)
+            empty_cache = cache_dir / "linuxdeploy-plugin-gtk.sh"
+            valid_cache = cache_dir / "linuxdeploy-x86_64.AppImage"
+            empty_cache.write_bytes(b"")
+            valid_cache.write_bytes(b"valid-appimage-tool")
+
+            self.mod.cleanup_linux_appimage_artifacts(bundle_root, cache_dir)
+
+            self.assertFalse((bundle_root / "appimage").exists())
+            self.assertTrue(deb_file.is_file())
+            self.assertTrue(rpm_file.is_file())
+            self.assertFalse(empty_cache.exists())
+            self.assertTrue(valid_cache.is_file())
+
+    def test_run_linux_tauri_build_splits_appimage_and_retries_transient_failures(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-linux-build-") as tmp:
+            root = Path(tmp)
+            bundle_root = root / "bundle"
+            cache_home = root / "xdg-cache"
+            calls: list[list[str]] = []
+            appimage_tries = 0
+
+            def fake_run_cmd(args, **kwargs):
+                nonlocal appimage_tries
+                calls.append(args)
+                if "appimage" in args:
+                    appimage_tries += 1
+                    if appimage_tries < 2:
+                        (bundle_root / "appimage").mkdir(parents=True, exist_ok=True)
+                        (cache_home / "tauri").mkdir(parents=True, exist_ok=True)
+                        (cache_home / "tauri" / "linuxdeploy-plugin-gtk.sh").write_bytes(b"")
+                        raise RuntimeError("failed to bundle project: `http status: 503`")
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(self.mod, "run_cmd", side_effect=fake_run_cmd),
+                mock.patch.object(self.mod.time, "sleep") as mock_sleep,
+            ):
+                self.mod.run_linux_tauri_build(
+                    target="x86_64-unknown-linux-gnu",
+                    bundles="deb,rpm,appimage",
+                    jobs="2",
+                    tauri_env={"CI": "true", "XDG_CACHE_HOME": str(cache_home)},
+                    bundle_root=bundle_root,
+                    appimage_attempts=3,
+                    retry_delay=2.0,
+                )
+
+            self.assertEqual(len(calls), 3)
+            self.assertIn("deb,rpm", calls[0])
+            self.assertIn("appimage", calls[1])
+            self.assertIn("appimage", calls[2])
+            mock_sleep.assert_called_once_with(2.0)
+            self.assertFalse((cache_home / "tauri" / "linuxdeploy-plugin-gtk.sh").exists())
+
+    def test_run_linux_tauri_build_raises_after_exhausting_appimage_retries_and_skips_split_without_appimage(self):
+        with tempfile.TemporaryDirectory(prefix="chaoxing-linux-fail-") as tmp:
+            bundle_root = Path(tmp) / "bundle"
+            direct_calls: list[list[str]] = []
+
+            def fake_direct(args, **kwargs):
+                direct_calls.append(args)
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(self.mod, "run_cmd", side_effect=fake_direct):
+                self.mod.run_linux_tauri_build(
+                    target="x86_64-unknown-linux-gnu",
+                    bundles="deb,rpm",
+                    jobs="2",
+                    tauri_env={"CI": "true"},
+                    bundle_root=bundle_root,
+                )
+            self.assertEqual(len(direct_calls), 1)
+            self.assertIn("deb,rpm", direct_calls[0])
+
+            def fake_fail(args, **kwargs):
+                if "appimage" in args:
+                    raise RuntimeError("http status: 503")
+                return mock.Mock(returncode=0)
+
+            with (
+                mock.patch.object(self.mod, "run_cmd", side_effect=fake_fail),
+                mock.patch.object(self.mod.time, "sleep"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "http status: 503"):
+                    self.mod.run_linux_tauri_build(
+                        target="x86_64-unknown-linux-gnu",
+                        bundles="deb,rpm,appimage",
+                        jobs="2",
+                        tauri_env={"CI": "true"},
+                        bundle_root=bundle_root,
+                        appimage_attempts=2,
+                        retry_delay=0.0,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
