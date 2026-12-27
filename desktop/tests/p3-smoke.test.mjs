@@ -11,7 +11,7 @@ import test from 'node:test';
 import {
   parseArguments, assertReleasePermission, assertOwnedOrAbsent, claimProfileRoots,
   releaseProfileRoots, removeProfilesAfterVerifiedCleanup, sanitizedEnvironment, validateInputs, until, withCleanup,
-  NativeSupervisor, windowsContext, assertBuildProfile, freePort, writeClosePreference,
+  NativeSupervisor, windowsContext, assertBuildProfile, assertPythonRootResponse, freePort, writeClosePreference,
 } from '../scripts/p3-smoke.mjs';
 
 const exec = promisify(execFile);
@@ -472,6 +472,23 @@ test('Chinese title crosses the supervisor pipe and WM_CLOSE reaches only the ca
   } finally {
     try { await target.dispose(); } finally { await other.dispose(); }
   }
+});
+
+test('Frozen desktop backend smoke rejects duplicate _internal/web/dist and expects API-only root 404', async (t) => {
+  const root = await temporary(t);
+  const backendDir = path.join(root, 'chaoxing-backend');
+  const executablePath = path.join(backendDir, 'chaoxing-backend.exe');
+  await mkdir(path.join(backendDir, '_internal'), { recursive: true });
+  await writeFile(executablePath, 'inert backend executable');
+  await validateInputs({ kind: 'python', mode: 'Backend', executablePath });
+  await mkdir(path.join(backendDir, '_internal', 'web', 'dist'), { recursive: true });
+  await writeFile(path.join(backendDir, '_internal', 'web', 'dist', 'index.html'), '<!doctype html>');
+  await assert.rejects(validateInputs({ kind: 'python', mode: 'Backend', executablePath }), /duplicate _internal\/web\/dist/i);
+
+  await assertPythonRootResponse('Backend', new Response(JSON.stringify({ status: false, msg: '前端未构建' }), { status: 404 }));
+  await assert.rejects(assertPythonRootResponse('Backend', new Response('<!doctype html><html></html>', { status: 200 })), /duplicate bundled web\/dist/i);
+  await assertPythonRootResponse('Independent', new Response('<!doctype html><html></html>', { status: 200 }));
+  await assert.rejects(assertPythonRootResponse('Independent', new Response(JSON.stringify({ status: false }), { status: 404 })), /bundled web frontend/i);
 });
 
 test('smoke launches preset the close action beside the data directory', async () => {

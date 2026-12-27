@@ -193,6 +193,7 @@ export async function validateInputs(options) {
     if (options.mode === 'Backend') {
       const internal = path.join(path.dirname(options.executablePath), '_internal');
       assert.ok((await lstat(internal).catch(() => null))?.isDirectory(), `Frozen backend must retain its complete onedir _internal directory: ${internal}`);
+      assert.equal(await lstat(path.join(internal, 'web', 'dist')).catch(() => null), null, 'Frozen desktop backend must not bundle duplicate _internal/web/dist');
     }
     return;
   }
@@ -726,6 +727,19 @@ async function frozenContracts(app, record) {
   record('frozen-config-read-write-empty400-missing404', { contract, logInDataDirectory: true, installLogsUnchanged: true, upstreamAccountsUsed: false, learningTaskCreated: false });
 }
 
+export async function assertPythonRootResponse(mode, response) {
+  if (mode === 'Backend') {
+    // Tauri embeds web/dist inside the native host binary (frontendDist); the
+    // frozen desktop backend intentionally omits duplicate static assets.
+    assert.equal(response.status, 404, 'Frozen desktop backend must not serve duplicate bundled web/dist');
+    const body = await response.json();
+    assert.equal(body.status, false, 'Frozen desktop backend root 404 must return a JSON API payload');
+    return;
+  }
+  assert.equal(response.status, 200, 'Standalone Python executable must serve its bundled web frontend');
+  assert.match(await response.text(), /<html|<!doctype/i);
+}
+
 async function runPython(options, context, evidence, result, record) {
   const fixtureRoot = path.join(evidence, 'fixture');
   const data = path.join(fixtureRoot, 'data');
@@ -779,8 +793,7 @@ async function runPython(options, context, evidence, result, record) {
     for (const listener of listeners) assert.ok(listeningState.active.some((identity) => identity.pid === listener.pid && canonical(identity.executable) === canonical(executable)), 'A different local process owns the health endpoint');
     item.listeners = listeners;
     const staticResponse = await fetchBounded(`${url}/`, { headers });
-    assert.equal(staticResponse.status, 200, 'Packaged Python must serve its bundled web frontend');
-    assert.match(await staticResponse.text(), /<html|<!doctype/i);
+    await assertPythonRootResponse(options.mode, staticResponse);
     if (token) assert.equal((await fetchBounded(`${url}/api/health`)).status, 401);
     const read = await fetchBounded(`${url}/api/config`, { headers });
     assert.equal(read.status, 200);
@@ -795,7 +808,8 @@ async function runPython(options, context, evidence, result, record) {
     item.ready = await owner.snapshot();
     await owner.command('stdin-eof');
     item.shutdown = await waitForEmptyJob(owner, 'Python stdin EOF tree exit', 15000);
-    record(`python-${options.mode.toLowerCase()}-health-static-config-validation-eof`, { upstreamAccountsUsed: false, learningTaskCreated: false, before: item.ready, after: item.shutdown });
+    const rootMode = options.mode === 'Backend' ? 'api-only' : 'static';
+    record(`python-${options.mode.toLowerCase()}-health-${rootMode}-config-validation-eof`, { upstreamAccountsUsed: false, learningTaskCreated: false, before: item.ready, after: item.shutdown });
   } finally { item.cleanup = await owner.dispose(); }
   assert.equal(item.cleanup.fallbackUsed, false, 'Python EOF must exit without the supervisor killing the tree');
 }
