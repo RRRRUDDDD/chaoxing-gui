@@ -54,9 +54,23 @@ const CHECK_DEBOUNCE: Duration = Duration::from_secs(10);
 
 /// Allowed prefix for release page URLs opened in the system browser.
 const ALLOWED_RELEASE_PAGE_PREFIX: &str = "https://github.com/RRRRUDDDD/chaoxing-gui/releases/";
+const ALLOWED_RELEASE_PAGE_PATH_PREFIX: &str = "/RRRRUDDDD/chaoxing-gui/releases/";
+
+/// Allowed prefix for official release asset download URLs.
+const ALLOWED_DOWNLOAD_URL_PREFIX: &str =
+    "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/";
+const ALLOWED_DOWNLOAD_PATH_PREFIX: &str = "/RRRRUDDDD/chaoxing-gui/releases/download/";
+
+/// Maximum number of HTTP redirect hops allowed when downloading update assets.
+const MAX_DOWNLOAD_REDIRECTS: usize = 5;
+
+#[cfg(any(test, debug_assertions))]
+const ALLOW_LOOPBACK_HTTP: bool = true;
+#[cfg(not(any(test, debug_assertions)))]
+const ALLOW_LOOPBACK_HTTP: bool = false;
 
 /// Optional environment variable overriding the release metadata endpoint
-/// for offline/CI mock testing.
+/// for offline/CI mock testing (strictly disabled in release builds).
 pub const UPDATE_ENDPOINT_ENV: &str = "CHAOXING_UPDATE_ENDPOINT";
 
 /// Tauri event name emitted to the main window during update downloads.
@@ -445,7 +459,10 @@ impl UpdaterState {
                             return Some(("disk-cache-up-to-date", None));
                         }
                         if let Some(ref info) = guard.latest_info {
-                            if info.install_mode == install_mode {
+                            if info.install_mode == install_mode
+                                && (info.install_mode != InstallMode::Nsis
+                                    || is_allowed_download_url(&info.download_url))
+                            {
                                 let mut cloned = info.clone();
                                 cloned.current_version = current_version.to_string();
                                 return Some(("disk-cache-available", Some(cloned)));
@@ -478,6 +495,43 @@ impl UpdaterState {
 
     pub fn record_checked(&self, info: Option<UpdateInfo>) {
         *self.last_checked.lock().unwrap_or_else(|e| e.into_inner()) = info;
+    }
+
+    /// Verify that renderer-supplied install parameters strictly match the
+    /// host's most recently checked update record, returning the authoritative
+    /// `(version, download_url, sha256)` extracted from `last_checked`.
+    pub fn resolve_verified_install_target(
+        &self,
+        version: &str,
+        download_url: &str,
+        expected_sha256: &str,
+    ) -> Result<VerifiedInstallTarget, String> {
+        let guard = self.last_checked.lock().unwrap_or_else(|e| e.into_inner());
+        let checked = guard
+            .as_ref()
+            .ok_or_else(|| "未检测到已核验的更新记录，请先检查更新".to_string())?;
+        let req_sha256 = normalize_sha256(expected_sha256)
+            .ok_or_else(|| "缺少有效的 SHA256 校验值，已拒绝安装未校验文件".to_string())?;
+        let checked_sha256 = normalize_sha256(&checked.sha256).ok_or_else(|| {
+            "已核验的更新记录缺少有效的 SHA256 校验值，请重新检查更新".to_string()
+        })?;
+        if checked.install_mode != InstallMode::Nsis {
+            return Err("当前更新记录不支持自动覆盖安装，请前往发布页手动下载".to_string());
+        }
+        if checked.version.trim().is_empty() || !is_allowed_download_url(&checked.download_url) {
+            return Err("更新下载地址无效或不受信任".to_string());
+        }
+        if version != checked.version
+            || download_url != checked.download_url
+            || req_sha256 != checked_sha256
+        {
+            return Err("更新安装参数与已核验的更新记录不匹配，已拒绝安装".to_string());
+        }
+        Ok(VerifiedInstallTarget {
+            version: checked.version.clone(),
+            download_url: checked.download_url.clone(),
+            sha256: checked_sha256,
+        })
     }
 
     /// Return the last checked release page URL if it is a verified GitHub
@@ -567,29 +621,132 @@ pub fn detect_install_mode() -> InstallMode {
     }
 }
 
-/// Check whether a URL is safe to open as a GitHub Releases page.
-pub fn is_allowed_release_page_url(url: &str) -> bool {
-    url.starts_with(ALLOWED_RELEASE_PAGE_PREFIX)
+fn has_no_unsafe_url_chars(url: &str) -> bool {
+    !url.is_empty()
+        && !url.contains('\\')
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn is_allowed_download_url(url: &str) -> bool {
-    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    url.starts_with("https://")
-        || url.starts_with("http://127.0.0.1:")
-        || url.starts_with("http://127.0.0.1/")
-        || url.starts_with("http://localhost:")
-        || url.starts_with("http://localhost/")
+fn is_loopback_http_url(parsed: &tauri::Url) -> bool {
+    parsed.scheme() == "http"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
 }
 
-/// Resolve the update metadata endpoint, allowing `CHAOXING_UPDATE_ENDPOINT`
-/// to override the default GitHub Releases API URL for tests and debugging.
+fn is_trusted_github_https_host(host: &str) -> bool {
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host == "github.com"
+        || host.ends_with(".github.com")
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com")
+}
+
+/// Check whether a URL is safe to open as a GitHub Releases page.
+pub fn is_allowed_release_page_url(url: &str) -> bool {
+    if !has_no_unsafe_url_chars(url) || !url.starts_with(ALLOWED_RELEASE_PAGE_PREFIX) {
+        return false;
+    }
+    let Ok(parsed) = tauri::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str() == Some("github.com")
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.path().starts_with(ALLOWED_RELEASE_PAGE_PATH_PREFIX)
+}
+
+fn is_dot_segment(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "." | ".." | "%2e" | "%2e." | ".%2e" | "%2e%2e"
+    )
+}
+
+fn is_allowed_download_url_with_policy(url: &str, allow_loopback: bool) -> bool {
+    if !has_no_unsafe_url_chars(url) {
+        return false;
+    }
+    let Ok(parsed) = tauri::Url::parse(url) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if parsed.scheme() == "https" {
+        if parsed.host_str() != Some("github.com") || parsed.port().is_some() {
+            return false;
+        }
+        let path = parsed.path();
+        if !url.starts_with(ALLOWED_DOWNLOAD_URL_PREFIX)
+            || !path.starts_with(ALLOWED_DOWNLOAD_PATH_PREFIX)
+        {
+            return false;
+        }
+        let raw_after_prefix = &url[ALLOWED_DOWNLOAD_URL_PREFIX.len()..];
+        let raw_path = raw_after_prefix
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(raw_after_prefix);
+        if raw_path.is_empty() || raw_path.split('/').any(is_dot_segment) {
+            return false;
+        }
+        let remainder = &path[ALLOWED_DOWNLOAD_PATH_PREFIX.len()..];
+        return !remainder.is_empty() && !remainder.split('/').any(is_dot_segment);
+    }
+    allow_loopback && is_loopback_http_url(&parsed)
+}
+
+fn is_allowed_redirect_target_url_with_policy(url: &str, allow_loopback: bool) -> bool {
+    if !has_no_unsafe_url_chars(url) {
+        return false;
+    }
+    let Ok(parsed) = tauri::Url::parse(url) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if parsed.scheme() == "https" {
+        return parsed.port().is_none()
+            && parsed.host_str().is_some_and(is_trusted_github_https_host);
+    }
+    allow_loopback && is_loopback_http_url(&parsed)
+}
+
+fn is_allowed_download_url(url: &str) -> bool {
+    is_allowed_download_url_with_policy(url, ALLOW_LOOPBACK_HTTP)
+}
+
+fn resolve_update_endpoint_policy(env_override: Option<&str>, allow_override: bool) -> String {
+    if allow_override {
+        if let Some(value) = env_override {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    GITHUB_API_LATEST.to_string()
+}
+
+/// Resolve the update metadata endpoint. Release builds always use the official
+/// GitHub Releases API URL; `CHAOXING_UPDATE_ENDPOINT` is only honored in test
+/// and debug builds.
 pub fn resolve_update_endpoint() -> String {
-    match std::env::var(UPDATE_ENDPOINT_ENV) {
-        Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
-        _ => GITHUB_API_LATEST.to_string(),
+    #[cfg(any(test, debug_assertions))]
+    {
+        let env_val = std::env::var(UPDATE_ENDPOINT_ENV).ok();
+        resolve_update_endpoint_policy(env_val.as_deref(), true)
+    }
+    #[cfg(not(any(test, debug_assertions)))]
+    {
+        resolve_update_endpoint_policy(None, false)
     }
 }
 
@@ -745,6 +902,15 @@ struct ReleaseArtifactEntry {
     sha256: String,
 }
 
+/// Authoritative update installation target extracted from the host's
+/// `UpdaterState::last_checked` record after strict match verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedInstallTarget {
+    pub version: String,
+    pub download_url: String,
+    pub sha256: String,
+}
+
 /// What the frontend receives from `check_update`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -767,15 +933,86 @@ pub struct UpdateInfo {
     pub release_page_url: String,
 }
 
-fn updater_agent() -> Result<ureq::Agent, String> {
+fn updater_agent_with_redirects(max_redirects: u32) -> Result<ureq::Agent, String> {
     let tls_connector =
         native_tls::TlsConnector::new().map_err(|e| format!("初始化 TLS 后端失败: {e}"))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls_connector))
+        .redirects(max_redirects)
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(30))
         .user_agent(&format!("chaoxing-gui/{CURRENT_VERSION}"))
         .build())
+}
+
+fn updater_agent() -> Result<ureq::Agent, String> {
+    updater_agent_with_redirects(MAX_DOWNLOAD_REDIRECTS as u32)
+}
+
+fn resolve_redirect_url(current_url: &str, location: &str) -> Result<String, String> {
+    let location = location.trim();
+    if !has_no_unsafe_url_chars(location) {
+        return Err("更新下载重定向地址无效".to_string());
+    }
+    let base = tauri::Url::parse(current_url).map_err(|_| "更新下载地址无效".to_string())?;
+    let next = base
+        .join(location)
+        .map_err(|_| "更新下载重定向地址无效".to_string())?;
+    Ok(next.into())
+}
+
+fn get_with_validated_redirects(
+    initial_url: &str,
+    accept: Option<&str>,
+    allow_loopback: bool,
+    err_prefix: &str,
+) -> Result<ureq::Response, String> {
+    let initial_is_https = initial_url.starts_with("https://");
+    let redirect_allow_loopback = allow_loopback && !initial_is_https;
+    let agent = updater_agent_with_redirects(0)?;
+    let mut current_url = initial_url.to_string();
+
+    for hop in 0..=MAX_DOWNLOAD_REDIRECTS {
+        let mut req = agent.get(&current_url);
+        if let Some(accept_header) = accept {
+            req = req.set("Accept", accept_header);
+        }
+        let resp = req.call().map_err(|e| format!("{err_prefix}: {e}"))?;
+        let status = resp.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == MAX_DOWNLOAD_REDIRECTS {
+                return Err(format!("{err_prefix}: 重定向次数过多"));
+            }
+            let location = resp
+                .header("location")
+                .ok_or_else(|| "更新下载重定向缺少目标地址".to_string())?;
+            let next_url = resolve_redirect_url(&current_url, location)?;
+            if !is_allowed_redirect_target_url_with_policy(&next_url, redirect_allow_loopback) {
+                return Err("更新下载重定向目标不受信任".to_string());
+            }
+            current_url = next_url;
+            continue;
+        }
+
+        let final_url = resp.get_url();
+        if !is_allowed_redirect_target_url_with_policy(final_url, redirect_allow_loopback) {
+            return Err("更新下载终址不受信任".to_string());
+        }
+        return Ok(resp);
+    }
+
+    Err(format!("{err_prefix}: 重定向次数过多"))
+}
+
+fn get_validated_download(
+    initial_url: &str,
+    allow_loopback: bool,
+    err_prefix: &str,
+) -> Result<ureq::Response, String> {
+    if !is_allowed_download_url_with_policy(initial_url, allow_loopback) {
+        return Err("更新下载地址无效或不受信任".to_string());
+    }
+    get_with_validated_redirects(initial_url, None, allow_loopback, err_prefix)
 }
 
 fn read_bounded_string(mut reader: impl Read, max_bytes: usize) -> Result<String, String> {
@@ -811,11 +1048,7 @@ fn find_checksum_asset<'a>(
         .map(|a| (a, false))
 }
 
-fn fetch_expected_sha256(
-    agent: &ureq::Agent,
-    assets: &[GitHubAsset],
-    installer_name: &str,
-) -> Result<String, String> {
+fn fetch_expected_sha256(assets: &[GitHubAsset], installer_name: &str) -> Result<String, String> {
     let Some((checksum_asset, allow_bare_hash)) = find_checksum_asset(assets, installer_name)
     else {
         return Err(format!(
@@ -827,10 +1060,11 @@ fn fetch_expected_sha256(
         return Err("更新校验文件地址不受信任".to_string());
     }
 
-    let response = agent
-        .get(&checksum_asset.browser_download_url)
-        .call()
-        .map_err(|e| format!("下载 SHA256 校验文件失败: {e}"))?;
+    let response = get_validated_download(
+        &checksum_asset.browser_download_url,
+        ALLOW_LOOPBACK_HTTP,
+        "下载 SHA256 校验文件失败",
+    )?;
     if response.status() != 200 {
         return Err(format!(
             "下载 SHA256 校验文件失败: HTTP {}",
@@ -1081,7 +1315,6 @@ fn is_setup_installer_name(name: &str) -> bool {
 }
 
 fn build_update_info_from_release<F>(
-    agent: &ureq::Agent,
     release: GitHubRelease,
     current_version: &str,
     install_mode: InstallMode,
@@ -1125,8 +1358,7 @@ where
             release_page_url,
         })),
         (InstallMode::Portable, Some(asset)) => {
-            let sha256 =
-                fetch_expected_sha256(agent, &release.assets, &asset.name).unwrap_or_default();
+            let sha256 = fetch_expected_sha256(&release.assets, &asset.name).unwrap_or_default();
             Ok(Some(UpdateInfo {
                 version: latest_version,
                 current_version: current_version.to_string(),
@@ -1157,7 +1389,10 @@ where
             ))
         }
         (InstallMode::Nsis, Some(asset)) => {
-            let sha256 = fetch_expected_sha256(agent, &release.assets, &asset.name)?;
+            if !is_allowed_download_url(&asset.browser_download_url) {
+                return Err("更新下载地址无效或不受信任".to_string());
+            }
+            let sha256 = fetch_expected_sha256(&release.assets, &asset.name)?;
             Ok(Some(UpdateInfo {
                 version: latest_version,
                 current_version: current_version.to_string(),
@@ -1692,14 +1927,15 @@ fn parse_installer_from_sha256sums(content: &str) -> Option<(String, String)> {
 }
 
 fn fetch_installer_asset_from_web_release(
-    agent: &ureq::Agent,
     download_base: &str,
     version: &str,
 ) -> Option<(String, u64, String)> {
     // 1. Prefer the structured artifact manifest which includes exact file size and SHA256.
     let manifest_url = format!("{download_base}/chaoxing-gui-artifacts-{version}-windows-x64.json");
     if is_allowed_download_url(&manifest_url) {
-        if let Ok(resp) = agent.get(&manifest_url).call() {
+        if let Ok(resp) =
+            get_validated_download(&manifest_url, ALLOW_LOOPBACK_HTTP, "下载更新清单失败")
+        {
             if resp.status() == 200 {
                 if let Ok(body) = read_bounded_string(resp.into_reader(), MAX_CHECKSUM_BYTES) {
                     if let Ok(manifest) = serde_json::from_str::<ReleaseArtifactManifest>(&body) {
@@ -1724,7 +1960,8 @@ fn fetch_installer_asset_from_web_release(
     // 2. Fallback to SHA256SUMS.txt for older releases without the JSON manifest.
     let sums_url = format!("{download_base}/SHA256SUMS.txt");
     if is_allowed_download_url(&sums_url) {
-        if let Ok(resp) = agent.get(&sums_url).call() {
+        if let Ok(resp) = get_validated_download(&sums_url, ALLOW_LOOPBACK_HTTP, "下载校验文件失败")
+        {
             if resp.status() == 200 {
                 if let Ok(body) = read_bounded_string(resp.into_reader(), MAX_CHECKSUM_BYTES) {
                     if let Some((name, sha256)) = parse_installer_from_sha256sums(&body) {
@@ -1742,7 +1979,6 @@ fn fetch_installer_asset_from_web_release(
 }
 
 fn fetch_latest_from_web_releases<F>(
-    agent: &ureq::Agent,
     web_releases_base: &str,
     current_version: &str,
     install_mode: InstallMode,
@@ -1752,19 +1988,15 @@ where
     F: FnMut(&str),
 {
     let latest_url = format!("{}/latest", web_releases_base.trim_end_matches('/'));
-    let response = match agent
-        .get(&latest_url)
-        .set("Accept", "text/html,application/xhtml+xml")
-        .call()
-    {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(status, _)) => {
-            return Err(format!("备用更新通道返回错误: HTTP {status}"));
-        }
-        Err(ureq::Error::Transport(e)) => {
-            return Err(format!("无法连接到备用更新通道: {e}"));
-        }
-    };
+    if !is_allowed_redirect_target_url_with_policy(&latest_url, ALLOW_LOOPBACK_HTTP) {
+        return Err("备用更新通道地址不受信任".to_string());
+    }
+    let response = get_with_validated_redirects(
+        &latest_url,
+        Some("text/html,application/xhtml+xml"),
+        ALLOW_LOOPBACK_HTTP,
+        "备用更新通道请求失败",
+    )?;
 
     if response.status() != 200 {
         return Err(format!("备用更新通道返回错误: HTTP {}", response.status()));
@@ -1797,7 +2029,7 @@ where
     let notes = extract_release_notes_from_html(&html);
     let download_base = format!("{base}/download/{tag}");
     let resolved_installer =
-        fetch_installer_asset_from_web_release(agent, &download_base, &latest_version);
+        fetch_installer_asset_from_web_release(&download_base, &latest_version);
 
     match (install_mode, resolved_installer) {
         (InstallMode::Manual, _) => Ok(Some(UpdateInfo {
@@ -1866,13 +2098,8 @@ where
             log(&format!(
                 "[updater] GitHub API is in persisted rate-limit backoff ({remaining_secs}s remaining); using web release fallback"
             ));
-            let result = fetch_latest_from_web_releases(
-                &agent,
-                base,
-                current_version,
-                install_mode,
-                &mut log,
-            )?;
+            let result =
+                fetch_latest_from_web_releases(base, current_version, install_mode, &mut log)?;
             if let Some(state) = updater_state {
                 let latest_ver = result
                     .as_ref()
@@ -1893,13 +2120,8 @@ where
     match fetch_release_from_api(&agent, endpoint, updater_state, &mut log) {
         Ok(release) => {
             let latest_ver = normalize_tag(&release.tag).to_string();
-            let result = build_update_info_from_release(
-                &agent,
-                release,
-                current_version,
-                install_mode,
-                &mut log,
-            )?;
+            let result =
+                build_update_info_from_release(release, current_version, install_mode, &mut log)?;
             if let Some(state) = updater_state {
                 state.record_check_success(
                     endpoint,
@@ -1919,14 +2141,11 @@ where
             log(&format!(
                 "[updater] primary API check failed ({api_err}); falling back to web release page"
             ));
-            let result = fetch_latest_from_web_releases(
-                &agent,
-                base,
-                current_version,
-                install_mode,
-                &mut log,
-            )
-            .map_err(|fallback_err| format!("{api_err}；备用更新通道也失败: {fallback_err}"))?;
+            let result =
+                fetch_latest_from_web_releases(base, current_version, install_mode, &mut log)
+                    .map_err(|fallback_err| {
+                        format!("{api_err}；备用更新通道也失败: {fallback_err}")
+                    })?;
             if let Some(state) = updater_state {
                 let latest_ver = result
                     .as_ref()
@@ -2007,18 +2226,16 @@ where
     P: FnMut(UpdateProgress),
     R: FnOnce(&Path) -> Result<(), String>,
 {
-    let expected_sha256 = normalize_sha256(expected_sha256)
-        .ok_or_else(|| "缺少有效的 SHA256 校验值，已拒绝安装未校验文件".to_string())?;
-    if !is_allowed_download_url(download_url) {
-        return Err("更新下载地址无效或不受信任".to_string());
-    }
+    let verified =
+        updater_state.resolve_verified_install_target(version, download_url, expected_sha256)?;
 
     let _guard = updater_state.try_begin_download()?;
     log(&format!(
-        "[updater] downloading installer from {download_url}"
+        "[updater] downloading installer from {}",
+        verified.download_url
     ));
 
-    let safe_version = sanitize_filename_segment(version);
+    let safe_version = sanitize_filename_segment(&verified.version);
     let safe_instance = sanitize_filename_segment(instance_id);
     let part_path: PathBuf = work_dir.join(format!(
         "chaoxing-gui-setup-{safe_version}-{safe_instance}.exe.part"
@@ -2029,11 +2246,11 @@ where
     let _ = std::fs::remove_file(&part_path);
     let _ = std::fs::remove_file(&final_path);
 
-    let agent = updater_agent()?;
-    let resp = agent
-        .get(download_url)
-        .call()
-        .map_err(|e| format!("下载更新文件失败: {e}"))?;
+    let resp = get_validated_download(
+        &verified.download_url,
+        ALLOW_LOOPBACK_HTTP,
+        "下载更新文件失败",
+    )?;
 
     if resp.status() != 200 {
         return Err(format!("下载更新文件失败: HTTP {}", resp.status()));
@@ -2141,13 +2358,15 @@ where
     });
 
     let actual_sha256 = hex_lower(&hasher.finalize());
-    if actual_sha256 != expected_sha256 {
+    if actual_sha256 != verified.sha256 {
         let _ = std::fs::remove_file(&part_path);
         log(&format!(
-            "[updater] SHA256 mismatch: expected {expected_sha256}, actual {actual_sha256}"
+            "[updater] SHA256 mismatch: expected {}, actual {actual_sha256}",
+            verified.sha256
         ));
         return Err(format!(
-            "安装包 SHA256 校验失败，已删除临时文件（预期 {expected_sha256}，实际 {actual_sha256}）"
+            "安装包 SHA256 校验失败，已删除临时文件（预期 {}，实际 {actual_sha256}）",
+            verified.sha256
         ));
     }
 
@@ -2487,6 +2706,21 @@ mod tests {
         hex_lower(&hasher.finalize())
     }
 
+    fn checked_nsis_info(version: &str, download_url: String, sha256: String) -> UpdateInfo {
+        UpdateInfo {
+            version: version.to_string(),
+            current_version: CURRENT_VERSION.to_string(),
+            notes: String::new(),
+            download_url,
+            size: 0,
+            sha256,
+            install_mode: InstallMode::Nsis,
+            release_page_url: format!(
+                "https://github.com/RRRRUDDDD/chaoxing-gui/releases/tag/v{version}"
+            ),
+        }
+    }
+
     #[test]
     fn parse_semver_extracts_triple() {
         assert_eq!(parse_semver("1.3.0"), Some((1, 3, 0)));
@@ -2776,6 +3010,12 @@ mod tests {
 
         let work_dir = unique_temp_dir("install-ok");
         let updater_state = UpdaterState::new();
+        let download_url = server.url("/setup.exe");
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            download_url.clone(),
+            expected_hash.clone(),
+        )));
         let mut observed_phases = Vec::new();
         let mut cancel_in_verifying = None;
         let mut cancel_in_launching = None;
@@ -2785,7 +3025,7 @@ mod tests {
             &updater_state,
             &work_dir,
             "inst1",
-            &server.url("/setup.exe"),
+            &download_url,
             "9.9.0",
             &expected_hash,
             |_| {},
@@ -2829,6 +3069,12 @@ mod tests {
 
         let work_dir = unique_temp_dir("install-bad-hash");
         let updater_state = UpdaterState::new();
+        let download_url = server.url("/setup.exe");
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            download_url.clone(),
+            wrong_hash.clone(),
+        )));
         let mut launcher_called = false;
 
         // 1. Missing/invalid SHA256 rejected before download
@@ -2836,7 +3082,7 @@ mod tests {
             &updater_state,
             &work_dir,
             "inst-empty",
-            &server.url("/setup.exe"),
+            &download_url,
             "9.9.0",
             "",
             |_| {},
@@ -2850,12 +3096,12 @@ mod tests {
         assert!(missing_err.contains("SHA256"), "{missing_err}");
         assert!(!launcher_called);
 
-        // 2. Tampered SHA256 fails verification and cleans up temporary files
+        // 2. Tampered binary fails SHA256 verification and cleans up temporary files
         let mismatch_err = perform_install_with_hooks(
             &updater_state,
             &work_dir,
             "inst-tamper",
-            &server.url("/setup.exe"),
+            &download_url,
             "9.9.0",
             &wrong_hash,
             |_| {},
@@ -2895,6 +3141,12 @@ mod tests {
 
         let work_dir = unique_temp_dir("install-cancel");
         let updater_state = UpdaterState::new();
+        let download_url = server.url("/slow-setup.exe");
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            download_url.clone(),
+            expected_hash.clone(),
+        )));
         let mut cancelled_once = false;
         let mut launcher_called = false;
 
@@ -2902,7 +3154,7 @@ mod tests {
             &updater_state,
             &work_dir,
             "inst-cancel",
-            &server.url("/slow-setup.exe"),
+            &download_url,
             "9.9.0",
             &expected_hash,
             |_| {},
@@ -3989,5 +4241,335 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn install_rejects_without_prior_check() {
+        let payload = b"legit-installer".to_vec();
+        let expected_hash = sha256_hex(&payload);
+        let mut routes = HashMap::new();
+        routes.insert("/setup.exe".to_string(), MockResponse::binary(payload));
+        let server = MockServer::start(routes);
+
+        let work_dir = unique_temp_dir("install-no-check");
+        let updater_state = UpdaterState::new();
+        let mut launcher_called = false;
+
+        let err = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-no-check",
+            &server.url("/setup.exe"),
+            "9.9.0",
+            &expected_hash,
+            |_| {},
+            |_| {},
+            |_| {
+                launcher_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("install without prior check must be rejected");
+        assert!(err.contains("未检测到已核验的更新记录"), "{err}");
+        assert!(!launcher_called);
+        assert_eq!(
+            server.request_count(),
+            0,
+            "rejected install must not hit network"
+        );
+
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn install_rejects_tampered_url_sha256_or_version() {
+        let legit_payload = b"legit-installer-payload".to_vec();
+        let evil_payload = b"attacker-installer-payload".to_vec();
+        let legit_hash = sha256_hex(&legit_payload);
+        let evil_hash = sha256_hex(&evil_payload);
+
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/legit.exe".to_string(),
+            MockResponse::binary(legit_payload),
+        );
+        routes.insert("/evil.exe".to_string(), MockResponse::binary(evil_payload));
+        let server = MockServer::start(routes);
+
+        let work_dir = unique_temp_dir("install-tamper-args");
+        let updater_state = UpdaterState::new();
+        let legit_url = server.url("/legit.exe");
+        let evil_url = server.url("/evil.exe");
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            legit_url.clone(),
+            legit_hash.clone(),
+        )));
+
+        let mut launcher_called = false;
+
+        // 1. Tampered download_url
+        let url_err = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-tamper-url",
+            &evil_url,
+            "9.9.0",
+            &legit_hash,
+            |_| {},
+            |_| {},
+            |_| {
+                launcher_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("tampered download_url must be rejected");
+        assert!(url_err.contains("不匹配"), "{url_err}");
+
+        // 2. Tampered sha256
+        let sha_err = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-tamper-sha",
+            &legit_url,
+            "9.9.0",
+            &evil_hash,
+            |_| {},
+            |_| {},
+            |_| {
+                launcher_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("tampered sha256 must be rejected");
+        assert!(sha_err.contains("不匹配"), "{sha_err}");
+
+        // 3. Tampered version
+        let ver_err = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-tamper-ver",
+            &legit_url,
+            "9.9.1",
+            &legit_hash,
+            |_| {},
+            |_| {},
+            |_| {
+                launcher_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("tampered version must be rejected");
+        assert!(ver_err.contains("不匹配"), "{ver_err}");
+
+        assert!(!launcher_called);
+        assert_eq!(
+            server.request_count(),
+            0,
+            "tampered requests must be rejected before any network call"
+        );
+
+        // 4. Tampered last_checked record with non-official HTTPS host is also rejected
+        let untrusted_url = "https://evil.example/chaoxing-gui-setup-9.9.0.exe".to_string();
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            untrusted_url.clone(),
+            legit_hash.clone(),
+        )));
+        let host_err = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-untrusted-host",
+            &untrusted_url,
+            "9.9.0",
+            &legit_hash,
+            |_| {},
+            |_| {},
+            |_| {
+                launcher_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("non-official HTTPS host must be rejected");
+        assert!(host_err.contains("不受信任"), "{host_err}");
+        assert!(!launcher_called);
+
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn download_url_policy_enforces_official_prefix_and_release_loopback_ban() {
+        let official = "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/chaoxing-gui-setup-1.6.0-windows-x64.exe";
+        assert!(is_allowed_download_url_with_policy(official, false));
+        assert!(is_allowed_download_url_with_policy(official, true));
+
+        for rejected in [
+            "https://evil.example/chaoxing-gui-setup-1.6.0-windows-x64.exe",
+            "https://evil.example/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/setup.exe",
+            "https://github.com/other/chaoxing-gui/releases/download/v1.6.0/setup.exe",
+            "https://github.com/RRRRUDDDD/other-repo/releases/download/v1.6.0/setup.exe",
+            "https://objects.githubusercontent.com/github-production-release-asset-1/setup.exe",
+            "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/",
+            "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/../../../other/repo/setup.exe",
+            "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/%2e%2e/setup.exe",
+            "https://github.com@evil.example/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/setup.exe",
+            "https://github.com:8443/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/setup.exe",
+            "http://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/setup.exe",
+            "http://127.0.0.1@evil.example/setup.exe",
+            "http://localhost.evil.example/setup.exe",
+            "file:///C:/Windows/System32/cmd.exe",
+            "",
+        ] {
+            assert!(
+                !is_allowed_download_url_with_policy(rejected, false),
+                "release policy accepted {rejected}"
+            );
+            assert!(
+                !is_allowed_download_url_with_policy(rejected, true),
+                "debug policy accepted {rejected}"
+            );
+        }
+
+        // Loopback HTTP is strictly rejected by the release policy helper and
+        // only permitted in test/debug policy.
+        for loopback in [
+            "http://127.0.0.1:8080/setup.exe",
+            "http://127.0.0.1/setup.exe",
+            "http://localhost:8080/setup.exe",
+            "http://localhost/setup.exe",
+        ] {
+            assert!(
+                !is_allowed_download_url_with_policy(loopback, false),
+                "release policy must reject loopback {loopback}"
+            );
+            assert!(
+                is_allowed_download_url_with_policy(loopback, true),
+                "debug/test policy should allow loopback {loopback}"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_target_policy_and_end_to_end_redirect_validation() {
+        for allowed in [
+            "https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.6.0/setup.exe",
+            "https://objects.githubusercontent.com/github-production-release-asset-123/setup.exe?X-Amz-Signature=abc",
+            "https://release-assets.githubusercontent.com/github-production-release-asset-123/setup.exe",
+            "https://codeload.github.com/RRRRUDDDD/chaoxing-gui/zip/v1.6.0",
+        ] {
+            assert!(
+                is_allowed_redirect_target_url_with_policy(allowed, false),
+                "release redirect policy should allow {allowed}"
+            );
+        }
+
+        for rejected in [
+            "https://evil.example/setup.exe",
+            "https://evilgithub.com/setup.exe",
+            "https://evilgithubusercontent.com/setup.exe",
+            "https://objects.githubusercontent.com.evil.example/setup.exe",
+            "http://objects.githubusercontent.com/setup.exe",
+            "https://objects.githubusercontent.com:8443/setup.exe",
+            "https://github.com@evil.example/setup.exe",
+            "http://127.0.0.1:8080/setup.exe",
+            "http://localhost:8080/setup.exe",
+        ] {
+            assert!(
+                !is_allowed_redirect_target_url_with_policy(rejected, false),
+                "release redirect policy must reject {rejected}"
+            );
+        }
+
+        // End-to-end: redirect to untrusted external HTTPS host is rejected
+        // before connecting to it; allowed loopback redirect succeeds.
+        let payload = b"redirected-nsis-installer".to_vec();
+        let expected_hash = sha256_hex(&payload);
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/evil-redirect.exe".to_string(),
+            MockResponse::redirect("https://evil.example/malware.exe"),
+        );
+        routes.insert(
+            "/good-redirect.exe".to_string(),
+            MockResponse::redirect("/final-setup.exe"),
+        );
+        routes.insert(
+            "/final-setup.exe".to_string(),
+            MockResponse::binary(payload.clone()),
+        );
+        let server = MockServer::start(routes);
+
+        let work_dir = unique_temp_dir("install-redirect-policy");
+        let updater_state = UpdaterState::new();
+
+        let evil_redirect_url = server.url("/evil-redirect.exe");
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            evil_redirect_url.clone(),
+            expected_hash.clone(),
+        )));
+        let mut launcher_called = false;
+        let err = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-evil-redir",
+            &evil_redirect_url,
+            "9.9.0",
+            &expected_hash,
+            |_| {},
+            |_| {},
+            |_| {
+                launcher_called = true;
+                Ok(())
+            },
+        )
+        .expect_err("redirect to untrusted host must fail");
+        assert!(err.contains("重定向目标不受信任"), "{err}");
+        assert!(!launcher_called);
+
+        let good_redirect_url = server.url("/good-redirect.exe");
+        updater_state.record_checked(Some(checked_nsis_info(
+            "9.9.0",
+            good_redirect_url.clone(),
+            expected_hash.clone(),
+        )));
+        let outcome = perform_install_with_hooks(
+            &updater_state,
+            &work_dir,
+            "inst-good-redir",
+            &good_redirect_url,
+            "9.9.0",
+            &expected_hash,
+            |_| {},
+            |_| {},
+            |path| {
+                assert_eq!(std::fs::read(path).unwrap(), payload);
+                Ok(())
+            },
+        )
+        .expect("allowed redirect should succeed");
+        assert_eq!(outcome, InstallOutcome::Launched);
+
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn release_update_endpoint_policy_ignores_env_override() {
+        assert_eq!(
+            resolve_update_endpoint_policy(Some("https://evil.example/releases/latest"), false),
+            GITHUB_API_LATEST
+        );
+        assert_eq!(
+            resolve_update_endpoint_policy(Some("http://127.0.0.1:18080/releases/latest"), false),
+            GITHUB_API_LATEST
+        );
+        assert_eq!(
+            resolve_update_endpoint_policy(Some(" http://127.0.0.1:18080/releases/latest "), true),
+            "http://127.0.0.1:18080/releases/latest"
+        );
+        assert_eq!(
+            resolve_update_endpoint_policy(Some("   "), true),
+            GITHUB_API_LATEST
+        );
     }
 }

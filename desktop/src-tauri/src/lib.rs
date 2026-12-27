@@ -827,19 +827,21 @@ async fn install_update(
     ipc: tauri::ipc::Request<'_>,
 ) -> Result<updater::InstallOutcome, String> {
     let args: UpdateArgs = command_args(&window, &ipc)?;
+    let verified = updater_state.resolve_verified_install_target(
+        &args.version,
+        &args.download_url,
+        &args.sha256,
+    )?;
     let state = state.inner().clone();
     let updater_state = updater_state.inner().clone();
     let app = window.app_handle().clone();
-    let download_url = args.download_url;
-    let version = args.version;
-    let sha256 = args.sha256;
     tauri::async_runtime::spawn_blocking(move || {
         updater::perform_install(
             &state,
             &updater_state,
-            &download_url,
-            &version,
-            &sha256,
+            &verified.download_url,
+            &verified.version,
+            &verified.sha256,
             |progress| {
                 let _ = app.emit_to("main", updater::PROGRESS_EVENT, progress);
             },
