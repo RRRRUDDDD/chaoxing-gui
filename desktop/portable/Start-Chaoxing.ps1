@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+# Keep this file ASCII: Windows PowerShell 5.1 reads scripts using the system code page.
 [CmdletBinding()]
 param([ValidateRange(1, 60)][int]$CheckTimeoutSeconds = 15)
 
@@ -27,7 +28,7 @@ try {
     $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Normal
     $info.RedirectStandardInput = $true
     $process = [Diagnostics.Process]::Start($info)
-    if ($null -eq $process) { throw 'Could not start 超星学习通·自动化学习助手.' }
+    if ($null -eq $process) { throw 'Could not start chaoxing-gui-tauri.exe.' }
     try {
         $process.StandardInput.Close()
         # Surface immediate native startup errors while keeping the launcher bounded.

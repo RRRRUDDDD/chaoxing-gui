@@ -438,3 +438,18 @@ test('both Python bundles import the same resource and dependency policy', () =>
     assert.doesNotMatch(source, /copy_metadata|distribution\("ddddocr"\)/);
   }
 });
+
+test('portable PowerShell 5.1 scripts are pure ASCII or start with a UTF-8 BOM', () => {
+  const portableDir = path.join(desktop, 'portable');
+  const ps1Files = fs.readdirSync(portableDir).filter((name) => name.toLowerCase().endsWith('.ps1')).sort();
+  assert.ok(ps1Files.length > 0, 'expected at least one portable .ps1 script');
+  for (const filename of ps1Files) {
+    const bytes = fs.readFileSync(path.join(portableDir, filename));
+    const hasUtf8Bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+    const isPureAscii = bytes.every((byte) => byte <= 0x7f);
+    assert.ok(
+      isPureAscii || hasUtf8Bom,
+      `desktop/portable/${filename} contains non-ASCII bytes without a UTF-8 BOM (risks PowerShell 5.1 mojibake)`,
+    );
+  }
+});
