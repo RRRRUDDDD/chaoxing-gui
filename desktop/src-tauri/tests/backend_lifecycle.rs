@@ -3,7 +3,8 @@
 
 use chaoxing_desktop_lib::api_proxy::ApiOperation;
 use chaoxing_desktop_lib::backend::{
-    api_cancel, api_request, start_backend, stop_backend, BackendLaunch, BackendPhase, BackendState,
+    api_cancel, api_request, start_backend, stop_backend, stop_backend_on_exit, BackendLaunch,
+    BackendPhase, BackendState,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -449,6 +450,72 @@ fn p2_concurrent_stop_is_idempotent_and_bounded() {
     assert!(started.elapsed() < Duration::from_secs(7));
     assert_eq!(state.status().phase, BackendPhase::Stopped);
     assert_process_exited(pid);
+}
+
+#[test]
+fn stop_backend_on_exit_allows_graceful_stdin_eof_without_premature_terminate() {
+    let _mode_guard = FAKE_MODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (state, _paths) = make_state("exit-graceful");
+    set_fake_mode("ok");
+    start_backend(&state, BackendLaunch::Frozen(target_bin("fake-backend"))).expect("start");
+    clear_fake_mode();
+    let pid = read_pid(&state.data_dir.join("fake-backend.pid"));
+
+    stop_backend_on_exit(&state);
+
+    assert_eq!(state.status().phase, BackendPhase::Stopped);
+    assert_process_exited(pid);
+    let host_log = std::fs::read_to_string(state.log_dir.join("host.log")).unwrap();
+    assert!(
+        host_log.contains("[backend] stopping (exit)"),
+        "missing stopping line: {host_log:?}"
+    );
+    assert!(
+        host_log.contains("[backend] exited gracefully (exit)"),
+        "expected graceful exit without premature terminate: {host_log:?}"
+    );
+    assert!(
+        !host_log.contains("terminating job"),
+        "graceful child must not trigger grace-timeout terminate: {host_log:?}"
+    );
+    assert!(
+        host_log.contains("[backend] stopped (exit)"),
+        "final stopped line must be flushed synchronously: {host_log:?}"
+    );
+}
+
+#[test]
+fn stop_backend_on_exit_terminates_after_grace_timeout_when_child_ignores_stdin() {
+    let _mode_guard = FAKE_MODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (state, _paths) = make_state("exit-timeout");
+    set_fake_mode("ignore-stdin");
+    start_backend(&state, BackendLaunch::Frozen(target_bin("fake-backend"))).expect("start");
+    clear_fake_mode();
+    let pid = read_pid(&state.data_dir.join("fake-backend.pid"));
+
+    let started = Instant::now();
+    stop_backend_on_exit(&state);
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed >= Duration::from_millis(400),
+        "must wait bounded grace period before terminating, elapsed={elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "exit stop must stay bounded, elapsed={elapsed:?}"
+    );
+    assert_eq!(state.status().phase, BackendPhase::Stopped);
+    assert_process_exited(pid);
+    let host_log = std::fs::read_to_string(state.log_dir.join("host.log")).unwrap();
+    assert!(
+        host_log.contains("[backend] exit grace elapsed; terminating job"),
+        "expected timeout fallback termination log: {host_log:?}"
+    );
+    assert!(
+        host_log.contains("[backend] stopped (exit)"),
+        "final stopped line must be flushed synchronously: {host_log:?}"
+    );
 }
 
 // These tests mutate the process environment (FAKE_MODE) that the spawned

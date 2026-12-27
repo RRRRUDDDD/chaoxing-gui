@@ -35,6 +35,9 @@ const HEALTH_INTERVAL: Duration = Duration::from_millis(300);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(2000);
 /// Grace period after stdin EOF before TerminateJobObject.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Bounded grace period on host exit after stdin EOF so the Python backend can
+/// flush state and close SQLite cleanly before TerminateJobObject fallback.
+const EXIT_STOP_GRACE: Duration = Duration::from_millis(500);
 /// Sleep interval used in tight wait loops: between health probes (inner
 /// loop of health_until_ready) and during backend reaping in reap_backend/stop_backend.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -909,9 +912,8 @@ fn claim_for_stop(state: &BackendState) -> Option<(Option<Child>, Option<Job>)> 
 }
 
 /// Kill the child process, wait up to 500 ms, then set phase to Stopped.
-/// Shared by `stop_backend` and `stop_backend_on_exit`.
 /// Caller retains ownership of `child` and `job` and must drop them after.
-fn reap_backend(child: &mut Option<Child>, state: &Arc<BackendState>, exit_context: bool) {
+fn reap_backend(child: &mut Option<Child>, state: &Arc<BackendState>) {
     if let Some(child) = child.as_mut() {
         let _ = child.kill();
         let deadline = Instant::now() + Duration::from_millis(500);
@@ -926,11 +928,7 @@ fn reap_backend(child: &mut Option<Child>, state: &Arc<BackendState>, exit_conte
             .unwrap_or_else(|e| e.into_inner());
         *state.phase.lock().unwrap_or_else(|e| e.into_inner()) = BackendPhase::Stopped;
     }
-    if exit_context {
-        state.host_log("[backend] stopped (exit)");
-    } else {
-        state.host_log("[backend] stopped");
-    }
+    state.host_log("[backend] stopped");
 }
 
 /// Idempotent stop: stdin EOF → up to 5s grace → TerminateJobObject.
@@ -940,7 +938,7 @@ pub fn stop_backend(state: &Arc<BackendState>) {
         return;
     };
     if let Some(child) = child.as_mut() {
-        child.stdin.take(); // drop = EOF → backend watchdog os._exit(0)
+        child.stdin.take(); // drop = EOF → backend watchdog runs bounded cleanup & exits
         let deadline = Instant::now() + STOP_GRACE;
         while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
             std::thread::sleep(POLL_INTERVAL);
@@ -950,34 +948,77 @@ pub fn stop_backend(state: &Arc<BackendState>) {
     if let Some(job) = job.as_ref() {
         job.terminate();
     }
-    reap_backend(&mut child, state, false);
+    reap_backend(&mut child, state);
     drop(child);
     drop(job);
 }
 
-/// Stop on host exit. The main thread must not block on a stuck backend, so
-/// only the instant signals run inline — stdin EOF, then an immediate
-/// TerminateJobObject — and the reaping (kill + wait + phase) moves to a
-/// background thread. If the process exits before that thread finishes, the
-/// Job handle dropping reaps the tree via KILL_ON_JOB_CLOSE.
+/// Stop on host exit. Closes backend stdin first and polls up to
+/// `EXIT_STOP_GRACE` (500ms) for a graceful Python shutdown before falling
+/// back to `TerminateJobObject`, ensuring shutdown logs are flushed before the
+/// exit callback returns.
 pub fn stop_backend_on_exit(state: &Arc<BackendState>) {
+    stop_backend_on_exit_with_grace(state, EXIT_STOP_GRACE);
+}
+
+fn stop_backend_on_exit_with_grace(state: &Arc<BackendState>, grace: Duration) {
     let _guard = state.stop_lock.lock().unwrap_or_else(|e| e.into_inner());
     let Some((mut child, job)) = claim_for_stop(state) else {
         return;
     };
     state.host_log_flush("[backend] stopping (exit)");
+    let mut exited_gracefully = false;
     if let Some(child) = child.as_mut() {
-        child.stdin.take(); // drop = EOF → backend watchdog os._exit(0)
+        child.stdin.take(); // drop = EOF → backend watchdog runs bounded cleanup & exits
+        let deadline = Instant::now() + grace;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited_gracefully = true;
+                    break;
+                }
+                Ok(None) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(POLL_INTERVAL.min(remaining));
+                }
+                Err(_) => break,
+            }
+        }
     }
+    if child.is_some() {
+        if exited_gracefully {
+            state.host_log_flush("[backend] exited gracefully (exit)");
+        } else {
+            state.host_log_flush("[backend] exit grace elapsed; terminating job");
+        }
+    }
+    // Always reap the Job: if the child timed out this force-terminates it; if
+    // it exited gracefully this ensures no orphan grandchildren remain.
     if let Some(job) = job.as_ref() {
         job.terminate();
     }
-    let exit_state = state.clone();
-    std::thread::spawn(move || {
-        reap_backend(&mut child, &exit_state, true);
-        drop(child);
-        drop(job);
-    });
+    if !exited_gracefully {
+        if let Some(child) = child.as_mut() {
+            let _ = child.kill();
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        }
+    }
+    {
+        let _transition = state
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *state.phase.lock().unwrap_or_else(|e| e.into_inner()) = BackendPhase::Stopped;
+    }
+    state.host_log_flush("[backend] stopped (exit)");
+    drop(child);
+    drop(job);
 }
 
 /// Non-Ready guard for business requests.

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 use window_close::{CloseDecision, CloseGate};
 
@@ -817,6 +818,29 @@ async fn check_update(
     .map_err(|_| "更新检查执行失败".to_string())?
 }
 
+/// Short delay after returning `InstallOutcome::Launched` so the IPC response
+/// reaches the frontend before the host shuts down for the NSIS installer.
+const UPDATE_EXIT_DELAY: Duration = Duration::from_millis(150);
+
+fn schedule_post_update_exit<F>(
+    outcome: updater::InstallOutcome,
+    delay: Duration,
+    exit_fn: F,
+) -> Option<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    if outcome != updater::InstallOutcome::Launched {
+        return None;
+    }
+    Some(std::thread::spawn(move || {
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        exit_fn();
+    }))
+}
+
 /// Download the installer for the given version, verify its SHA256 digest,
 /// push throttled progress events, and relaunch with `/UPDATE /P /R`.
 #[tauri::command]
@@ -833,9 +857,11 @@ async fn install_update(
         &args.sha256,
     )?;
     let state = state.inner().clone();
+    let exit_state = state.clone();
     let updater_state = updater_state.inner().clone();
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let exit_app = app.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         updater::perform_install(
             &state,
             &updater_state,
@@ -848,7 +874,18 @@ async fn install_update(
         )
     })
     .await
-    .map_err(|_| "更新安装执行失败".to_string())?
+    .map_err(|_| "更新安装执行失败".to_string())??;
+
+    let _ = schedule_post_update_exit(outcome, UPDATE_EXIT_DELAY, move || {
+        if let Some(gate) = exit_app.try_state::<CloseGate>() {
+            gate.resolve();
+        }
+        exit_state.host_log_flush("[host] installer launched; stopping backend and exiting");
+        backend::stop_backend_on_exit(&exit_state);
+        exit_app.exit(0);
+    });
+
+    Ok(outcome)
 }
 
 /// Cancel an in-flight update download while it is still in the `downloading`
@@ -1066,5 +1103,64 @@ mod command_tests {
                 "accepted {rejected}"
             );
         }
+    }
+
+    #[test]
+    fn post_update_exit_triggers_only_on_launched_after_delay() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+
+        // Cancelled downloads must never schedule host exit.
+        let cancelled_fired = Arc::new(AtomicBool::new(false));
+        let cancelled_flag = cancelled_fired.clone();
+        assert!(schedule_post_update_exit(
+            updater::InstallOutcome::Cancelled,
+            Duration::from_millis(10),
+            move || {
+                cancelled_flag.store(true, Ordering::Release);
+            },
+        )
+        .is_none());
+        assert!(!cancelled_fired.load(Ordering::Acquire));
+
+        // Launched installer schedules delayed backend stop + CloseGate bypass + exit.
+        let dir =
+            std::env::temp_dir().join(format!("chaoxing-post-update-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = Arc::new(BackendState::new(dir.join("data"), dir.join("logs")));
+        let exit_state = state.clone();
+        let gate = Arc::new(CloseGate::default());
+        let exit_gate = gate.clone();
+        // Simulate an active close prompt that post-update exit must bypass/resolve.
+        let _ = gate.on_close_requested(preferences::CloseAction::Ask);
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = exited.clone();
+        let delay = Duration::from_millis(50);
+
+        let started = Instant::now();
+        let handle =
+            schedule_post_update_exit(updater::InstallOutcome::Launched, delay, move || {
+                exit_gate.resolve();
+                backend::stop_backend_on_exit(&exit_state);
+                exited_flag.store(true, Ordering::Release);
+            })
+            .expect("launched outcome must schedule exit task");
+        handle.join().expect("exit task finished");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed >= Duration::from_millis(40),
+            "exit task must allow IPC response flush delay, elapsed={elapsed:?}"
+        );
+        assert!(exited.load(Ordering::Acquire));
+        assert_eq!(state.status().phase, backend::BackendPhase::Stopped);
+        let host_log = std::fs::read_to_string(dir.join("logs").join("host.log")).unwrap();
+        assert!(host_log.contains("[backend] stopped (exit)"));
+        // Resolving the gate allows subsequent fresh close prompts (not stuck in Waiting).
+        assert!(matches!(
+            gate.on_close_requested(preferences::CloseAction::Ask),
+            CloseDecision::Prompt(_)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

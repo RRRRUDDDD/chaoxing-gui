@@ -121,16 +121,50 @@ def setup_tray_icon(*, script_dir: str, port: int, on_exit):
     return Icon("chaoxing-gui", create_tray_icon(script_dir), "超星学习通 · 自动化学习助手", menu)
 
 
-def watch_parent_stdin():
-    """stdin 守护线程：监测父进程退出，防止孤儿进程"""
+SHUTDOWN_CLEANUP_TIMEOUT = 1.8
+
+
+def run_bounded_cleanup(cleanup_fn, *, timeout: float = SHUTDOWN_CLEANUP_TIMEOUT) -> bool:
+    """在有界超时内执行退出清理回调，避免阻塞导致无法退出。"""
+    if cleanup_fn is None:
+        return True
+
+    def _runner():
+        try:
+            cleanup_fn()
+        except Exception as exc:
+            logger.warning("后端退出清理异常: {}", redact(exc))
+
+    worker = threading.Thread(target=_runner, name="backend-shutdown-cleanup", daemon=True)
+    worker.start()
+    worker.join(timeout=max(0.0, float(timeout)))
+    if worker.is_alive():
+        logger.warning("后端退出清理超时（{:.2f}s），强制退出", float(timeout))
+        return False
+    return True
+
+
+def watch_parent_stdin(
+    *,
+    on_eof=None,
+    timeout: float = SHUTDOWN_CLEANUP_TIMEOUT,
+    exit_fn=None,
+    stdin_stream=None,
+):
+    """stdin 守护线程：监测父进程退出，执行有界清理后退出，防止孤儿进程。"""
     try:
-        # 阻塞读取，父进程关闭管道时触发 EOF
-        while sys.stdin.buffer.read(1):
-            pass
+        stream = stdin_stream
+        if stream is None and sys.stdin is not None:
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+        if stream is not None:
+            # 阻塞读取，父进程关闭管道时触发 EOF
+            while stream.read(1):
+                pass
     except Exception as exc:
         logger.debug("监测父进程 stdin 管道读取结束: {}", redact(exc))
-    logger.info("父进程已退出，正在终止后端...")
-    os._exit(0)
+    logger.info("父进程已退出，正在执行后端清理并终止...")
+    run_bounded_cleanup(on_eof, timeout=timeout)
+    (exit_fn or os._exit)(0)
 
 
 def run_server_main(
@@ -145,8 +179,16 @@ def run_server_main(
     data_dir_path: str,
     store,
     on_tray_exit=None,
+    on_shutdown=None,
 ):
     """根据运行模式（Tauri / 独立 exe / 无头 / 开发）启动后端服务。"""
+    def _default_shutdown():
+        if store is not None:
+            store.close()
+        logger.complete()
+
+    shutdown_callback = on_shutdown or _default_shutdown
+
     # === Tauri 宿主模式（CHAOXING_TAURI=1）===
     # 置于 frozen/HEADLESS 分支之前：随机端口握手 + token 鉴权由
     # api/desktop_runtime.py 承载；不读 CHAOXING_PORT。
@@ -172,7 +214,11 @@ def run_server_main(
             sys.exit(1)
 
         # Tauri 的原生代理无需 CORS；导入期已跳过注册。
-        threading.Thread(target=watch_parent_stdin, daemon=True).start()
+        threading.Thread(
+            target=watch_parent_stdin,
+            kwargs={"on_eof": shutdown_callback},
+            daemon=True,
+        ).start()
         try:
             init_ai_runtime()
         except Exception as e:
@@ -245,7 +291,11 @@ def run_server_main(
 
     # HEADLESS 模式：启动 stdin 守护 + 等待就绪
     if headless:
-        threading.Thread(target=watch_parent_stdin, daemon=True).start()
+        threading.Thread(
+            target=watch_parent_stdin,
+            kwargs={"on_eof": shutdown_callback},
+            daemon=True,
+        ).start()
         if wait_for_server_ready(f"http://127.0.0.1:{port}/api/health", timeout=60):
             logger.info(f"后端就绪: http://127.0.0.1:{port}")
         else:

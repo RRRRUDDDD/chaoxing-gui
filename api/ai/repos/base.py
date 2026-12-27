@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import threading
+import time
 import weakref
 from typing import Iterator, Optional
 
@@ -16,6 +17,7 @@ from api.privacy import redact
 
 _BUSY_TIMEOUT_MS = 15000
 _CONNECT_TIMEOUT_SECONDS = 15.0
+_CLOSE_READ_WAIT_TIMEOUT_SECONDS = 1.0
 
 _LIVE_MANAGERS_LOCK = threading.Lock()
 _LIVE_MANAGERS: "weakref.WeakSet[DatabaseManager]" = weakref.WeakSet()
@@ -204,6 +206,9 @@ class DatabaseManager:
         self.db_path = db_path
         self._write_lock = threading.RLock()
         self._holders_lock = threading.Lock()
+        self._state_cond = threading.Condition(threading.Lock())
+        self._closing = False
+        self._active_reads = 0
         self._holders: "weakref.WeakValueDictionary[int, _ThreadConnHolder]" = weakref.WeakValueDictionary()
         self._local = threading.local()
         self._initialized = False
@@ -270,8 +275,24 @@ class DatabaseManager:
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
         """Acquire the current thread's SQLite connection without blocking on the write lock."""
-        holder = self._get_or_create_holder()
-        yield holder.conn
+        depth = getattr(self._local, "read_depth", 0)
+        if depth == 0:
+            with self._state_cond:
+                while self._closing:
+                    self._state_cond.wait(timeout=0.05)
+                self._active_reads += 1
+        self._local.read_depth = depth + 1
+        try:
+            holder = self._get_or_create_holder()
+            yield holder.conn
+        finally:
+            new_depth = getattr(self._local, "read_depth", 1) - 1
+            self._local.read_depth = max(0, new_depth)
+            if new_depth <= 0:
+                with self._state_cond:
+                    self._active_reads = max(0, self._active_reads - 1)
+                    if self._active_reads == 0:
+                        self._state_cond.notify_all()
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
@@ -292,15 +313,37 @@ class DatabaseManager:
             finally:
                 holder.tx_depth -= 1
 
-    def close(self) -> None:
-        """Close all open thread-local SQLite connections cleanly (safe on Windows)."""
+    def close(self, *, timeout: float = _CLOSE_READ_WAIT_TIMEOUT_SECONDS) -> None:
+        """Close all open thread-local SQLite connections cleanly after waiting for in-flight reads."""
         with self._write_lock:
-            with self._holders_lock:
-                holders = list(self._holders.values())
-                self._holders.clear()
-            for holder in holders:
-                holder.close()
-            self._local = threading.local()
+            own_read = 1 if getattr(self._local, "read_depth", 0) > 0 else 0
+            with self._state_cond:
+                self._closing = True
+                deadline = time.monotonic() + max(0.0, float(timeout))
+                while self._active_reads > own_read:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        _log_cleanup_error(
+                            "关闭 SQLite 连接前等待在途读操作超时",
+                            TimeoutError(f"active_reads={self._active_reads}"),
+                        )
+                        break
+                    self._state_cond.wait(timeout=remaining)
+            try:
+                with self._holders_lock:
+                    holders = list(self._holders.values())
+                    self._holders.clear()
+                for holder in holders:
+                    holder.close()
+                with self._state_cond:
+                    if self._active_reads == 0:
+                        self._local = threading.local()
+                    else:
+                        self._local.holder = None
+            finally:
+                with self._state_cond:
+                    self._closing = False
+                    self._state_cond.notify_all()
 
     def __del__(self) -> None:
         try:

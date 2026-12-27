@@ -37,7 +37,7 @@ from api import course_tool_tasks, tray_launcher, web_tasks
 from api.account_profile import sanitize_display_name
 from api.agent_bridge import ChaoxingAgentBridge
 from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
-from api.answer import Tiku
+from api.answer import CacheDAO, Tiku
 from api.base import Account, Chaoxing, CookieSessionExpiredError
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
@@ -197,6 +197,23 @@ chaoxing_agent_bridge = ChaoxingAgentBridge(
     get_launch_tool=lambda: _launch_tool_task,
     get_shutdown_manager=lambda: shutdown_manager,
 )
+
+
+def shutdown_backend_resources() -> None:
+    """Gracefully flush and close backend resources before stdin-EOF exit."""
+    steps = (
+        ("task_store.close", task_store.close),
+        ("qr_login_manager.close_all", qr_login_manager.close_all),
+        ("shutdown_ai_runtime", shutdown_ai_runtime),
+        ("CacheDAO.flush", lambda: CacheDAO.get_shared().flush()),
+        ("logger.complete", logger.complete),
+    )
+    for name, fn in steps:
+        try:
+            fn()
+        except Exception as exc:
+            if name != "logger.complete":
+                logger.warning(f"退出清理步骤 {name} 失败: {redact(exc)}")
 
 
 # 托盘与启动引导兼容入口（独立 exe 与单测使用）
@@ -600,4 +617,5 @@ if __name__ == "__main__":
         data_dir_path=DATA_DIR,
         store=task_store,
         on_tray_exit=tray_exit,
+        on_shutdown=shutdown_backend_resources,
     )

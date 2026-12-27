@@ -168,6 +168,88 @@ class TestAIDBConnectionManagement(unittest.TestCase):
                 self.assertEqual(cleared["messages"], [])
                 self.assertEqual(cleared["summary"], "")
 
+    def test_close_waits_for_inflight_read_and_avoids_closed_db_error(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = AIDB(os.path.join(tmpdir, "inflight_read.db"))
+            try:
+                db.save_question({"question": "在途读取测试", "answer": "42"})
+                entered_read = threading.Event()
+                read_errors = []
+                read_counts = []
+
+                def slow_reader():
+                    try:
+                        with db._manager.read() as conn:
+                            entered_read.set()
+                            time.sleep(0.12)
+                            # Nested read on the same thread must not deadlock with close().
+                            with db._manager.read() as inner_conn:
+                                row = inner_conn.execute("SELECT COUNT(1) FROM AIResponses").fetchone()
+                                read_counts.append(int(row[0]))
+                            row2 = conn.execute("SELECT COUNT(1) FROM AIResponses").fetchone()
+                            read_counts.append(int(row2[0]))
+                    except Exception as exc:
+                        read_errors.append(exc)
+
+                t = threading.Thread(target=slow_reader)
+                t.start()
+                self.assertTrue(entered_read.wait(timeout=3.0))
+
+                started = time.monotonic()
+                db.close()
+                elapsed = time.monotonic() - started
+                t.join(timeout=3.0)
+
+                self.assertEqual(read_errors, [])
+                self.assertEqual(read_counts, [1, 1])
+                self.assertGreaterEqual(elapsed, 0.08)
+                self.assertEqual(len(db._manager._holders), 0)
+            finally:
+                db.close()
+
+    def test_concurrent_read_and_close_stress_never_raises_closed_database(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = AIDB(os.path.join(tmpdir, "stress_close.db"))
+            try:
+                for i in range(5):
+                    db.save_question({"question": f"压力题目 {i}", "answer": f"答案 {i}"})
+
+                stop_flag = threading.Event()
+                errors = []
+                completed_reads = [0]
+                count_lock = threading.Lock()
+
+                def reader_loop():
+                    while not stop_flag.is_set():
+                        try:
+                            res = db.list_questions(page=1, page_size=10)
+                            if res["total"] != 5:
+                                errors.append(AssertionError(f"unexpected total: {res['total']}"))
+                                return
+                            with count_lock:
+                                completed_reads[0] += 1
+                        except Exception as exc:
+                            errors.append(exc)
+                            return
+
+                readers = [threading.Thread(target=reader_loop) for _ in range(6)]
+                for t in readers:
+                    t.start()
+
+                for _ in range(25):
+                    db.close()
+
+                stop_flag.set()
+                for t in readers:
+                    t.join(timeout=5.0)
+
+                self.assertEqual(errors, [], f"concurrent read+close errors: {errors!r}")
+                self.assertGreater(completed_reads[0], 0)
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
