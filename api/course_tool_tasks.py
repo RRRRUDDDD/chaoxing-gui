@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 import math
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import re
 import stat
 import subprocess
@@ -13,7 +13,12 @@ import time
 
 from api.course_tools import parse_studentstudy_url
 from api.exceptions import LoginError
-from api.fs_policy import reject_links
+from api.fs_policy import (
+    DOWNLOAD_DIR_MAX_LENGTH,
+    WINDOWS_RESERVED_NAMES,
+    parse_download_dir,
+    reject_links,
+)
 from api.homework import parse_homework_url
 from api.logger import logger
 from api.privacy import sanitize_errors
@@ -52,11 +57,6 @@ MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 RESULT_RESERVE_BYTES = 4096
 SNAPSHOT_OVERHEAD_BYTES = 65536
 SAFE_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}\Z")
-# Keep room for the ~160-char resource names the downloader generates under
-# the classic MAX_PATH limit.
-DOWNLOAD_DIR_MAX_LENGTH = 200
-WINDOWS_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL", *(f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10))})
 PUBLIC_RESOURCE_FIELDS = frozenset({
     "id", "course_id", "course_title", "chapter_id", "chapter_title", "name",
     "kind", "downloadable", "watchable", "readable", "duration",
@@ -100,31 +100,7 @@ def _minutes_text(value):
 
 def _parse_download_dir(value):
     """Return a trimmed custom download directory, or None for the default."""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("下载目录必须是有效路径")
-    text = value.strip()
-    if not text:
-        return None
-    if len(text) > DOWNLOAD_DIR_MAX_LENGTH:
-        raise ValueError("下载目录路径过长，请选择更浅的目录")
-    if any(ord(char) < 32 or char in '<>"|?*' for char in text):
-        raise ValueError("下载目录包含无效字符")
-    if sys.platform == "win32":
-        pure = PureWindowsPath(text)
-        if not pure.is_absolute() or len(pure.parts) < 2:
-            raise ValueError("下载目录必须是形如 D:\\Download 的绝对路径")
-        for part in pure.parts[1:]:
-            if part in {".", ".."} or part.upper() in WINDOWS_RESERVED_NAMES or part != part.rstrip(" ."):
-                raise ValueError("下载目录包含无效的路径片段")
-        return text
-    pure = PurePosixPath(text)
-    if not pure.is_absolute() or len(pure.parts) < 2:
-        raise ValueError("下载目录必须是形如 /home/user/Downloads 的绝对路径")
-    if any(segment in {".", ".."} for segment in text.split("/")):
-        raise ValueError("下载目录包含无效的路径片段")
-    return text
+    return parse_download_dir(value, platform=sys.platform)
 
 
 def parse_options(task_type, options):

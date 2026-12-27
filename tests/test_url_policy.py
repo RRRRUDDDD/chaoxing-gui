@@ -4,6 +4,7 @@ import unittest
 
 from api.course_tools import _trusted_url
 from api.url_policy import UrlMessages, canonical_https_url
+from api.work_result import canonical_work_url
 
 BOOK = "https://mooc1.chaoxing.com/mooc-ans/course/1.html"
 REJECTED_BY_ALL = [
@@ -28,6 +29,7 @@ CHECKS = {
     "download": lambda value: _trusted_url(value),
     "visit": lambda value: _trusted_url(value, purpose="visit"),
     "video": lambda value: _trusted_url(value, purpose="video"),
+    "work": lambda value: canonical_work_url(value),
 }
 
 
@@ -46,6 +48,12 @@ class UrlPolicyTests(unittest.TestCase):
             ("visit", "https://fystat-ans.chaoxing.com/log/setlog?x=1", "https://fystat-ans.chaoxing.com/log/setlog?x=1"),
             ("video", "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/token",
              "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/token"),
+            ("work", "http://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1",
+             "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1"),
+            ("work", "/mooc-ans/work/redo?id=4",
+             "https://mooc1.chaoxing.com/mooc-ans/work/redo?id=4"),
+            ("work", "https://mooc2-ans.chaoxing.com/mooc2-ans/workHandle/handle?workId=1",
+             "https://mooc2-ans.chaoxing.com/mooc2-ans/workHandle/handle?workId=1"),
         ]
         for name, value, expected in cases:
             with self.subTest(check=name, value=value):
@@ -55,6 +63,12 @@ class UrlPolicyTests(unittest.TestCase):
             ("video", "https://mooc1.chaoxing.com/mooc-ans/multimedia/log/a/cpi/token?x=1"),
             ("download", "https://evilchaoxing.com/a"),
             ("download", "https://moo_c1.chaoxing.com/a"),
+            ("work", "https://mooc1.chaoxing.com/other/path"),
+            ("work", "http://evil.example/mooc-ans/work/doHomeWorkNew"),
+            ("work", "https://evil.example/mooc-ans/work/doHomeWorkNew"),
+            ("work", "https://passport2.chaoxing.com/mooc-ans/work/doHomeWorkNew"),
+            ("work", "//evil.example/mooc-ans/work/doHomeWorkNew"),
+            ("work", "http://mooc1.chaoxing.com:80/mooc-ans/work/doHomeWorkNew"),
         ]:
             with self.subTest(check=name, value=value):
                 with self.assertRaises(ValueError):

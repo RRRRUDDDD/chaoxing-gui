@@ -154,7 +154,7 @@ class WorkResultTests(unittest.TestCase):
         self.assertFalse(meta['passed'])
         self.assertTrue(meta['can_redo'])
         self.assertEqual(meta['remaining_redos'], 2)
-        self.assertEqual(meta['redo_url'], '/mooc-ans/work/doHomeWorkNew?redo=1')
+        self.assertEqual(meta['redo_url'], 'https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1')
 
         exhausted_html = """
         <div class="testTit_status">未达到及格线，剩余重做次数：0次</div>
@@ -169,6 +169,37 @@ class WorkResultTests(unittest.TestCase):
         meta_pass = parse_detail_meta(passed_html, score=85)
         self.assertTrue(meta_pass['passed'])
         self.assertFalse(meta_pass['can_redo'])
+
+    def test_parse_detail_meta_enforces_url_policy_on_redo_url(self):
+        from api.work_result import parse_detail_meta
+
+        http_trusted = (
+            '<div class="testTit_status">未达到及格线</div>'
+            '<a class="jb_btn_bg" href="http://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1">重做</a>'
+        )
+        meta_http = parse_detail_meta(http_trusted, score=40)
+        self.assertTrue(meta_http['can_redo'])
+        self.assertEqual(
+            meta_http['redo_url'],
+            'https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1',
+        )
+
+        for bad_href in (
+            'http://evil.example/mooc-ans/work/doHomeWorkNew?redo=1',
+            'https://evil.example/mooc-ans/work/doHomeWorkNew?redo=1',
+            'https://mooc1.chaoxing.com.evil.example/mooc-ans/work/doHomeWorkNew?redo=1',
+            '//evil.example/mooc-ans/work/doHomeWorkNew?redo=1',
+            'https://mooc1.chaoxing.com/other/evil?redo=1',
+            'https://mooc1.chaoxing.com:8443/mooc-ans/work/doHomeWorkNew?redo=1',
+        ):
+            with self.subTest(bad_href=bad_href):
+                bad_html = (
+                    '<div class="testTit_status">未达到及格线</div>'
+                    f'<a class="jb_btn_bg" href="{bad_href}">重做</a>'
+                )
+                meta_bad = parse_detail_meta(bad_html, score=40)
+                self.assertIsNone(meta_bad['redo_url'])
+                self.assertFalse(meta_bad['can_redo'])
 
     def test_check_returns_question_feedback_and_redo_metadata(self):
         detail = """
@@ -189,7 +220,7 @@ class WorkResultTests(unittest.TestCase):
         self.assertFalse(result['passed'])
         self.assertTrue(result['can_redo'])
         self.assertEqual(result['remaining_redos'], 1)
-        self.assertEqual(result['redo_url'], '/mooc-ans/work/redo?id=4')
+        self.assertEqual(result['redo_url'], 'https://mooc1.chaoxing.com/mooc-ans/work/redo?id=4')
         self.assertTrue(result['has_question_feedback'])
         self.assertEqual([(q['id'], q['status']) for q in result['questions']], [('q1', 'right'), ('q2', 'wrong')])
 

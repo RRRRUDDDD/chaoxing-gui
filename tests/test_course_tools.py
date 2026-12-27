@@ -1237,5 +1237,49 @@ class ReadingTimeTests(OfflineToolsCase):
             )
 
 
+class DownloadDirValidationTests(unittest.TestCase):
+    def test_windows_download_dir_rejects_unc_device_ads_reserved_and_trailing_chars(self):
+        from api.course_tool_tasks import _parse_download_dir
+        from api.fs_policy import parse_download_dir
+
+        with patch("api.fs_policy.sys.platform", "win32"), \
+                patch("api.course_tool_tasks.sys.platform", "win32"):
+            for fn in (parse_download_dir, _parse_download_dir):
+                self.assertEqual(fn(r" D:\Download "), r"D:\Download")
+                self.assertEqual(fn(r"c:\Users\alice\Course Files"), r"c:\Users\alice\Course Files")
+                self.assertEqual(fn(r"D:\dir\notes.con"), r"D:\dir\notes.con")
+                self.assertIsNone(fn(None))
+                self.assertIsNone(fn("   "))
+
+            rejected = [
+                r"\\host\share\Download",
+                r"//host/share/Download",
+                r"\\?\C:\Download",
+                r"\\.\C:\Download",
+                r"\Download",
+                r"D:Download",
+                r"D:\\",
+                r"D:\foo:bar",
+                r"D:\dir\file.txt:stream",
+                r"D:\a:b\c",
+                r"D:\CON",
+                r"D:\CON.txt",
+                r"D:\sub\NUL.log",
+                r"D:\sub\prn.tar.gz",
+                r"D:\sub\COM1.txt",
+                r"D:\sub\LPT9.dat",
+                r"D:\sub\AUX .txt",
+                r"D:\dir \sub",
+                r"D:\dir.\sub",
+                r"D:\Download.",
+                r"D:\a\.\b",
+                r"D:\a\..\b",
+            ]
+            for fn in (parse_download_dir, _parse_download_dir):
+                for bad in rejected:
+                    with self.subTest(fn=fn.__name__, path=bad), self.assertRaises(ValueError):
+                        fn(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

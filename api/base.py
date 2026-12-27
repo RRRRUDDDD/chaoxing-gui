@@ -34,7 +34,7 @@ from api.review_sync import (
     resolve_ai_db,
     save_review_corrections,
 )
-from api.work_result import WorkResultReader
+from api.work_result import WorkResultReader, canonical_work_url
 from api.session import HTTP_TIMEOUT, SessionManager
 from api.decode import (
     _parse_card_count_value,
@@ -1138,19 +1138,52 @@ class Chaoxing:
         else:
             return StudyResult.SUCCESS
 
+    _WORK_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+    _MAX_WORK_REDIRECTS = 6
+
     def _fetch_work_page(self, session, url, params, cancel_check, max_retries=3, delay=1):
         """拉取章节检测页面, 直到响应能解码出题目; 返回 (response, questions)。
 
+        逐跳校验 3xx Location，仅允许受信任的 mooc*.chaoxing.com HTTPS 测验路径，
+        防止重定向泄露账号 Cookie 到外部主机。
+
         FIXME: Use tenacity for retrying.
         """
+        safe_url = canonical_work_url(url)
         retries = 0
         while retries < max_retries:
             if _is_cancelled(cancel_check):
                 return None, None
             try:
-                _resp = self._get_past_captcha(session, url, cancel_check, params=params)
-                if _is_cancelled(cancel_check):
-                    return None, None
+                current_url = safe_url
+                current_params = params
+                _resp = None
+                for _ in range(self._MAX_WORK_REDIRECTS + 1):
+                    _resp = self._get_past_captcha(
+                        session,
+                        current_url,
+                        cancel_check,
+                        params=current_params,
+                        allow_redirects=False,
+                    )
+                    current_params = None
+                    if _is_cancelled(cancel_check) or _resp is None:
+                        if _resp is not None and callable(getattr(_resp, "close", None)):
+                            _resp.close()
+                        return None, None
+                    status_code = getattr(_resp, "status_code", None)
+                    if status_code in self._WORK_REDIRECT_STATUSES:
+                        headers = getattr(_resp, "headers", None) or {}
+                        location = headers.get("Location") or headers.get("location")
+                        if callable(getattr(_resp, "close", None)):
+                            _resp.close()
+                        if not location:
+                            raise ValueError("测验页面重定向缺少目标地址")
+                        current_url = canonical_work_url(location, base=current_url)
+                        continue
+                    break
+                else:
+                    raise ValueError("测验页面重定向次数过多")
 
                 # 未创建完成该测验则不进行答题，目前遇到的情况是未创建完成等同于没题目
                 if '教师未创建完成该测验' in _resp.text:
@@ -1558,6 +1591,7 @@ class Chaoxing:
                 cancel_check,
                 params=data,
                 timeout=20,
+                allow_redirects=False,
             )
             if _is_cancelled(cancel_check) or resp is None:
                 return None
@@ -1594,11 +1628,11 @@ class Chaoxing:
         if not target_url:
             logger.warning("申请测验重做成功但未返回答题页链接")
             return None
-        if target_url.startswith("http://") or target_url.startswith("https://"):
-            return target_url
-        if not target_url.startswith("/"):
-            target_url = "/" + target_url
-        return f"https://mooc1.chaoxing.com{target_url}"
+        try:
+            return canonical_work_url(target_url)
+        except ValueError as exc:
+            logger.warning("申请测验重做返回了非受信任链接，已拦截: {}", redact(exc))
+            return None
 
     def _run_failed_quiz_retries(
         self,
@@ -1665,12 +1699,11 @@ class Chaoxing:
             retest_params = result.get("retest_params") if isinstance(result.get("retest_params"), dict) else {}
             uses_retest = bool(result.get("uses_retest"))
             if isinstance(redo_url, str) and redo_url.strip():
-                redo_clean = redo_url.strip()
-                fetch_url = (
-                    redo_clean
-                    if redo_clean.startswith(("http://", "https://"))
-                    else f"https://mooc1.chaoxing.com{redo_clean if redo_clean.startswith('/') else '/' + redo_clean}"
-                )
+                try:
+                    fetch_url = canonical_work_url(redo_url.strip())
+                except ValueError as exc:
+                    logger.warning("第 {}/{} 次自动重做链接未通过安全校验，已中止: {}", retry_idx, max_retries, redact(exc))
+                    return result
                 fetch_params = {}
             elif retest_params or uses_retest:
                 merged_retest = {
@@ -1692,10 +1725,18 @@ class Chaoxing:
                 if not retest_url:
                     logger.warning("第 {}/{} 次自动重做申请失败，中止自动重做", retry_idx, max_retries)
                     return result
-                fetch_url = retest_url
+                try:
+                    fetch_url = canonical_work_url(retest_url)
+                except ValueError as exc:
+                    logger.warning("第 {}/{} 次自动重做返回链接未通过安全校验，已中止: {}", retry_idx, max_retries, redact(exc))
+                    return result
                 fetch_params = {}
             else:
-                fetch_url = work_url
+                try:
+                    fetch_url = canonical_work_url(work_url)
+                except ValueError as exc:
+                    logger.warning("第 {}/{} 次自动重做测验链接未通过安全校验，已中止: {}", retry_idx, max_retries, redact(exc))
+                    return result
                 fetch_params = work_params
 
             try:

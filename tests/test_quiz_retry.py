@@ -424,6 +424,188 @@ class TestStudyWorkAutoRetryFlow(unittest.TestCase):
             self.assertIsNone(client._retest_work(Mock(), {"workId": "w1"}))
         get_past_missing.assert_not_called()
 
+    def test_retest_work_upgrades_trusted_http_and_rejects_untrusted_urls(self):
+        tiku = self._make_tiku(auto_retry=True, max_retry=1, answers_fn=lambda q: "A")
+        client = Chaoxing(account=Account("offline", "secret"), tiku=tiku)
+        self.addCleanup(client.close)
+
+        params = {"workId": "w1", "workAnswerId": "wa1"}
+
+        # Trusted http:// URL returned by /retest is force-upgraded to https://
+        http_resp = Mock(status_code=200, text='{"status": true, "url": "http://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1"}')
+        http_resp.json.return_value = {
+            "status": True,
+            "url": "http://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1",
+        }
+        with patch.object(client, "_get_past_captcha", return_value=http_resp) as get_past:
+            url = client._retest_work(Mock(), params)
+        self.assertEqual(url, "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1")
+        self.assertIs(get_past.call_args.kwargs["allow_redirects"], False)
+
+        # Untrusted external hosts / lookalikes / non-work paths are rejected.
+        for bad_url in (
+            "http://evil.example/mooc-ans/work/doHomeWorkNew?redo=1",
+            "https://evil.example/mooc-ans/work/doHomeWorkNew?redo=1",
+            "https://mooc1.chaoxing.com.evil.example/mooc-ans/work/doHomeWorkNew?redo=1",
+            "//evil.example/mooc-ans/work/doHomeWorkNew?redo=1",
+            "https://mooc1.chaoxing.com/other/evil?redo=1",
+            "http://mooc1.chaoxing.com:80/mooc-ans/work/doHomeWorkNew?redo=1",
+        ):
+            with self.subTest(bad_url=bad_url):
+                bad_resp = Mock(status_code=200, text="{}")
+                bad_resp.json.return_value = {"status": True, "url": bad_url}
+                with patch.object(client, "_get_past_captcha", return_value=bad_resp):
+                    self.assertIsNone(client._retest_work(Mock(), params))
+
+    def test_run_failed_quiz_retries_enforces_url_policy_on_redo_url(self):
+        tiku = self._make_tiku(auto_retry=True, max_retry=1, answers_fn=lambda q: "A")
+        client = Chaoxing(account=Account("offline", "secret"), tiku=tiku)
+        self.addCleanup(client.close)
+
+        submitted_questions = _sample_questions()[:1]
+        submitted_questions[0]["answerField"]["answerq1"] = "A"
+
+        # External / untrusted redo_url is blocked before _fetch_work_page or _post_work_form.
+        for bad_redo in (
+            "http://evil.example/mooc-ans/work/doHomeWorkNew?redo=1",
+            "https://evil.example/mooc-ans/work/doHomeWorkNew?redo=1",
+            "https://mooc1.chaoxing.com/evil/path",
+            "http://mooc1.chaoxing.com:80/mooc-ans/work/doHomeWorkNew?redo=1",
+        ):
+            with self.subTest(bad_redo=bad_redo):
+                initial_result = {
+                    "submitted": True, "result_status": "confirmed", "score": 30.0,
+                    "passed": False, "can_redo": True, "remaining_redos": 1,
+                    "redo_url": bad_redo, "has_question_feedback": True,
+                    "questions": [{"id": "q1", "status": "wrong", "my_answer": "A"}],
+                }
+                with patch.object(client, "_fetch_work_page") as fetch_work, \
+                        patch.object(client, "_post_work_form") as post_form:
+                    out = client._run_failed_quiz_retries(
+                        Mock(),
+                        {"courseId": "1", "clazzId": "2", "cpi": "3"},
+                        {"jobid": "work-1"},
+                        "https://mooc1.chaoxing.com/mooc-ans/api/work",
+                        {"workId": "w1"},
+                        submitted_questions,
+                        initial_result,
+                        None,
+                    )
+                self.assertIs(out, initial_result)
+                fetch_work.assert_not_called()
+                post_form.assert_not_called()
+
+        # Trusted http:// redo_url is upgraded to https:// before calling _fetch_work_page.
+        http_result = {
+            "submitted": True, "result_status": "confirmed", "score": 30.0,
+            "passed": False, "can_redo": True, "remaining_redos": 1,
+            "redo_url": "http://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1",
+            "has_question_feedback": True,
+            "questions": [{"id": "q1", "status": "wrong", "my_answer": "A"}],
+        }
+        with patch.object(client, "_fetch_work_page", return_value=(None, None)) as fetch_work:
+            client._run_failed_quiz_retries(
+                Mock(),
+                {"courseId": "1", "clazzId": "2", "cpi": "3"},
+                {"jobid": "work-1"},
+                "https://mooc1.chaoxing.com/mooc-ans/api/work",
+                {"workId": "w1"},
+                submitted_questions,
+                http_result,
+                None,
+            )
+        fetch_work.assert_called_once()
+        self.assertEqual(
+            fetch_work.call_args.args[1],
+            "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1",
+        )
+
+    def test_fetch_work_page_rejects_cross_site_302_and_upgrades_trusted_302(self):
+        tiku = self._make_tiku(auto_retry=False, answers_fn=lambda q: "A")
+        client = Chaoxing(account=Account("offline", "secret"), tiku=tiku)
+        self.addCleanup(client.close)
+
+        # Cross-site / untrusted 302 Location must raise ValueError immediately without following.
+        for bad_location in (
+            "https://evil.example/steal",
+            "http://evil.example/mooc-ans/work/doHomeWorkNew",
+            "//evil.example/mooc-ans/work/doHomeWorkNew",
+            "https://mooc1.chaoxing.com/evil/path",
+            "https://passport2.chaoxing.com/login",
+        ):
+            with self.subTest(bad_location=bad_location):
+                redir = Mock(
+                    status_code=302,
+                    headers={"Location": bad_location},
+                    text="",
+                    url="https://mooc1.chaoxing.com/mooc-ans/api/work",
+                )
+                session = Mock()
+                session.get.return_value = redir
+                with self.assertRaises(ValueError):
+                    client._fetch_work_page(
+                        session,
+                        "https://mooc1.chaoxing.com/mooc-ans/api/work",
+                        {"workId": "w1"},
+                        None,
+                    )
+                session.get.assert_called_once()
+                self.assertIs(session.get.call_args.kwargs["allow_redirects"], False)
+                redir.close.assert_called_once()
+
+        # Trusted http:// 302 Location is upgraded to https:// and followed hop-by-hop.
+        trusted_redir = Mock(
+            status_code=302,
+            headers={"Location": "http://mooc1-2.chaoxing.com/mooc-ans/workHandle/handle?workId=w1"},
+            text="",
+            url="https://mooc1.chaoxing.com/mooc-ans/api/work",
+        )
+        ok_page = Mock(
+            status_code=200,
+            headers={},
+            text="<form>quiz</form>",
+            url="https://mooc1-2.chaoxing.com/mooc-ans/workHandle/handle?workId=w1",
+        )
+        session = Mock()
+        session.get.side_effect = [trusted_redir, ok_page]
+        with patch("api.base.decode_questions_info", return_value={"questions": _sample_questions()[:1]}):
+            resp, questions = client._fetch_work_page(
+                session,
+                "https://mooc1.chaoxing.com/mooc-ans/api/work",
+                {"workId": "w1"},
+                None,
+            )
+        self.assertIs(resp, ok_page)
+        self.assertEqual(len(questions["questions"]), 1)
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(
+            session.get.call_args_list[1].args[0],
+            "https://mooc1-2.chaoxing.com/mooc-ans/workHandle/handle?workId=w1",
+        )
+        self.assertTrue(all(call.kwargs["allow_redirects"] is False for call in session.get.call_args_list))
+        trusted_redir.close.assert_called_once()
+
+        # Unbounded redirect loops on trusted paths are rejected after _MAX_WORK_REDIRECTS hops.
+        loop_resps = [
+            Mock(
+                status_code=302,
+                headers={"Location": "/mooc-ans/work/doHomeWorkNew?redo=1"},
+                text="",
+                url="https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1",
+            )
+            for _ in range(client._MAX_WORK_REDIRECTS + 1)
+        ]
+        loop_session = Mock()
+        loop_session.get.side_effect = loop_resps
+        with self.assertRaisesRegex(ValueError, "重定向次数过多"):
+            client._fetch_work_page(
+                loop_session,
+                "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?redo=1",
+                {},
+                None,
+            )
+        self.assertTrue(all(r.close.call_count == 1 for r in loop_resps))
+
 
 if __name__ == "__main__":
     unittest.main()

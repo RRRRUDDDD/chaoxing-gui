@@ -8,6 +8,42 @@ from bs4 import BeautifulSoup
 from api.captcha import is_captcha_response
 from api.logger import logger
 from api.session import HTTP_TIMEOUT
+from api.url_policy import UrlMessages, canonical_https_url
+
+_MOOC_BASE = 'https://mooc1.chaoxing.com'
+_MOOC_HOST_RE = re.compile(r'mooc\d+(?:-\d+|-ans)?\.chaoxing\.com')
+_WORK_PAGE_PATH_RE = re.compile(
+    r'/(?:mooc-ans/|mooc2-ans/)?(?:'
+    r'api/work'
+    r'|workHandle/handle'
+    r'|(?:mooc2/)?work/(?:doHomeWorkNew|dowork|redo|retest|view|selectWorkQuestionYiPiYue|handle|record-list|record-detail)'
+    r')'
+)
+_WORK_URL_MESSAGES = UrlMessages(
+    invalid='测验链接格式无效',
+    untrusted='拒绝非受信任的超星测验地址',
+    path='拒绝非受信任的超星测验路径',
+)
+
+
+def canonical_work_url(value: str, *, base: str = _MOOC_BASE) -> str:
+    """Validate a Chaoxing work/quiz/redo URL via api/url_policy and force HTTPS."""
+    if not isinstance(value, str):
+        raise ValueError(_WORK_URL_MESSAGES.invalid)
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(_WORK_URL_MESSAGES.invalid)
+
+    def _allowed(host: str, parts) -> bool:
+        return bool(re.fullmatch(r'[a-z0-9.-]+', host) and _MOOC_HOST_RE.fullmatch(host))
+
+    return canonical_https_url(
+        cleaned,
+        messages=_WORK_URL_MESSAGES,
+        allowed=_allowed,
+        base=base,
+        path=lambda p: bool(_WORK_PAGE_PATH_RE.fullmatch(p)),
+    )
 
 _RECORDS = 'https://mooc1.chaoxing.com/mooc-ans/work/record-list'
 _DETAIL = 'https://mooc1.chaoxing.com/mooc-ans/work/record-detail'
@@ -335,7 +371,9 @@ _REDO_TEXT_RE = re.compile(r'重做|重新作答|再做一次|重新测验')
 _REMAINING_REDO_RE = re.compile(r'(?:剩余(?:重做|作答)?(?:次数)?|还剩(?:重做|作答)?(?:次数)?|还可(?:重做|作答)|可重做)\s*[:：]?\s*(\d+)\s*次?')
 _PASS_SCORE_RE = re.compile(r'及格(?:分|线|标准)\s*[:：]?\s*(\d+(?:\.\d+)?)')
 _FULL_SCORE_RE = re.compile(r'(?:满分|总分)\s*[:：]?\s*(\d+(?:\.\d+)?)')
-_ONCLICK_URL_RE = re.compile(r"""['"]((?:https?://[^'"]+|/mooc-ans/[^'"]+))['"]""")
+_ONCLICK_URL_RE = re.compile(
+    r"""['"]((?:https?://[^'"]+|//[^'"]+|/(?:mooc-ans/|mooc2-ans/|mooc2/|work/)[^'"]+))['"]"""
+)
 _RETEST_PARAM_KEYS = (
     'courseId',
     'classId',
@@ -454,15 +492,27 @@ def parse_detail_meta(text, *, score=None):
             or bool(_REDO_TEXT_RE.search(label))
         )
         if is_redo:
-            redo_button = el
+            raw_redo_url = None
             if href and not href.startswith('#') and not href.lower().startswith('javascript:'):
-                redo_url = href
+                raw_redo_url = href
             else:
                 url_match = _ONCLICK_URL_RE.search(onclick)
                 if url_match:
-                    redo_url = url_match.group(1)
-            if not redo_url and 'redotest' in onclick_lower:
-                uses_retest = True
+                    raw_redo_url = url_match.group(1)
+            if raw_redo_url:
+                try:
+                    redo_url = canonical_work_url(raw_redo_url, base=_MOOC_BASE)
+                    redo_button = el
+                except ValueError as exc:
+                    logger.warning('忽略非受信任的测验重做链接: {}', exc)
+                    redo_url = None
+                    if 'redotest' in onclick_lower:
+                        uses_retest = True
+                        redo_button = el
+            else:
+                redo_button = el
+                if 'redotest' in onclick_lower:
+                    uses_retest = True
             break
 
     retest_params = _extract_retest_params(soup)
