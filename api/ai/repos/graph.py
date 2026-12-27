@@ -60,6 +60,8 @@ class GraphRepo(BaseRepo):
                 )
                 sid = int(cur.lastrowid)
             row = conn.execute("SELECT * FROM StudySubjects WHERE Id = ?", (sid,)).fetchone()
+            if not row:
+                raise ValueError("学科不存在")
             return {
                 "id": int(row["Id"]),
                 "name": row["Name"],
@@ -221,6 +223,8 @@ class GraphRepo(BaseRepo):
                 )
                 nid = int(cur.lastrowid)
             row = conn.execute("SELECT * FROM StudyGraphNodes WHERE Id = ?", (nid,)).fetchone()
+            if not row:
+                raise ValueError("知识点不存在")
             return {
                 "id": int(row["Id"]),
                 "subjectId": int(row["SubjectId"]),
@@ -276,6 +280,61 @@ class GraphRepo(BaseRepo):
                     "INSERT OR IGNORE INTO QuestionKnowledgeNodes (QuestionId, NodeId) VALUES (?, ?)",
                     (qid, nid),
                 )
+
+    def list_due_nodes(
+        self,
+        *,
+        subject_limit: int = 12,
+        limit: int = 15,
+    ) -> List[Dict[str, Any]]:
+        """Fetch due/low-retention study graph nodes across recent subjects in a single SQL query."""
+        now = utc_now()
+        now_iso = now.isoformat().replace("+00:00", "Z")
+        subj_cap = max(1, min(50, int(subject_limit or 12)))
+        cap = max(1, min(100, int(limit or 15)))
+        with self._read() as conn:
+            rows = conn.execute(
+                """
+                SELECT n.Id, n.SubjectId, s.Name AS SubjectName, n.Name,
+                       n.Mastery, n.ForgettingStage, n.LastReviewedAt,
+                       COALESCE(qcnt.QuestionCount, 0) AS QuestionCount
+                FROM StudyGraphNodes n
+                JOIN (
+                    SELECT Id, Name FROM StudySubjects ORDER BY Id DESC LIMIT ?
+                ) s ON s.Id = n.SubjectId
+                LEFT JOIN (
+                    SELECT NodeId, COUNT(1) AS QuestionCount
+                    FROM QuestionKnowledgeNodes
+                    GROUP BY NodeId
+                ) qcnt ON qcnt.NodeId = n.Id
+                """,
+                (subj_cap,),
+            ).fetchall()
+
+        due_nodes: List[Dict[str, Any]] = []
+        for r in rows:
+            stage = clamp_forgetting_stage(int(r["ForgettingStage"] or 0))
+            last_rev = r["LastReviewedAt"]
+            stored_m = int(r["Mastery"] or 0)
+            eff_m = effective_mastery(stored_m, stage, last_rev, now=now)
+            ret = retention_ratio(stage, last_rev, now=now)
+            due_at = next_review_due_iso(stage, last_rev)
+            is_due = (ret < 0.75) or (bool(due_at) and str(due_at) <= now_iso) or eff_m == 0
+            if is_due:
+                due_nodes.append(
+                    {
+                        "nodeId": int(r["Id"]),
+                        "subjectId": int(r["SubjectId"]),
+                        "subjectName": r["SubjectName"] or "",
+                        "name": r["Name"] or "",
+                        "mastery": eff_m,
+                        "retentionPct": int(round(ret * 100)),
+                        "nextReviewDue": due_at,
+                        "questionCount": int(r["QuestionCount"] or 0),
+                    }
+                )
+        due_nodes.sort(key=lambda item: (item["retentionPct"], item["mastery"], item["nodeId"]))
+        return due_nodes[:cap]
 
     def review_graph_node(self, node_id: int, quality_raw: str) -> Dict[str, Any]:
         nid = int(node_id)

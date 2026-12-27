@@ -1,6 +1,7 @@
 """Web search enhancement for AI question answering."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import re
 import threading
@@ -8,6 +9,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from api.logger import logger
 from api.privacy import redact
@@ -19,6 +21,58 @@ CACHE_MAX_ENTRIES = 50
 HARD_COOLDOWN_S = 1800.0
 SOFT_COOLDOWN_S = 180.0
 SOFT_FAILURE_THRESHOLD = 3
+BREAKER_MAX_ENTRIES = 128
+BREAKER_ENTRY_TTL_S = 3600.0
+
+_SEARCH_POOL_CONNECTIONS = 16
+_SEARCH_POOL_MAXSIZE = 32
+_search_session_local = threading.local()
+_search_sessions_lock = threading.Lock()
+_search_sessions_generation = 0
+_search_sessions_all: List[requests.Session] = []
+
+
+def _create_search_session() -> requests.Session:
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=_SEARCH_POOL_CONNECTIONS, pool_maxsize=_SEARCH_POOL_MAXSIZE)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
+def get_search_http_session() -> requests.Session:
+    """Return this thread's shared pooled requests.Session for web search requests."""
+    gen = _search_sessions_generation
+    cached_gen = getattr(_search_session_local, "generation", -1)
+    cached_sess = getattr(_search_session_local, "session", None)
+    if cached_sess is not None and cached_gen == gen:
+        return cached_sess
+    new_sess = _create_search_session()
+    with _search_sessions_lock:
+        current_gen = _search_sessions_generation
+        _search_sessions_all.append(new_sess)
+    _search_session_local.session = new_sess
+    _search_session_local.generation = current_gen
+    return new_sess
+
+
+def close_search_http_sessions() -> int:
+    """Close and discard all pooled search HTTP sessions created across threads."""
+    global _search_sessions_generation
+    with _search_sessions_lock:
+        _search_sessions_generation += 1
+        sessions = list(_search_sessions_all)
+        _search_sessions_all.clear()
+    _search_session_local.session = None
+    _search_session_local.generation = -1
+    closed = 0
+    for sess in sessions:
+        try:
+            sess.close()
+            closed += 1
+        except Exception as exc:
+            logger.debug("关闭联网搜索 HTTP 连接池 Session 失败: {}", redact(exc))
+    return closed
 
 _HARD_HTTP_STATUSES = frozenset({401, 402, 403, 429, 432})
 _HARD_HTTP_RE = re.compile(r"\bHTTP\s+(401|402|403|429|432)\b", re.IGNORECASE)
@@ -58,19 +112,41 @@ def _is_hard_search_error(exc: Exception) -> bool:
 
 
 class _CircuitBreaker:
-    """Thread-safe per-(provider, key_fingerprint) circuit breaker."""
+    """Thread-safe per-(provider, key_fingerprint) circuit breaker with LRU cap and TTL cleanup."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_entries: int = BREAKER_MAX_ENTRIES,
+        entry_ttl_seconds: float = BREAKER_ENTRY_TTL_S,
+    ) -> None:
         self._lock = threading.Lock()
-        # key -> {"failures": int, "open_until": float, "reason": str}
-        self._state: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._max_entries = max(1, int(max_entries))
+        self._entry_ttl_seconds = max(1.0, float(entry_ttl_seconds))
+        # key -> {"failures": int, "open_until": float, "reason": str, "touched_at": float}
+        self._state: "OrderedDict[Tuple[str, str], Dict[str, Any]]" = OrderedDict()
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [
+            k
+            for k, v in self._state.items()
+            if float(v.get("open_until") or 0.0) <= now
+            and (now - float(v.get("touched_at") or 0.0)) > self._entry_ttl_seconds
+        ]
+        for k in expired:
+            self._state.pop(k, None)
+        while len(self._state) > self._max_entries:
+            self._state.popitem(last=False)
 
     def check_open(self, key: Tuple[str, str]) -> Optional[Tuple[float, str]]:
         now = time.monotonic()
         with self._lock:
+            self._prune_locked(now)
             entry = self._state.get(key)
             if not entry:
                 return None
+            self._state.move_to_end(key)
+            entry["touched_at"] = now
             open_until = float(entry.get("open_until") or 0.0)
             if open_until > now:
                 return open_until - now, str(entry.get("reason") or "")
@@ -92,15 +168,25 @@ class _CircuitBreaker:
     ) -> Tuple[bool, float]:
         now = time.monotonic()
         with self._lock:
-            entry = self._state.setdefault(key, {"failures": 0, "open_until": 0.0, "reason": ""})
+            self._prune_locked(now)
+            entry = self._state.get(key)
+            if entry is None:
+                entry = {"failures": 0, "open_until": 0.0, "reason": "", "touched_at": now}
+                self._state[key] = entry
+            else:
+                self._state.move_to_end(key)
+            entry["touched_at"] = now
             entry["failures"] = int(entry.get("failures", 0)) + 1
             entry["reason"] = reason
             if hard:
                 entry["open_until"] = now + HARD_COOLDOWN_S
+                self._prune_locked(now)
                 return True, HARD_COOLDOWN_S
             if entry["failures"] >= SOFT_FAILURE_THRESHOLD:
                 entry["open_until"] = now + SOFT_COOLDOWN_S
+                self._prune_locked(now)
                 return True, SOFT_COOLDOWN_S
+            self._prune_locked(now)
             return False, 0.0
 
     def reset(self, provider: Optional[str] = None) -> None:
@@ -159,7 +245,7 @@ def _clean_query(raw: str) -> str:
 def _search_tavily(query: str, api_key: str, session: Optional[requests.Session]) -> List[Dict[str, str]]:
     if not api_key:
         raise ValueError("未配置 Tavily API Key")
-    http = session or requests
+    http = session if session is not None else get_search_http_session()
     resp = http.post(
         "https://api.tavily.com/search",
         json={
@@ -191,7 +277,7 @@ def _search_tavily(query: str, api_key: str, session: Optional[requests.Session]
 def _search_brave(query: str, api_key: str, session: Optional[requests.Session]) -> List[Dict[str, str]]:
     if not api_key:
         raise ValueError("未配置 Brave Search API Key")
-    http = session or requests
+    http = session if session is not None else get_search_http_session()
     resp = http.get(
         "https://api.search.brave.com/res/v1/web/search",
         headers={"Accept": "application/json", "X-Subscription-Token": api_key},
@@ -215,7 +301,7 @@ def _search_brave(query: str, api_key: str, session: Optional[requests.Session])
 def _search_exa(query: str, api_key: str, session: Optional[requests.Session]) -> List[Dict[str, str]]:
     if not api_key:
         raise ValueError("未配置 Exa API Key")
-    http = session or requests
+    http = session if session is not None else get_search_http_session()
     resp = http.post(
         "https://api.exa.ai/search",
         headers={"Content-Type": "application/json", "x-api-key": api_key},
@@ -238,7 +324,7 @@ def _search_exa(query: str, api_key: str, session: Optional[requests.Session]) -
 def _search_zhipu(query: str, api_key: str, session: Optional[requests.Session]) -> List[Dict[str, str]]:
     if not api_key:
         raise ValueError("未配置智谱 API Key")
-    http = session or requests
+    http = session if session is not None else get_search_http_session()
     resp = http.post(
         "https://open.bigmodel.cn/api/paas/v4/web_search",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
@@ -262,7 +348,7 @@ def _search_zhipu(query: str, api_key: str, session: Optional[requests.Session])
 def _search_you(query: str, api_key: str, session: Optional[requests.Session]) -> List[Dict[str, str]]:
     if not api_key:
         raise ValueError("未配置 You.com API Key")
-    http = session or requests
+    http = session if session is not None else get_search_http_session()
     resp = http.get(
         "https://api.ydc-index.io/search",
         headers={"X-API-Key": api_key},
@@ -286,7 +372,7 @@ def _search_you(query: str, api_key: str, session: Optional[requests.Session]) -
 def _search_deepseek(query: str, api_key: str, session: Optional[requests.Session]) -> List[Dict[str, str]]:
     if not api_key:
         raise ValueError("未配置 DeepSeek API Key")
-    http = session or requests
+    http = session if session is not None else get_search_http_session()
     resp = http.post(
         "https://api.deepseek.com/v1/chat/completions",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},

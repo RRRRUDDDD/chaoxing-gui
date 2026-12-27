@@ -98,9 +98,18 @@ class LogRepo(BaseRepo):
         today = utc_now()
         days = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(6, -1, -1)]
         with self._read() as conn:
-            total_q = int(conn.execute("SELECT COUNT(1) FROM AIResponses").fetchone()[0])
-            ai_q = int(conn.execute("SELECT COUNT(1) FROM AIResponses WHERE IsAi = 1").fetchone()[0])
-            pending_q = int(conn.execute("SELECT COUNT(1) FROM AIResponses WHERE IsPendingCorrection = 1").fetchone()[0])
+            agg = conn.execute(
+                """
+                SELECT
+                  COUNT(1) AS total_q,
+                  COALESCE(SUM(CASE WHEN IsAi = 1 THEN 1 ELSE 0 END), 0) AS ai_q,
+                  COALESCE(SUM(CASE WHEN IsPendingCorrection = 1 THEN 1 ELSE 0 END), 0) AS pending_q
+                FROM AIResponses
+                """
+            ).fetchone()
+            total_q = int(agg["total_q"] or 0)
+            ai_q = int(agg["ai_q"] or 0)
+            pending_q = int(agg["pending_q"] or 0)
             folder_cnt = int(conn.execute("SELECT COUNT(1) FROM Folders").fetchone()[0])
             subject_cnt = int(conn.execute("SELECT COUNT(1) FROM StudySubjects").fetchone()[0])
             node_cnt = int(conn.execute("SELECT COUNT(1) FROM StudyGraphNodes").fetchone()[0])

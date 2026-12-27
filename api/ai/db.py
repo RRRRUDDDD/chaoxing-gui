@@ -47,6 +47,9 @@ class AIDB:
     def _connect(self):
         return self._manager.write()
 
+    def _write_tx(self):
+        return self._manager.write()
+
     def close(self) -> None:
         self._manager.close()
 
@@ -263,6 +266,9 @@ class AIDB:
     def review_graph_node(self, node_id: int, quality_raw: str) -> Dict[str, Any]:
         return self.graph.review_graph_node(node_id, quality_raw)
 
+    def list_due_nodes(self, *, subject_limit: int = 12, limit: int = 15) -> List[Dict[str, Any]]:
+        return self.graph.list_due_nodes(subject_limit=subject_limit, limit=limit)
+
     # ------------------------------------------------------------------
     # Request Logs & Daily Counts
     # ------------------------------------------------------------------
@@ -309,8 +315,8 @@ class AIDB:
     # ------------------------------------------------------------------
     # Agent Chat Sessions
     # ------------------------------------------------------------------
-    def list_agent_sessions(self) -> List[Dict[str, Any]]:
-        return self.sessions.list_agent_sessions()
+    def list_agent_sessions(self, *, include_messages: bool = False) -> List[Dict[str, Any]]:
+        return self.sessions.list_agent_sessions(include_messages=include_messages)
 
     def create_agent_session(self, title: str = "新对话") -> Dict[str, Any]:
         return self.sessions.create_agent_session(title=title)

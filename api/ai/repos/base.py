@@ -11,6 +11,7 @@ import time
 import weakref
 from typing import Iterator, Optional
 
+from api.ai.repos.helpers import normalize_for_match
 from api.logger import logger
 from api.privacy import redact
 
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS Folders (
 CREATE TABLE IF NOT EXISTS AIResponses (
   Id INTEGER PRIMARY KEY AUTOINCREMENT,
   Question TEXT NOT NULL,
+  NormQuestion TEXT NOT NULL DEFAULT '',
   Options TEXT DEFAULT '',
   QuestionType TEXT DEFAULT '',
   Answer TEXT NOT NULL,
@@ -193,9 +195,37 @@ CREATE TABLE IF NOT EXISTS AgentSessions (
   Title TEXT NOT NULL,
   MessagesJson TEXT NOT NULL DEFAULT '[]',
   Summary TEXT NOT NULL DEFAULT '',
+  SummaryCursor INTEGER NOT NULL DEFAULT 0,
   UpdatedAt TEXT NOT NULL,
   CreateTime TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_updated ON AgentSessions (UpdatedAt DESC);
+"""
+
+_FTS5_TRIGRAM_SCHEMA_SQL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS AIResponsesFts USING fts5(
+  Question,
+  Answer,
+  Options,
+  Explanation,
+  content='AIResponses',
+  content_rowid='Id',
+  tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS ai_responses_fts_ai AFTER INSERT ON AIResponses BEGIN
+  INSERT INTO AIResponsesFts(rowid, Question, Answer, Options, Explanation)
+  VALUES (new.Id, new.Question, new.Answer, new.Options, new.Explanation);
+END;
+CREATE TRIGGER IF NOT EXISTS ai_responses_fts_ad AFTER DELETE ON AIResponses BEGIN
+  INSERT INTO AIResponsesFts(AIResponsesFts, rowid, Question, Answer, Options, Explanation)
+  VALUES ('delete', old.Id, old.Question, old.Answer, old.Options, old.Explanation);
+END;
+CREATE TRIGGER IF NOT EXISTS ai_responses_fts_au AFTER UPDATE ON AIResponses BEGIN
+  INSERT INTO AIResponsesFts(AIResponsesFts, rowid, Question, Answer, Options, Explanation)
+  VALUES ('delete', old.Id, old.Question, old.Answer, old.Options, old.Explanation);
+  INSERT INTO AIResponsesFts(rowid, Question, Answer, Options, Explanation)
+  VALUES (new.Id, new.Question, new.Answer, new.Options, new.Explanation);
+END;
 """
 
 
@@ -212,6 +242,7 @@ class DatabaseManager:
         self._holders: "weakref.WeakValueDictionary[int, _ThreadConnHolder]" = weakref.WeakValueDictionary()
         self._local = threading.local()
         self._initialized = False
+        self.fts5_enabled = False
 
         with _LIVE_MANAGERS_LOCK:
             _LIVE_MANAGERS.add(self)
@@ -234,8 +265,26 @@ class DatabaseManager:
         conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
         if enable_wal:
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        else:
+            conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
+
+    def _init_fts5_trigram(self, conn: sqlite3.Connection) -> bool:
+        try:
+            existed = bool(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AIResponsesFts'"
+                ).fetchone()
+            )
+            conn.executescript(_FTS5_TRIGRAM_SCHEMA_SQL)
+            if not existed:
+                conn.execute("INSERT INTO AIResponsesFts(AIResponsesFts) VALUES ('rebuild')")
+            return True
+        except sqlite3.Error as exc:
+            _log_cleanup_error("SQLite FTS5 trigram 不可用，已回退 LIKE 检索", exc)
+            return False
 
     def _initialize_database(self) -> None:
         parent = os.path.dirname(self.db_path)
@@ -246,14 +295,44 @@ class DatabaseManager:
             conn = holder.conn
             try:
                 conn.executescript(_SCHEMA_SQL)
+
+                # Migrate AIResponses.NormQuestion + composite dedup/lookup index
+                resp_cols = {row["name"] for row in conn.execute("PRAGMA table_info(AIResponses)").fetchall()}
+                if "NormQuestion" not in resp_cols:
+                    conn.execute("ALTER TABLE AIResponses ADD COLUMN NormQuestion TEXT NOT NULL DEFAULT ''")
+                missing_norm = conn.execute(
+                    "SELECT Id, Question FROM AIResponses WHERE NormQuestion = '' OR NormQuestion IS NULL"
+                ).fetchall()
+                if missing_norm:
+                    updates = [
+                        (normalize_for_match(r["Question"]), int(r["Id"]))
+                        for r in missing_norm
+                    ]
+                    conn.executemany(
+                        "UPDATE AIResponses SET NormQuestion = ? WHERE Id = ?",
+                        updates,
+                    )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_ai_responses_norm ON AIResponses (NormQuestion, IsPendingCorrection, Id DESC)"
+                )
+
+                # Migrate AgentSessions columns + UpdatedAt index
                 sess_cols = {row["name"] for row in conn.execute("PRAGMA table_info(AgentSessions)").fetchall()}
                 if "Summary" not in sess_cols:
                     conn.execute("ALTER TABLE AgentSessions ADD COLUMN Summary TEXT NOT NULL DEFAULT ''")
+                if "SummaryCursor" not in sess_cols:
+                    conn.execute("ALTER TABLE AgentSessions ADD COLUMN SummaryCursor INTEGER NOT NULL DEFAULT 0")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_sessions_updated ON AgentSessions (UpdatedAt DESC)"
+                )
+
                 exists = conn.execute("SELECT COUNT(1) FROM Folders WHERE Id = 0").fetchone()[0]
                 if not exists:
                     conn.execute("INSERT INTO Folders (Id, Name, ParentId) VALUES (0, '默认文件夹', 0)")
                 else:
                     conn.execute("UPDATE Folders SET ParentId = 0 WHERE Id = 0 AND ParentId != 0")
+
+                self.fts5_enabled = self._init_fts5_trigram(conn)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -296,19 +375,34 @@ class DatabaseManager:
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
-        """Serialize write transactions while reusing the current thread's SQLite connection."""
+        """Serialize write transactions with SAVEPOINT isolation for nested write() calls."""
         with self._write_lock:
             holder = self._get_or_create_holder()
             conn = holder.conn
-            outermost = holder.tx_depth == 0
-            holder.tx_depth += 1
+            depth = holder.tx_depth
+            outermost = depth == 0
+            savepoint_name = f"sp_write_{depth}"
+            holder.tx_depth = depth + 1
+            if outermost:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN")
+            else:
+                conn.execute(f"SAVEPOINT {savepoint_name}")
             try:
                 yield conn
                 if outermost:
                     conn.commit()
+                else:
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint_name}")
             except Exception:
                 if outermost:
                     conn.rollback()
+                else:
+                    try:
+                        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
+                        conn.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+                    except sqlite3.Error as sp_exc:
+                        _log_cleanup_error("回滚嵌套 SQLite SAVEPOINT 失败", sp_exc)
                 raise
             finally:
                 holder.tx_depth -= 1

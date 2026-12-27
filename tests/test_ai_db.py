@@ -250,6 +250,200 @@ class TestAIDBConnectionManagement(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_norm_question_migration_dedup_fts5_and_pragmas(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "legacy_norm.db")
+            # Seed a legacy database without NormQuestion column or FTS5 table
+            raw = sqlite3.connect(db_path)
+            raw.execute(
+                """
+                CREATE TABLE AIResponses (
+                  Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  Question TEXT NOT NULL,
+                  Options TEXT DEFAULT '',
+                  QuestionType TEXT DEFAULT '',
+                  Answer TEXT NOT NULL,
+                  Explanation TEXT DEFAULT '',
+                  ModelName TEXT DEFAULT '',
+                  CreateTime TEXT DEFAULT (datetime('now')),
+                  FolderId INTEGER DEFAULT 0,
+                  FolderName TEXT DEFAULT '默认文件夹',
+                  IsAi INTEGER DEFAULT 1,
+                  IsPendingCorrection INTEGER DEFAULT 0,
+                  Importance INTEGER DEFAULT 0,
+                  Mastery INTEGER DEFAULT 0,
+                  Difficulty INTEGER DEFAULT 0
+                )
+                """
+            )
+            raw.execute(
+                "INSERT INTO AIResponses (Question, Options, QuestionType, Answer) VALUES (?, ?, ?, ?)",
+                ("1. 高等数学微积分极限的定义是什么？", "A. ε-δ定义\nB. 泰勒展开", "single", "ε-δ定义"),
+            )
+            raw.commit()
+            raw.close()
+
+            with AIDB(db_path) as db:
+                with db._manager.read() as conn:
+                    sync_val = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+                    self.assertEqual(sync_val, 1)  # NORMAL = 1
+                    idx_names = {
+                        r["name"]
+                        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+                    }
+                    self.assertIn("idx_ai_responses_norm", idx_names)
+                    self.assertIn("idx_agent_sessions_updated", idx_names)
+                    row = conn.execute("SELECT NormQuestion FROM AIResponses WHERE Id = 1").fetchone()
+                    self.assertIn("高等数学微积分极限的定义是什么", row["NormQuestion"])
+
+                # Exact normalized match works despite punctuation/prefix differences
+                hit = db.find_exact_local_match("高等数学微积分极限的定义是什么", "A. ε-δ定义\nB. 泰勒展开", "single")
+                self.assertIsNotNone(hit)
+                self.assertEqual(hit["id"], 1)
+
+                # Unified dedup: save_question updates existing normalized duplicate instead of inserting a copy
+                saved_dup = db.save_question(
+                    {
+                        "question": "高等数学微积分极限的定义是什么?",
+                        "options": "A. ε-δ定义\nB. 泰勒展开",
+                        "questionType": "single",
+                        "answer": "ε-δ语言定义",
+                    }
+                )
+                self.assertEqual(saved_dup["id"], 1)
+                self.assertEqual(db.list_questions()["total"], 1)
+
+                # FTS5 trigram search + similar recall + fallback when fts5_enabled=False
+                self.assertTrue(db._manager.fts5_enabled)
+                res_fts = db.list_questions(keyword="微积分极限")
+                self.assertEqual(res_fts["total"], 1)
+                sim = db.find_similar_candidates("高等数学微积分极限定义是啥？", min_ratio=0.4)
+                self.assertEqual(len(sim), 1)
+                self.assertEqual(sim[0]["id"], 1)
+
+                # Graceful fallback when FTS5 is disabled
+                db._manager.fts5_enabled = False
+                res_like = db.list_questions(keyword="微积分极限")
+                self.assertEqual(res_like["total"], 1)
+
+    def test_nested_write_savepoint_rollback_isolates_inner_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with AIDB(os.path.join(tmpdir, "savepoint.db")) as db:
+                with db._manager.write() as conn:
+                    conn.execute("INSERT INTO Folders (Name, ParentId) VALUES ('外层目录', 0)")
+                    try:
+                        with db._manager.write() as inner_conn:
+                            inner_conn.execute("INSERT INTO Folders (Name, ParentId) VALUES ('内层回滚目录', 0)")
+                            raise RuntimeError("inner boom")
+                    except RuntimeError:
+                        pass
+                names = [f["name"] for f in db.list_folders()]
+                self.assertIn("外层目录", names)
+                self.assertNotIn("内层回滚目录", names)
+
+    def test_folder_delete_and_clear_cascade_clean_orphans(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with AIDB(os.path.join(tmpdir, "cascade.db")) as db:
+                f1 = db.create_folder("待删除目录")
+                f2 = db.create_folder("待清空目录")
+                subj = db.save_subject(name="测试学科")
+                node = db.save_graph_node({"subjectId": subj["id"], "name": "知识点A"})
+
+                q1 = db.save_question({"question": "目录一题目", "answer": "A", "folderId": f1["id"]})
+                q2 = db.save_question({"question": "目录二题目", "answer": "B", "folderId": f2["id"]})
+                db.link_question_node(q1["id"], node["id"])
+                db.link_question_node(q2["id"], node["id"])
+                db.record_practice(question_id=q1["id"], user_answer="A", is_correct=True)
+                db.record_practice(question_id=q2["id"], user_answer="X", is_correct=False)
+
+                db.delete_folder(f1["id"], delete_questions=True)
+                with db._manager.read() as conn:
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(1) FROM QuestionKnowledgeNodes WHERE QuestionId = ?", (q1["id"],)).fetchone()[0],
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(1) FROM QuestionPracticeHistory WHERE QuestionId = ?", (q1["id"],)).fetchone()[0],
+                        0,
+                    )
+
+                cleared = db.clear_folder(f2["id"])
+                self.assertEqual(cleared, 1)
+                with db._manager.read() as conn:
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(1) FROM QuestionKnowledgeNodes WHERE QuestionId = ?", (q2["id"],)).fetchone()[0],
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT COUNT(1) FROM QuestionPracticeHistory WHERE QuestionId = ?", (q2["id"],)).fetchone()[0],
+                        0,
+                    )
+
+    def test_single_tx_bulk_import_due_nodes_metadata_sessions_and_missing_row_guards(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with AIDB(os.path.join(tmpdir, "perf.db")) as db:
+                # 1) Single-transaction bulk import with intra-batch & existing dedup
+                db.save_question({"question": "重复题", "answer": "旧答案"})
+                payload = json.dumps(
+                    [
+                        {"question": "重复题", "answer": "新答案"},
+                        {"question": "新题一", "answer": "答案一"},
+                        {"question": "新题一", "answer": "答案一修订"},
+                        {"question": "新题二", "answer": "答案二"},
+                    ],
+                    ensure_ascii=False,
+                )
+                imp = db.import_questions(fmt="json", content=payload, folder_id=0)
+                self.assertEqual(imp["imported"], 4)
+                self.assertEqual(db.list_questions()["total"], 3)
+                self.assertEqual(db.find_exact_local_match("重复题")["answer"], "新答案")
+                self.assertEqual(db.find_exact_local_match("新题一")["answer"], "答案一修订")
+
+                # 2) Aggregated LEFT JOIN practice candidates + merged get_stats
+                q_new = db.find_exact_local_match("新题二")
+                db.record_practice(question_id=q_new["id"], user_answer="错", is_correct=False)
+                wrong_cands = db.list_practice_candidates(mode="wrong", limit=10)
+                self.assertEqual(len(wrong_cands), 1)
+                self.assertEqual(wrong_cands[0]["wrongCount"], 1)
+                self.assertEqual(wrong_cands[0]["practiceCount"], 1)
+                stats = db.get_stats()
+                self.assertEqual(stats["totalQuestions"], 3)
+
+                # 3) Single-SQL list_due_nodes + missing-row ValueError guards on save_subject/save_graph_node
+                subj = db.save_subject(name="算法")
+                node = db.save_graph_node({"subjectId": subj["id"], "name": "动态规划"})
+                db.link_question_node(q_new["id"], node["id"])
+                due = db.list_due_nodes(subject_limit=12, limit=15)
+                self.assertEqual(len(due), 1)
+                self.assertEqual(due[0]["nodeId"], node["id"])
+                self.assertEqual(due[0]["questionCount"], 1)
+
+                with self.assertRaises(ValueError):
+                    db.save_subject(name="不存在", subject_id=999999)
+                with self.assertRaises(ValueError):
+                    db.save_graph_node({"id": 999999, "subjectId": subj["id"], "name": "不存在节点"})
+
+                # 4) Metadata-only list_agent_sessions omits MessagesJson while include_messages=True returns messages
+                sess = db.create_agent_session("轻量列表测试")
+                db.update_agent_session(
+                    sess["id"],
+                    [
+                        {"role": "user", "content": "问题1"},
+                        {"role": "assistant", "content": "回答1"},
+                    ],
+                )
+                meta_list = db.list_agent_sessions()
+                self.assertEqual(len(meta_list), 1)
+                self.assertNotIn("messages", meta_list[0])
+                self.assertEqual(meta_list[0]["messageCount"], 2)
+
+                full_list = db.list_agent_sessions(include_messages=True)
+                self.assertEqual(len(full_list[0]["messages"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

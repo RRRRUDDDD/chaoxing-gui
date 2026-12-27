@@ -790,5 +790,148 @@ class TestLLMStreaming(unittest.TestCase):
         self.assertEqual(session_r.post.call_count, 1)
 
 
+class TestTask33PoolingAndBoundedState(unittest.TestCase):
+    def test_http_session_pool_reuse_and_shutdown_cleanup(self):
+        from api.ai import shutdown_ai_runtime
+        from api.ai.llm import close_llm_http_sessions, get_llm_http_session
+        from api.ai.search import close_search_http_sessions, get_search_http_session
+
+        close_llm_http_sessions()
+        close_search_http_sessions()
+        try:
+            s1 = get_llm_http_session()
+            s2 = get_llm_http_session()
+            self.assertIs(s1, s2)
+            adapter = s1.get_adapter("https://api.openai.com")
+            self.assertEqual(adapter._pool_connections, 16)
+            self.assertEqual(adapter._pool_maxsize, 32)
+
+            q1 = get_search_http_session()
+            q2 = get_search_http_session()
+            self.assertIs(q1, q2)
+            s_adapter = q1.get_adapter("https://api.tavily.com")
+            self.assertEqual(s_adapter._pool_connections, 16)
+            self.assertEqual(s_adapter._pool_maxsize, 32)
+
+            # Different threads get isolated pooled sessions, all closed on shutdown_ai_runtime()
+            worker_sessions = []
+
+            def worker():
+                worker_sessions.append((get_llm_http_session(), get_search_http_session()))
+
+            t = threading.Thread(target=worker)
+            t.start()
+            t.join(timeout=5.0)
+            self.assertEqual(len(worker_sessions), 1)
+            self.assertIsNot(worker_sessions[0][0], s1)
+            self.assertIsNot(worker_sessions[0][1], q1)
+
+            shutdown_ai_runtime()
+            s3 = get_llm_http_session()
+            q3 = get_search_http_session()
+            self.assertIsNot(s3, s1)
+            self.assertIsNot(q3, q1)
+        finally:
+            close_llm_http_sessions()
+            close_search_http_sessions()
+
+    def test_rate_limiter_registry_and_search_circuit_breaker_lru_ttl_bounds(self):
+        from api.ai.rate_limit import ProviderRateLimiterRegistry
+        from api.ai.search import _CircuitBreaker
+
+        # 1) ProviderRateLimiterRegistry LRU cap & TTL expiry
+        clock = FakeClock(start=100.0)
+        reg = ProviderRateLimiterRegistry(max_entries=3, entry_ttl_seconds=60.0, clock=clock.monotonic)
+        reg.get("p1")
+        clock.now += 1.0
+        reg.get("p2")
+        clock.now += 1.0
+        reg.get("p3")
+        clock.now += 1.0
+        # Touch p1 so p2 becomes least-recently-used
+        reg.get("p1")
+        clock.now += 1.0
+        reg.get("p4")
+        self.assertEqual(set(reg._limiters.keys()), {"p1", "p3", "p4"})
+
+        # Advance past TTL -> stale entries evicted on next access
+        clock.now += 120.0
+        reg.get("p5")
+        self.assertEqual(set(reg._limiters.keys()), {"p5"})
+
+        # 2) _CircuitBreaker LRU cap & TTL expiry
+        breaker = _CircuitBreaker(max_entries=3, entry_ttl_seconds=30.0)
+        now = [1000.0]
+        from unittest.mock import patch
+
+        with patch("api.ai.search.time.monotonic", side_effect=lambda: now[0]):
+            breaker.record_failure(("tavily", "k1"), hard=False, reason="err1")
+            now[0] += 1.0
+            breaker.record_failure(("tavily", "k2"), hard=False, reason="err2")
+            now[0] += 1.0
+            breaker.record_failure(("tavily", "k3"), hard=False, reason="err3")
+            now[0] += 1.0
+            # Touch k1 so k2 is evicted on 4th entry
+            breaker.check_open(("tavily", "k1"))
+            now[0] += 1.0
+            breaker.record_failure(("tavily", "k4"), hard=False, reason="err4")
+            self.assertEqual(set(breaker._state.keys()), {("tavily", "k1"), ("tavily", "k3"), ("tavily", "k4")})
+
+            now[0] += 60.0
+            breaker.check_open(("tavily", "k5"))
+            self.assertEqual(len(breaker._state), 0)
+
+    def test_agent_run_manager_max_concurrency_and_stale_run_reaping(self):
+        from api.ai.agent_runs import AgentRunManager
+
+        # 1) Max concurrent runs limit rejects overflow cleanly
+        mgr = AgentRunManager(max_concurrent_runs=2, max_running_ttl=60.0)
+        release = threading.Event()
+        started = [threading.Event(), threading.Event()]
+
+        def make_runner(idx):
+            def _run(on_event=None, cancel_event=None):
+                started[idx].set()
+                release.wait(timeout=3.0)
+                return {"ok": True}
+            return _run
+
+        try:
+            r1 = mgr.start_run(make_runner(0))
+            r2 = mgr.start_run(make_runner(1))
+            self.assertTrue(started[0].wait(timeout=2.0))
+            self.assertTrue(started[1].wait(timeout=2.0))
+            with self.assertRaises(ValueError) as ctx:
+                mgr.start_run(lambda on_event=None, cancel_event=None: {"ok": True})
+            self.assertIn("上限", str(ctx.exception))
+        finally:
+            release.set()
+            mgr.cancel_run(r1["runId"])
+            mgr.cancel_run(r2["runId"])
+
+        # 2) Hung/stale running task past max_running_ttl is automatically reaped
+        fast_mgr = AgentRunManager(max_concurrent_runs=1, max_running_ttl=0.06)
+        hang_release = threading.Event()
+        hang_started = threading.Event()
+
+        def hung_runner(on_event=None, cancel_event=None):
+            hang_started.set()
+            hang_release.wait(timeout=3.0)
+            return {"ok": True}
+
+        try:
+            hung = fast_mgr.start_run(hung_runner)
+            self.assertTrue(hang_started.wait(timeout=2.0))
+            time.sleep(0.09)
+            snap = fast_mgr.poll_run(hung["runId"])
+            self.assertEqual(snap["status"], "error")
+            self.assertIn("超时", snap["error"])
+            # Slot freed after reaping -> new run can start immediately
+            fresh = fast_mgr.start_run(lambda on_event=None, cancel_event=None: {"ok": True})
+            self.assertEqual(fresh["status"], "running")
+        finally:
+            hang_release.set()
+
+
 if __name__ == "__main__":
     unittest.main()

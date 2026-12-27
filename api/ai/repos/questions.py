@@ -5,6 +5,7 @@ import csv
 from difflib import SequenceMatcher
 import io
 import json
+import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from api.ai.forgetting import (
@@ -24,9 +25,35 @@ from api.ai.repos.helpers import (
     resolve_folder_name,
     row_to_question,
 )
+from api.logger import logger
+from api.privacy import redact
+
+
+def _fts5_quote(term: str) -> str:
+    return '"' + str(term).replace('"', '""') + '"'
 
 
 class QuestionRepo(BaseRepo):
+    def _use_fts5(self) -> bool:
+        return bool(getattr(self._db, "fts5_enabled", False))
+
+    def _find_duplicate_row(
+        self,
+        conn: sqlite3.Connection,
+        norm_q: str,
+        norm_opts: str,
+    ) -> Optional[sqlite3.Row]:
+        if not norm_q:
+            return None
+        existing_rows = conn.execute(
+            "SELECT * FROM AIResponses WHERE NormQuestion = ? ORDER BY Id DESC LIMIT 20",
+            (norm_q,),
+        ).fetchall()
+        for r in existing_rows:
+            if normalize_for_match(r["Options"] or "") == norm_opts:
+                return r
+        return None
+
     def save_question(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         qid = payload.get("id")
         question = str(payload.get("question") or payload.get("title") or "").strip()
@@ -44,6 +71,8 @@ class QuestionRepo(BaseRepo):
         importance = max(0, min(5, int(payload.get("importance") or 0)))
         mastery = clamp_mastery(payload.get("mastery") or 0)
         difficulty = max(0, min(5, int(payload.get("difficulty") or 0)))
+        norm_q = normalize_for_match(question)
+        norm_opts = normalize_for_match(options)
 
         with self._write() as conn:
             fid, fname = resolve_folder_name(conn, int(payload.get("folderId") or 0))
@@ -55,29 +84,61 @@ class QuestionRepo(BaseRepo):
                 conn.execute(
                     """
                     UPDATE AIResponses
-                    SET Question = ?, Options = ?, QuestionType = ?, Answer = ?,
+                    SET Question = ?, NormQuestion = ?, Options = ?, QuestionType = ?, Answer = ?,
                         Explanation = ?, ModelName = ?, FolderId = ?, FolderName = ?,
                         IsAi = ?, IsPendingCorrection = ?, Importance = ?, Mastery = ?, Difficulty = ?
                     WHERE Id = ?
                     """,
                     (
-                        question, options, qtype, answer, explanation, model_name,
+                        question, norm_q, options, qtype, answer, explanation, model_name,
                         fid, fname, is_ai, is_pending, importance, mastery, difficulty, qid_int,
                     ),
                 )
                 row = conn.execute("SELECT * FROM AIResponses WHERE Id = ?", (qid_int,)).fetchone()
                 return row_to_question(row)
 
+            # Unified dedup path shared with upsert_cached_answer via NormQuestion index
+            dup = self._find_duplicate_row(conn, norm_q, norm_opts)
+            if dup is not None:
+                dup_id = int(dup["Id"])
+                conn.execute(
+                    """
+                    UPDATE AIResponses
+                    SET Question = ?, NormQuestion = ?, Options = ?,
+                        QuestionType = CASE WHEN ? != '' THEN ? ELSE QuestionType END,
+                        Answer = ?,
+                        Explanation = CASE WHEN ? != '' THEN ? ELSE Explanation END,
+                        ModelName = CASE WHEN ? != '' THEN ? ELSE ModelName END,
+                        FolderId = ?, FolderName = ?,
+                        IsAi = ?, IsPendingCorrection = ?,
+                        Importance = ?, Mastery = ?, Difficulty = ?
+                    WHERE Id = ?
+                    """,
+                    (
+                        question, norm_q, options,
+                        qtype, qtype,
+                        answer,
+                        explanation, explanation,
+                        model_name, model_name,
+                        fid, fname,
+                        is_ai, is_pending,
+                        importance, mastery, difficulty,
+                        dup_id,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM AIResponses WHERE Id = ?", (dup_id,)).fetchone()
+                return row_to_question(row)
+
             cur = conn.execute(
                 """
                 INSERT INTO AIResponses (
-                  Question, Options, QuestionType, Answer, Explanation, ModelName,
+                  Question, NormQuestion, Options, QuestionType, Answer, Explanation, ModelName,
                   CreateTime, FolderId, FolderName, IsAi, IsPendingCorrection,
                   Importance, Mastery, Difficulty
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    question, options, qtype, answer, explanation, model_name,
+                    question, norm_q, options, qtype, answer, explanation, model_name,
                     utc_now_iso(), fid, fname, is_ai, is_pending, importance, mastery, difficulty,
                 ),
             )
@@ -104,24 +165,21 @@ class QuestionRepo(BaseRepo):
         norm_q = normalize_for_match(cleaned_q)
         norm_opts = normalize_for_match(opts_str)
         with self._write() as conn:
-            existing_rows = conn.execute(
-                "SELECT * FROM AIResponses WHERE Question = ? ORDER BY Id DESC LIMIT 10",
-                (cleaned_q,),
-            ).fetchall()
-            for r in existing_rows:
-                if normalize_for_match(r["Question"]) == norm_q and normalize_for_match(r["Options"] or "") == norm_opts:
-                    conn.execute(
-                        """
-                        UPDATE AIResponses
-                        SET Answer = ?, Explanation = CASE WHEN ? != '' THEN ? ELSE Explanation END,
-                            ModelName = CASE WHEN ? != '' THEN ? ELSE ModelName END,
-                            IsPendingCorrection = 0
-                        WHERE Id = ?
-                        """,
-                        (cleaned_a, explanation, explanation, model_name, model_name, int(r["Id"])),
-                    )
-                    updated = conn.execute("SELECT * FROM AIResponses WHERE Id = ?", (int(r["Id"]),)).fetchone()
-                    return row_to_question(updated)
+            dup = self._find_duplicate_row(conn, norm_q, norm_opts)
+            if dup is not None:
+                dup_id = int(dup["Id"])
+                conn.execute(
+                    """
+                    UPDATE AIResponses
+                    SET Answer = ?, Explanation = CASE WHEN ? != '' THEN ? ELSE Explanation END,
+                        ModelName = CASE WHEN ? != '' THEN ? ELSE ModelName END,
+                        IsPendingCorrection = 0
+                    WHERE Id = ?
+                    """,
+                    (cleaned_a, explanation, explanation, model_name, model_name, dup_id),
+                )
+                updated = conn.execute("SELECT * FROM AIResponses WHERE Id = ?", (dup_id,)).fetchone()
+                return row_to_question(updated)
 
             return self.save_question(
                 {
@@ -151,32 +209,73 @@ class QuestionRepo(BaseRepo):
         clauses: List[str] = []
         params: List[Any] = []
         if folder_id is not None and folder_id >= 0:
-            clauses.append("FolderId = ?")
+            clauses.append("q.FolderId = ?")
             params.append(int(folder_id))
         kw = str(keyword or "").strip()
-        if kw:
-            clauses.append("(Question LIKE ? OR Answer LIKE ? OR Options LIKE ? OR Explanation LIKE ?)")
+        use_fts = bool(kw and len(kw) >= 3 and self._use_fts5())
+        if kw and not use_fts:
+            clauses.append("(q.Question LIKE ? OR q.Answer LIKE ? OR q.Options LIKE ? OR q.Explanation LIKE ?)")
             like = f"%{kw}%"
             params.extend([like, like, like, like])
         qt = str(question_type or "").strip()
         if qt and qt != "all":
-            clauses.append("QuestionType = ?")
+            clauses.append("q.QuestionType = ?")
             params.append(qt)
         if source == "ai":
-            clauses.append("IsAi = 1")
+            clauses.append("q.IsAi = 1")
         elif source == "manual":
-            clauses.append("IsAi = 0")
+            clauses.append("q.IsAi = 0")
         if pending_only:
-            clauses.append("IsPendingCorrection = 1")
+            clauses.append("q.IsPendingCorrection = 1")
 
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         limit = max(1, min(200, int(page_size or 50)))
         offset = max(0, (max(1, int(page or 1)) - 1) * limit)
 
         with self._read() as conn:
-            total = int(conn.execute(f"SELECT COUNT(1) FROM AIResponses {where}", params).fetchone()[0])
+            if use_fts:
+                fts_query = _fts5_quote(kw)
+                fts_clauses = ["AIResponsesFts MATCH ?", *clauses]
+                fts_params = [fts_query, *params]
+                where = f"WHERE {' AND '.join(fts_clauses)}"
+                try:
+                    total = int(
+                        conn.execute(
+                            f"""
+                            SELECT COUNT(1)
+                            FROM AIResponses q
+                            JOIN AIResponsesFts ON AIResponsesFts.rowid = q.Id
+                            {where}
+                            """,
+                            fts_params,
+                        ).fetchone()[0]
+                    )
+                    rows = conn.execute(
+                        f"""
+                        SELECT q.*
+                        FROM AIResponses q
+                        JOIN AIResponsesFts ON AIResponsesFts.rowid = q.Id
+                        {where}
+                        ORDER BY q.Id DESC
+                        LIMIT ? OFFSET ?
+                        """,
+                        [*fts_params, limit, offset],
+                    ).fetchall()
+                    return {
+                        "items": [row_to_question(r) for r in rows],
+                        "total": total,
+                        "page": max(1, int(page or 1)),
+                        "pageSize": limit,
+                    }
+                except sqlite3.Error as exc:
+                    logger.debug("FTS5 检索回退 LIKE: {}", redact(exc))
+                    clauses.append("(q.Question LIKE ? OR q.Answer LIKE ? OR q.Options LIKE ? OR q.Explanation LIKE ?)")
+                    like = f"%{kw}%"
+                    params.extend([like, like, like, like])
+
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            total = int(conn.execute(f"SELECT COUNT(1) FROM AIResponses q {where}", params).fetchone()[0])
             rows = conn.execute(
-                f"SELECT * FROM AIResponses {where} ORDER BY Id DESC LIMIT ? OFFSET ?",
+                f"SELECT q.* FROM AIResponses q {where} ORDER BY q.Id DESC LIMIT ? OFFSET ?",
                 [*params, limit, offset],
             ).fetchall()
             return {
@@ -260,30 +359,19 @@ class QuestionRepo(BaseRepo):
         norm_type = _normalize_question_type_for_match(question_type)
 
         with self._read() as conn:
-            # Fast exact text match first
+            # Indexed O(log N) normalized lookup via (NormQuestion, IsPendingCorrection, Id DESC)
             rows = conn.execute(
-                "SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 AND Question = ? ORDER BY Id DESC LIMIT 20",
-                (cleaned_q,),
+                """
+                SELECT * FROM AIResponses
+                WHERE NormQuestion = ? AND IsPendingCorrection = 0
+                ORDER BY Id DESC
+                LIMIT 20
+                """,
+                (norm_q,),
             ).fetchall()
-            if not rows:
-                # Fallback token-filtered scan for normalized match (punctuation/whitespace differences)
-                tokens = _tokenize_for_recall(cleaned_q)
-                if tokens:
-                    clauses = " OR ".join("Question LIKE ?" for _ in tokens[:4])
-                    params = [f"%{t}%" for t in tokens[:4]]
-                    rows = conn.execute(
-                        f"SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 AND ({clauses}) ORDER BY Id DESC LIMIT 120",
-                        params,
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 ORDER BY Id DESC LIMIT 200"
-                    ).fetchall()
 
         best: Optional[Dict[str, Any]] = None
         for r in rows:
-            if normalize_for_match(r["Question"]) != norm_q:
-                continue
             r_opts = normalize_for_match(r["Options"] or "")
             r_type = _normalize_question_type_for_match(r["QuestionType"])
             if norm_type and r_type and r_type != norm_type:
@@ -309,25 +397,46 @@ class QuestionRepo(BaseRepo):
             return []
         norm_type = _normalize_question_type_for_match(question_type)
         tokens = _tokenize_for_recall(cleaned_q)
+        fts_tokens = [t for t in tokens if len(t) >= 3][:6]
         with self._read() as conn:
-            if tokens:
-                clauses = " OR ".join("Question LIKE ?" for _ in tokens[:6])
-                params = [f"%{t}%" for t in tokens[:6]]
-                rows = conn.execute(
-                    f"SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 AND ({clauses}) ORDER BY Id DESC LIMIT 150",
-                    params,
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 ORDER BY Id DESC LIMIT 150"
-                ).fetchall()
+            rows = None
+            if fts_tokens and self._use_fts5():
+                fts_expr = " OR ".join(f"Question:{_fts5_quote(t)}" for t in fts_tokens)
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT q.*
+                        FROM AIResponses q
+                        JOIN AIResponsesFts ON AIResponsesFts.rowid = q.Id
+                        WHERE AIResponsesFts MATCH ? AND q.IsPendingCorrection = 0
+                        ORDER BY q.Id DESC
+                        LIMIT 150
+                        """,
+                        (fts_expr,),
+                    ).fetchall()
+                except sqlite3.Error as exc:
+                    logger.debug("FTS5 相似题召回回退 LIKE: {}", redact(exc))
+                    rows = None
+
+            if rows is None:
+                if tokens:
+                    clauses = " OR ".join("Question LIKE ?" for _ in tokens[:6])
+                    params = [f"%{t}%" for t in tokens[:6]]
+                    rows = conn.execute(
+                        f"SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 AND ({clauses}) ORDER BY Id DESC LIMIT 150",
+                        params,
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM AIResponses WHERE IsPendingCorrection = 0 ORDER BY Id DESC LIMIT 150"
+                    ).fetchall()
 
         scored: List[Tuple[float, Dict[str, Any]]] = []
         for r in rows:
             r_type = _normalize_question_type_for_match(r["QuestionType"])
             if norm_type and r_type and r_type != norm_type:
                 continue
-            r_norm = normalize_for_match(r["Question"])
+            r_norm = str(r["NormQuestion"] or "") or normalize_for_match(r["Question"])
             if not r_norm:
                 continue
             ratio = SequenceMatcher(None, norm_q, r_norm).ratio()
@@ -390,20 +499,97 @@ class QuestionRepo(BaseRepo):
 
         imported = 0
         skipped = 0
+        if not items:
+            return {"imported": 0, "skipped": 0, "totalParsed": 0}
+
+        prepared: List[Dict[str, Any]] = []
+        norm_keys: List[str] = []
+        seen_norms = set()
         for item in items:
-            try:
-                self.upsert_cached_answer(
-                    question=item["question"],
-                    options=item["options"],
-                    question_type=item["questionType"],
-                    answer=item["answer"],
-                    explanation=item["explanation"],
-                    folder_id=folder_id,
-                    is_ai=item["isAi"],
-                )
-                imported += 1
-            except Exception:
+            cleaned_q = normalize_question_text(item["question"])
+            cleaned_a = str(item["answer"] or "").strip()
+            if not cleaned_q or not cleaned_a:
                 skipped += 1
+                continue
+            opts_str = _normalize_options_str(item["options"])
+            norm_q = normalize_for_match(cleaned_q)
+            norm_opts = normalize_for_match(opts_str)
+            if norm_q and norm_q not in seen_norms:
+                seen_norms.add(norm_q)
+                norm_keys.append(norm_q)
+            prepared.append(
+                {
+                    "question": cleaned_q,
+                    "norm_q": norm_q,
+                    "options": opts_str,
+                    "norm_opts": norm_opts,
+                    "questionType": item["questionType"],
+                    "answer": cleaned_a,
+                    "explanation": item["explanation"],
+                    "isAi": 1 if item["isAi"] else 0,
+                }
+            )
+
+        now_iso = utc_now_iso()
+        with self._write() as conn:
+            fid, fname = resolve_folder_name(conn, int(folder_id or 0))
+            existing_map: Dict[Tuple[str, str], int] = {}
+            chunk_size = 500
+            for start in range(0, len(norm_keys), chunk_size):
+                chunk = norm_keys[start : start + chunk_size]
+                ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT Id, NormQuestion, Options FROM AIResponses WHERE NormQuestion IN ({ph}) ORDER BY Id DESC",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    key = (str(r["NormQuestion"] or ""), normalize_for_match(r["Options"] or ""))
+                    if key not in existing_map:
+                        existing_map[key] = int(r["Id"])
+
+            for item in prepared:
+                key = (item["norm_q"], item["norm_opts"])
+                try:
+                    existing_id = existing_map.get(key) if item["norm_q"] else None
+                    if existing_id is not None:
+                        conn.execute(
+                            """
+                            UPDATE AIResponses
+                            SET Answer = ?,
+                                Explanation = CASE WHEN ? != '' THEN ? ELSE Explanation END,
+                                IsPendingCorrection = 0
+                            WHERE Id = ?
+                            """,
+                            (item["answer"], item["explanation"], item["explanation"], existing_id),
+                        )
+                    else:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO AIResponses (
+                              Question, NormQuestion, Options, QuestionType, Answer, Explanation, ModelName,
+                              CreateTime, FolderId, FolderName, IsAi, IsPendingCorrection,
+                              Importance, Mastery, Difficulty
+                            ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 0, 0, 0, 0)
+                            """,
+                            (
+                                item["question"],
+                                item["norm_q"],
+                                item["options"],
+                                item["questionType"],
+                                item["answer"],
+                                item["explanation"],
+                                now_iso,
+                                fid,
+                                fname,
+                                item["isAi"],
+                            ),
+                        )
+                        if item["norm_q"]:
+                            existing_map[key] = int(cur.lastrowid)
+                    imported += 1
+                except Exception as exc:
+                    logger.debug("批量导入跳过单条题目: {}", redact(exc))
+                    skipped += 1
         return {"imported": imported, "skipped": skipped, "totalParsed": len(items)}
 
     def export_questions(self, *, fmt: str = "json", folder_id: Optional[int] = None) -> Dict[str, Any]:
@@ -457,9 +643,7 @@ class QuestionRepo(BaseRepo):
             clauses.append("q.QuestionType = ?")
             params.append(qt)
         if mode == "wrong":
-            clauses.append(
-                "(q.IsPendingCorrection = 1 OR EXISTS (SELECT 1 FROM QuestionPracticeHistory h WHERE h.QuestionId = q.Id AND h.IsCorrect = 0))"
-            )
+            clauses.append("(q.IsPendingCorrection = 1 OR COALESCE(ps.wrong_count, 0) > 0)")
         elif mode == "unmastered":
             clauses.append("q.Mastery < 3")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -473,9 +657,16 @@ class QuestionRepo(BaseRepo):
             rows = conn.execute(
                 f"""
                 SELECT q.*,
-                       (SELECT COUNT(1) FROM QuestionPracticeHistory h WHERE h.QuestionId = q.Id) AS practice_count,
-                       (SELECT COUNT(1) FROM QuestionPracticeHistory h WHERE h.QuestionId = q.Id AND h.IsCorrect = 0) AS wrong_count
+                       COALESCE(ps.practice_count, 0) AS practice_count,
+                       COALESCE(ps.wrong_count, 0) AS wrong_count
                 FROM AIResponses q
+                LEFT JOIN (
+                    SELECT QuestionId,
+                           COUNT(1) AS practice_count,
+                           SUM(CASE WHEN IsCorrect = 0 THEN 1 ELSE 0 END) AS wrong_count
+                    FROM QuestionPracticeHistory
+                    GROUP BY QuestionId
+                ) ps ON ps.QuestionId = q.Id
                 {where}
                 {order}
                 LIMIT ?

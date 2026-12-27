@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from api.ai.forgetting import utc_now_iso
 from api.ai.tools.registry import ToolContext, ToolRegistry, ToolSpec, coerce_bool, coerce_int
 
 
@@ -17,33 +16,7 @@ def _handle_get_study_overview(args: Dict[str, Any], ctx: ToolContext) -> Tuple[
     ]
     subjects = ctx.db.list_subjects() or []
     practice = ctx.db.list_practice_history(limit=10)
-    now_iso = utc_now_iso()
-    due_nodes: List[Dict[str, Any]] = []
-    for subj in subjects[:12]:
-        try:
-            g = ctx.db.get_study_graph(int(subj["id"]))
-            for n in g.get("nodes") or []:
-                ret = float(n.get("retention", 1.0))
-                due_at = n.get("nextReviewDue")
-                is_due = (
-                    (ret < 0.75)
-                    or (bool(due_at) and str(due_at) <= now_iso)
-                    or int(n.get("mastery", 0)) == 0
-                )
-                if is_due:
-                    due_nodes.append({
-                        "nodeId": n["id"],
-                        "subjectId": subj["id"],
-                        "subjectName": subj["name"],
-                        "name": n["name"],
-                        "mastery": n["mastery"],
-                        "retentionPct": int(round(ret * 100)),
-                        "nextReviewDue": due_at,
-                        "questionCount": len(n.get("questions") or []),
-                    })
-        except Exception:
-            continue
-    due_nodes.sort(key=lambda item: (item["retentionPct"], item["mastery"]))
+    due_nodes = ctx.db.list_due_nodes(subject_limit=12, limit=15)
     return {
         "ok": True,
         "stats": stats,
@@ -53,7 +26,7 @@ def _handle_get_study_overview(args: Dict[str, Any], ctx: ToolContext) -> Tuple[
             {"id": s["id"], "name": s["name"], "nodeCount": s.get("nodeCount", 0)}
             for s in subjects[:20]
         ],
-        "dueNodes": due_nodes[:15],
+        "dueNodes": due_nodes,
     }, effects
 
 

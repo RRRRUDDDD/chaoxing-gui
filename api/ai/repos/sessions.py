@@ -11,13 +11,7 @@ from api.ai.repos.base import BaseRepo
 _MAX_SESSION_MESSAGES = 120
 
 
-def _row_to_session(r: Any) -> Dict[str, Any]:
-    try:
-        msgs = json.loads(r["MessagesJson"] or "[]")
-        if not isinstance(msgs, list):
-            msgs = []
-    except Exception:
-        msgs = []
+def _row_to_session(r: Any, *, include_messages: bool = True) -> Dict[str, Any]:
     summary = ""
     try:
         summary = str(r["Summary"] or "")
@@ -28,15 +22,29 @@ def _row_to_session(r: Any) -> Dict[str, Any]:
         summary_cursor = max(0, int(r["SummaryCursor"] or 0))
     except (KeyError, IndexError, TypeError, ValueError):
         summary_cursor = 0
-    return {
+    entry: Dict[str, Any] = {
         "id": r["Id"],
         "title": r["Title"],
-        "messages": msgs,
         "summary": summary,
         "summaryCursor": summary_cursor,
         "updatedAt": r["UpdatedAt"],
         "createTime": r["CreateTime"],
     }
+    if include_messages:
+        try:
+            msgs = json.loads(r["MessagesJson"] or "[]")
+            if not isinstance(msgs, list):
+                msgs = []
+        except Exception:
+            msgs = []
+        entry["messages"] = msgs
+        entry["messageCount"] = len(msgs)
+    else:
+        try:
+            entry["messageCount"] = int(r["MessageCount"] or 0)
+        except (KeyError, IndexError, TypeError, ValueError):
+            entry["messageCount"] = 0
+    return entry
 
 
 class SessionRepo(BaseRepo):
@@ -49,10 +57,23 @@ class SessionRepo(BaseRepo):
                 conn.execute("ALTER TABLE AgentSessions ADD COLUMN SummaryCursor INTEGER NOT NULL DEFAULT 0")
         self._summary_cursor_migrated = True
 
-    def list_agent_sessions(self) -> List[Dict[str, Any]]:
+    def list_agent_sessions(self, *, include_messages: bool = False) -> List[Dict[str, Any]]:
         with self._read() as conn:
-            rows = conn.execute("SELECT * FROM AgentSessions ORDER BY UpdatedAt DESC LIMIT 50").fetchall()
-            return [_row_to_session(r) for r in rows]
+            if include_messages:
+                rows = conn.execute(
+                    "SELECT * FROM AgentSessions ORDER BY UpdatedAt DESC LIMIT 50"
+                ).fetchall()
+                return [_row_to_session(r, include_messages=True) for r in rows]
+            rows = conn.execute(
+                """
+                SELECT Id, Title, Summary, SummaryCursor, UpdatedAt, CreateTime,
+                       COALESCE(json_array_length(MessagesJson), 0) AS MessageCount
+                FROM AgentSessions
+                ORDER BY UpdatedAt DESC
+                LIMIT 50
+                """
+            ).fetchall()
+            return [_row_to_session(r, include_messages=False) for r in rows]
 
     def create_agent_session(self, title: str = "新对话") -> Dict[str, Any]:
         self._ensure_summary_cursor_column()
@@ -115,23 +136,35 @@ class SessionRepo(BaseRepo):
         return sess
 
     def delete_agent_message(self, session_id: str, index: int) -> Dict[str, Any]:
-        sess = self.get_agent_session(session_id)
-        if not sess:
-            raise ValueError("对话会话不存在")
-        msgs = list(sess.get("messages") or [])
+        self._ensure_summary_cursor_column()
+        sid = str(session_id)
         idx = int(index)
-        if idx < 0 or idx >= len(msgs):
-            raise ValueError("消息索引越界")
-        # If deleting a user message that has a direct assistant reply right after it, remove the Q&A pair together
-        if msgs[idx].get("role") == "user" and idx + 1 < len(msgs) and msgs[idx + 1].get("role") == "assistant":
-            removed = 2
-            del msgs[idx : idx + 2]
-        else:
-            removed = 1
-            del msgs[idx]
-        cur_cursor = int(sess.get("summaryCursor") or 0)
-        new_cursor = max(0, cur_cursor - removed) if idx < cur_cursor else min(cur_cursor, len(msgs))
-        return self.update_agent_session(session_id, msgs, summary_cursor=new_cursor)
+        with self._write() as conn:
+            row = conn.execute("SELECT * FROM AgentSessions WHERE Id = ?", (sid,)).fetchone()
+            if not row:
+                raise ValueError("对话会话不存在")
+            sess = _row_to_session(row, include_messages=True)
+            msgs = list(sess.get("messages") or [])
+            if idx < 0 or idx >= len(msgs):
+                raise ValueError("消息索引越界")
+            # If deleting a user message that has a direct assistant reply right after it, remove the Q&A pair together
+            if msgs[idx].get("role") == "user" and idx + 1 < len(msgs) and msgs[idx + 1].get("role") == "assistant":
+                removed = 2
+                del msgs[idx : idx + 2]
+            else:
+                removed = 1
+                del msgs[idx]
+            cur_cursor = int(sess.get("summaryCursor") or 0)
+            new_cursor = max(0, cur_cursor - removed) if idx < cur_cursor else min(cur_cursor, len(msgs))
+            now = utc_now_iso()
+            trimmed = msgs[-_MAX_SESSION_MESSAGES:]
+            adjusted_cursor = max(0, min(len(trimmed), new_cursor))
+            conn.execute(
+                "UPDATE AgentSessions SET MessagesJson = ?, SummaryCursor = ?, UpdatedAt = ? WHERE Id = ?",
+                (json.dumps(trimmed, ensure_ascii=False), adjusted_cursor, now, sid),
+            )
+            updated = conn.execute("SELECT * FROM AgentSessions WHERE Id = ?", (sid,)).fetchone()
+            return _row_to_session(updated, include_messages=True)
 
     def rename_agent_session(self, session_id: str, title: str) -> Dict[str, Any]:
         cleaned = str(title or "").strip()[:80]

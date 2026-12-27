@@ -1396,6 +1396,52 @@ class TestAISubsystem(unittest.TestCase):
         self.assertEqual(cleared["summaryCursor"], 0)
         self.assertEqual(cleared["summary"], "")
 
+        # agent.sessions.list supports lightweight metadata mode & agent.sessions.get lazy-loads full session
+        r_meta = client.post("/api/ai/rpc", json={"action": "agent.sessions.list", "params": {"includeMessages": False}})
+        self.assertEqual(r_meta.status_code, 200)
+        meta_items = r_meta.get_json()["data"]["items"]
+        self.assertEqual(len(meta_items), 1)
+        self.assertNotIn("messages", meta_items[0])
+        self.assertEqual(meta_items[0]["messageCount"], 0)
+
+        r_full = client.post("/api/ai/rpc", json={"action": "agent.sessions.list", "params": {}})
+        self.assertEqual(r_full.status_code, 200)
+        self.assertIn("messages", r_full.get_json()["data"]["items"][0])
+
+        r_get = client.post("/api/ai/rpc", json={"action": "agent.sessions.get", "params": {"id": sess["id"]}})
+        self.assertEqual(r_get.status_code, 200)
+        self.assertEqual(r_get.get_json()["data"]["id"], sess["id"])
+        self.assertIn("messages", r_get.get_json()["data"])
+
+    def test_generate_study_graph_rolls_back_atomically_on_persistence_failure(self):
+        cfg = self.cfg.load()
+        cfg["platforms"][0]["apiKey"] = "sk-test-key"
+        cfg["selectedTextModels"] = ["deepseek/deepseek-flash"]
+        self.cfg.save(cfg)
+
+        subj = self.db.save_subject(name="原子图谱测试")
+        graph_json = json.dumps(
+            {
+                "nodes": [
+                    {"key": "k1", "name": "节点一", "summary": "一", "parentKey": None},
+                    {"key": "k2", "name": "节点二", "summary": "二", "parentKey": "k1"},
+                ],
+                "edges": [{"fromKey": "k1", "toKey": "k2", "relation": "包含"}],
+            },
+            ensure_ascii=False,
+        )
+        with (
+            patch("api.ai.study_ai.call_model", return_value=ModelCallResult(content=graph_json, model_name="DeepSeek")),
+            patch.object(self.db, "save_graph_edge", side_effect=RuntimeError("simulated edge failure")),
+        ):
+            with self.assertRaises(RuntimeError):
+                generate_study_graph_with_ai(self.db, self.cfg, subject_id=subj["id"])
+
+        # Entire graph write rolled back: zero partial orphan nodes left behind
+        after = self.db.get_study_graph(subj["id"])
+        self.assertEqual(after["nodes"], [])
+        self.assertEqual(after["edges"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

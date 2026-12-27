@@ -1,6 +1,7 @@
 """Shared provider-scoped 429 rate-limit cooldown and adaptive serial degradation."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -16,6 +17,8 @@ MAX_RATE_LIMIT_RETRIES = 3
 MAX_RETRY_AFTER_SECONDS = 120.0
 DEFAULT_RECOVERY_SUCCESS_COUNT = 5
 DEFAULT_RECOVERY_WINDOW_SECONDS = 60.0
+DEFAULT_REGISTRY_MAX_ENTRIES = 128
+DEFAULT_REGISTRY_TTL_SECONDS = 3600.0
 
 
 def parse_retry_after(
@@ -291,20 +294,50 @@ def key_for_platform(platform: Dict[str, Any]) -> str:
 
 
 class ProviderRateLimiterRegistry:
-    """Thread-safe registry mapping provider keys to ProviderRateLimiter instances."""
+    """Thread-safe LRU + TTL bounded registry mapping provider keys to ProviderRateLimiter instances."""
 
-    def __init__(self, default_concurrency: int = 5) -> None:
+    def __init__(
+        self,
+        default_concurrency: int = 5,
+        *,
+        max_entries: int = DEFAULT_REGISTRY_MAX_ENTRIES,
+        entry_ttl_seconds: float = DEFAULT_REGISTRY_TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._default_concurrency = max(1, int(default_concurrency))
+        self._max_entries = max(1, int(max_entries))
+        self._entry_ttl_seconds = max(1.0, float(entry_ttl_seconds))
+        self._clock = clock
         self._lock = threading.Lock()
-        self._limiters: Dict[str, ProviderRateLimiter] = {}
+        self._limiters: "OrderedDict[str, ProviderRateLimiter]" = OrderedDict()
+        self._last_used: Dict[str, float] = {}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [
+            k
+            for k, ts in list(self._last_used.items())
+            if (now - ts) > self._entry_ttl_seconds
+        ]
+        for k in expired:
+            self._limiters.pop(k, None)
+            self._last_used.pop(k, None)
+        while len(self._limiters) > self._max_entries:
+            evicted_key, _ = self._limiters.popitem(last=False)
+            self._last_used.pop(evicted_key, None)
 
     def get(self, key: str, *, concurrency: Optional[int] = None) -> ProviderRateLimiter:
         norm = str(key or "platform:default").strip().lower()
+        now = self._clock()
         with self._lock:
+            self._prune_locked(now)
             limiter = self._limiters.get(norm)
             if limiter is None:
                 limiter = ProviderRateLimiter(concurrency or self._default_concurrency)
                 self._limiters[norm] = limiter
+            else:
+                self._limiters.move_to_end(norm)
+            self._last_used[norm] = now
+            self._prune_locked(now)
             return limiter
 
     def get_for_platform(

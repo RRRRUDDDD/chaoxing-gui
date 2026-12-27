@@ -7,8 +7,10 @@ from typing import Optional
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB
 from api.ai.engine import AIEngine
+from api.ai.llm import close_llm_http_sessions
 from api.ai.ocs_server import LocalOcsServer
 from api.ai.routes import create_ai_blueprint
+from api.ai.search import close_search_http_sessions
 
 _lock = threading.RLock()
 _db: Optional[AIDB] = None
@@ -62,6 +64,8 @@ def shutdown_ai_runtime() -> None:
             _server.stop()
         if _db is not None:
             _db.close()
+    close_llm_http_sessions()
+    close_search_http_sessions()
 
 
 def ai_blueprint(get_chaoxing_bridge=None):

@@ -309,6 +309,16 @@ def _handle_questions_import(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, A
     )
 
 
+def _handle_agent_session_get(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
+    sid = str(p.get("id") or "").strip()
+    if not sid:
+        raise ValueError("缺少会话 id")
+    sess = ctx.db.get_agent_session(sid)
+    if not sess:
+        raise ValueError("对话会话不存在")
+    return sess
+
+
 def _handle_agent_chat(ctx: _RpcContext, p: Dict[str, Any]) -> Dict[str, Any]:
     return chat_with_tutor(
         ctx.db,
@@ -440,7 +450,10 @@ RPC_HANDLERS: Dict[str, RpcHandler] = {
     ),
 
     # AI Tutor Agent Chat
-    "agent.sessions.list": lambda c, _p: {"items": c.db.list_agent_sessions()},
+    "agent.sessions.list": lambda c, p: {
+        "items": c.db.list_agent_sessions(include_messages=p.get("includeMessages", True) is not False)
+    },
+    "agent.sessions.get": _handle_agent_session_get,
     "agent.sessions.create": lambda c, p: c.db.create_agent_session(str(p.get("title") or "新对话")),
     "agent.sessions.rename": lambda c, p: c.db.rename_agent_session(str(p["id"]), str(p.get("title") or "")),
     "agent.sessions.deleteMessage": lambda c, p: c.db.delete_agent_message(str(p["id"]), int(p["index"])),

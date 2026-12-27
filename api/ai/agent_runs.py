@@ -14,6 +14,8 @@ from api.ai.agent_tools import MAX_AGENT_STEPS, AgentRunCancelled
 
 _RUN_TTL_S = 600.0
 _MAX_RUNS = 60
+_MAX_CONCURRENT_RUNS = 8
+_MAX_RUNNING_TTL_S = 900.0
 _DEFAULT_APPROVAL_TIMEOUT_S = 120.0
 
 
@@ -208,13 +210,40 @@ class _AgentRunState:
 
 
 class AgentRunManager:
-    def __init__(self, *, approval_timeout: float = _DEFAULT_APPROVAL_TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        *,
+        approval_timeout: float = _DEFAULT_APPROVAL_TIMEOUT_S,
+        max_concurrent_runs: int = _MAX_CONCURRENT_RUNS,
+        max_running_ttl: float = _MAX_RUNNING_TTL_S,
+    ) -> None:
         self._lock = threading.Lock()
         self._runs: Dict[str, _AgentRunState] = {}
         self._approval_timeout = approval_timeout
+        self._max_concurrent_runs = max(1, int(max_concurrent_runs))
+        self._max_running_ttl = max(0.05, float(max_running_ttl))
 
-    def _prune_locked(self) -> None:
+    def _reap_stale_running_locked(self, now: float) -> List[threading.Event]:
+        events_to_wake: List[threading.Event] = []
+        for state in self._runs.values():
+            ev_to_wake: Optional[threading.Event] = None
+            with state.lock:
+                if state.status == "running" and (now - state.started_at) > self._max_running_ttl:
+                    state.cancel_event.set()
+                    state.status = "error"
+                    state.phase = "error"
+                    state.error = "Agent 执行超时，系统已自动终止挂起任务"
+                    state.active_tools = []
+                    state.pending_approval = None
+                    state.finished_at = now
+                    ev_to_wake = state._approval_event
+            if ev_to_wake is not None:
+                events_to_wake.append(ev_to_wake)
+        return events_to_wake
+
+    def _prune_locked(self) -> List[threading.Event]:
         now = time.monotonic()
+        events_to_wake = self._reap_stale_running_locked(now)
         expired = [
             rid for rid, r in self._runs.items()
             if r.finished_at is not None and (now - r.finished_at) > _RUN_TTL_S
@@ -228,13 +257,29 @@ class AgentRunManager:
             )
             for rid, _ in finished_sorted[: len(self._runs) - _MAX_RUNS]:
                 self._runs.pop(rid, None)
+        return events_to_wake
+
+    def _active_running_count_locked(self) -> int:
+        count = 0
+        for r in self._runs.values():
+            with r.lock:
+                if r.status == "running":
+                    count += 1
+        return count
 
     def start_run(self, runner: Callable[..., Dict[str, Any]]) -> Dict[str, Any]:
         run_id = uuid.uuid4().hex[:16]
         state = _AgentRunState(run_id, approval_timeout=self._approval_timeout)
+        events_to_wake: List[threading.Event] = []
         with self._lock:
-            self._prune_locked()
+            events_to_wake = self._prune_locked()
+            if self._active_running_count_locked() >= self._max_concurrent_runs:
+                for ev in events_to_wake:
+                    ev.set()
+                raise ValueError(f"当前运行中的 AI 对话任务已达上限（{self._max_concurrent_runs}），请等待或取消部分任务后再试")
             self._runs[run_id] = state
+        for ev in events_to_wake:
+            ev.set()
 
         def _worker() -> None:
             try:
@@ -286,8 +331,12 @@ class AgentRunManager:
         reasoning_offset: Optional[int] = None,
     ) -> Dict[str, Any]:
         rid = str(run_id or "").strip()
+        events_to_wake: List[threading.Event] = []
         with self._lock:
+            events_to_wake = self._reap_stale_running_locked(time.monotonic())
             state = self._runs.get(rid)
+        for ev in events_to_wake:
+            ev.set()
         if state is None:
             raise ValueError("Agent 运行任务不存在或已过期")
         return state.snapshot(content_offset=content_offset, reasoning_offset=reasoning_offset)

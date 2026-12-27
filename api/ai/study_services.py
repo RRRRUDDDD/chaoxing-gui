@@ -157,52 +157,54 @@ def generate_study_graph_with_ai(
     key_to_id: Dict[str, int] = {}
     created_nodes: List[Dict[str, Any]] = []
 
-    # Pass 1: create nodes
-    for idx, spec in enumerate(nodes_spec[:24]):
-        if not isinstance(spec, dict):
-            continue
-        name = str(spec.get("name") or "").strip()
-        if not name:
-            continue
-        key = str(spec.get("key") or f"n{idx + 1}").strip()
-        saved = db.save_graph_node(
-            {
-                "subjectId": subject_id,
-                "nodeKey": key,
-                "name": name,
-                "summary": str(spec.get("summary") or "").strip(),
-                "sortOrder": idx,
-            }
-        )
-        key_to_id[key] = saved["id"]
-        created_nodes.append(saved)
-        for qid in spec.get("linkedQuestionIds") or []:
-            try:
-                qid_int = int(qid)
-                if qid_int in valid_qids:
-                    db.link_question_node(qid_int, saved["id"])
-            except (TypeError, ValueError):
+    tx_ctx = db._write_tx() if hasattr(db, "_write_tx") else db._connect()
+    with tx_ctx:
+        # Pass 1: create nodes
+        for idx, spec in enumerate(nodes_spec[:24]):
+            if not isinstance(spec, dict):
                 continue
+            name = str(spec.get("name") or "").strip()
+            if not name:
+                continue
+            key = str(spec.get("key") or f"n{idx + 1}").strip()
+            saved = db.save_graph_node(
+                {
+                    "subjectId": subject_id,
+                    "nodeKey": key,
+                    "name": name,
+                    "summary": str(spec.get("summary") or "").strip(),
+                    "sortOrder": idx,
+                }
+            )
+            key_to_id[key] = saved["id"]
+            created_nodes.append(saved)
+            for qid in spec.get("linkedQuestionIds") or []:
+                try:
+                    qid_int = int(qid)
+                    if qid_int in valid_qids:
+                        db.link_question_node(qid_int, saved["id"])
+                except (TypeError, ValueError):
+                    continue
 
-    # Pass 2: wire parentId + edges
-    for spec in nodes_spec[:24]:
-        if not isinstance(spec, dict):
-            continue
-        key = str(spec.get("key") or "").strip()
-        pkey = str(spec.get("parentKey") or "").strip()
-        if key in key_to_id and pkey in key_to_id and key_to_id[key] != key_to_id[pkey]:
-            node_row = next((n for n in created_nodes if n["id"] == key_to_id[key]), None)
-            if node_row:
-                db.save_graph_node({**node_row, "parentId": key_to_id[pkey]})
-            db.save_graph_edge(subject_id, key_to_id[pkey], key_to_id[key], "包含")
+        # Pass 2: wire parentId + edges
+        for spec in nodes_spec[:24]:
+            if not isinstance(spec, dict):
+                continue
+            key = str(spec.get("key") or "").strip()
+            pkey = str(spec.get("parentKey") or "").strip()
+            if key in key_to_id and pkey in key_to_id and key_to_id[key] != key_to_id[pkey]:
+                node_row = next((n for n in created_nodes if n["id"] == key_to_id[key]), None)
+                if node_row:
+                    db.save_graph_node({**node_row, "parentId": key_to_id[pkey]})
+                db.save_graph_edge(subject_id, key_to_id[pkey], key_to_id[key], "包含")
 
-    for edge in edges_spec[:40]:
-        if not isinstance(edge, dict):
-            continue
-        fk = str(edge.get("fromKey") or "").strip()
-        tk = str(edge.get("toKey") or "").strip()
-        if fk in key_to_id and tk in key_to_id and key_to_id[fk] != key_to_id[tk]:
-            db.save_graph_edge(subject_id, key_to_id[fk], key_to_id[tk], str(edge.get("relation") or "").strip())
+        for edge in edges_spec[:40]:
+            if not isinstance(edge, dict):
+                continue
+            fk = str(edge.get("fromKey") or "").strip()
+            tk = str(edge.get("toKey") or "").strip()
+            if fk in key_to_id and tk in key_to_id and key_to_id[fk] != key_to_id[tk]:
+                db.save_graph_edge(subject_id, key_to_id[fk], key_to_id[tk], str(edge.get("relation") or "").strip())
 
     return {
         "graph": db.get_study_graph(subject_id),

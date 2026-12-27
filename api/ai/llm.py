@@ -12,11 +12,13 @@ from dataclasses import dataclass, field
 import ipaddress
 import json
 import re
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from api.logger import logger
 from api.privacy import redact
@@ -25,6 +27,56 @@ from api.ai.rate_limit import (
     ProviderRateLimiter,
     default_rate_limiters,
 )
+
+_LLM_POOL_CONNECTIONS = 16
+_LLM_POOL_MAXSIZE = 32
+_llm_session_local = threading.local()
+_llm_sessions_lock = threading.Lock()
+_llm_sessions_generation = 0
+_llm_sessions_all: List[requests.Session] = []
+
+
+def _create_pooled_session() -> requests.Session:
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=_LLM_POOL_CONNECTIONS, pool_maxsize=_LLM_POOL_MAXSIZE)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    return sess
+
+
+def get_llm_http_session() -> requests.Session:
+    """Return this thread's shared pooled requests.Session for LLM HTTP requests."""
+    gen = _llm_sessions_generation
+    cached_gen = getattr(_llm_session_local, "generation", -1)
+    cached_sess = getattr(_llm_session_local, "session", None)
+    if cached_sess is not None and cached_gen == gen:
+        return cached_sess
+    new_sess = _create_pooled_session()
+    with _llm_sessions_lock:
+        current_gen = _llm_sessions_generation
+        _llm_sessions_all.append(new_sess)
+    _llm_session_local.session = new_sess
+    _llm_session_local.generation = current_gen
+    return new_sess
+
+
+def close_llm_http_sessions() -> int:
+    """Close and discard all pooled LLM HTTP sessions created across threads."""
+    global _llm_sessions_generation
+    with _llm_sessions_lock:
+        _llm_sessions_generation += 1
+        sessions = list(_llm_sessions_all)
+        _llm_sessions_all.clear()
+    _llm_session_local.session = None
+    _llm_session_local.generation = -1
+    closed = 0
+    for sess in sessions:
+        try:
+            sess.close()
+            closed += 1
+        except Exception as exc:
+            logger.debug("关闭 LLM HTTP 连接池 Session 失败: {}", redact(exc))
+    return closed
 
 
 class ModelCallError(RuntimeError):
@@ -819,7 +871,7 @@ def _call_once_stream(
         include_stream_usage=True,
     )
     started = time.monotonic()
-    http = session or requests
+    http = session if session is not None else get_llm_http_session()
     resp = http.post(endpoint, headers=headers, json=payload, timeout=timeout, stream=True, allow_redirects=False)
     _ensure_utf8_encoding(resp)
 
@@ -1170,7 +1222,7 @@ def _call_once(
                 headers[str(k)] = str(v)
 
     started = time.monotonic()
-    http = session or requests
+    http = session if session is not None else get_llm_http_session()
     tool_calls: List[Dict[str, Any]] = []
     allow_local = is_local_platform(platform)
 
@@ -1536,7 +1588,7 @@ def list_ollama_models(
 ) -> List[Dict[str, Any]]:
     """Fetch installed models from a local/self-hosted Ollama `/api/tags` endpoint."""
     endpoint = ollama_tags_url(base_url)
-    http = session or requests
+    http = session if session is not None else get_llm_http_session()
     try:
         resp = http.get(endpoint, timeout=timeout, allow_redirects=False)
         _ensure_utf8_encoding(resp)

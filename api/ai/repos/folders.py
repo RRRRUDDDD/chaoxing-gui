@@ -110,6 +110,20 @@ class FolderRepo(BaseRepo):
                 return
             placeholders = ",".join("?" for _ in to_delete)
             if delete_questions:
+                conn.execute(
+                    f"""
+                    DELETE FROM QuestionKnowledgeNodes
+                    WHERE QuestionId IN (SELECT Id FROM AIResponses WHERE FolderId IN ({placeholders}))
+                    """,
+                    to_delete,
+                )
+                conn.execute(
+                    f"""
+                    DELETE FROM QuestionPracticeHistory
+                    WHERE QuestionId IN (SELECT Id FROM AIResponses WHERE FolderId IN ({placeholders}))
+                    """,
+                    to_delete,
+                )
                 conn.execute(f"DELETE FROM AIResponses WHERE FolderId IN ({placeholders})", to_delete)
             else:
                 conn.execute(
@@ -121,5 +135,13 @@ class FolderRepo(BaseRepo):
     def clear_folder(self, folder_id: int) -> int:
         fid = int(folder_id)
         with self._write() as conn:
+            conn.execute(
+                "DELETE FROM QuestionKnowledgeNodes WHERE QuestionId IN (SELECT Id FROM AIResponses WHERE FolderId = ?)",
+                (fid,),
+            )
+            conn.execute(
+                "DELETE FROM QuestionPracticeHistory WHERE QuestionId IN (SELECT Id FROM AIResponses WHERE FolderId = ?)",
+                (fid,),
+            )
             cur = conn.execute("DELETE FROM AIResponses WHERE FolderId = ?", (fid,))
             return int(cur.rowcount or 0)
