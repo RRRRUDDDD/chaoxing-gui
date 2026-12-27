@@ -1,7 +1,6 @@
 """Regression tests for AI Agent approval fail-closed, tool boundaries, SSRF guards, and redaction."""
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 import unittest

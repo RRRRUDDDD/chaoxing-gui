@@ -14,7 +14,8 @@ class PortableScriptTests(unittest.TestCase):
         self.assertIn('(docs/DEVELOPMENT.md)', readme)
         guide = (ROOT / 'docs' / 'DEVELOPMENT.md').read_text(encoding='utf-8')
         self.assertIn('packaging/clean_and_build_portable.bat', guide)
-        self.assertIn('不含个人数据的独立源码副本', guide)
+        self.assertIn('干净的源码副本', guide)
+        self.assertIn('不要将用户敏感文件拷贝进便携输出目录', guide)
 
     def test_flask_cors_comes_from_requirements_not_an_extra_install(self):
         for relpath in ('packaging/clean_and_build_portable.bat', 'start.bat'):

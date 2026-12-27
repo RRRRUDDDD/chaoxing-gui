@@ -14,8 +14,6 @@ import time
 from api.course_tools import parse_studentstudy_url
 from api.exceptions import LoginError
 from api.fs_policy import (
-    DOWNLOAD_DIR_MAX_LENGTH,
-    WINDOWS_RESERVED_NAMES,
     parse_download_dir,
     reject_links,
 )
