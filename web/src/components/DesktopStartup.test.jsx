@@ -1,9 +1,10 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import DesktopStartup from './DesktopStartup';
+import DesktopStartup, { LAUNCH_EXIT_TIMEOUT_MS } from './DesktopStartup';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { recheckLabel, updateLabels } from '../lib/uiText';
+import { useDesktopUpdate } from '../lib/updateContext';
 
 vi.mock('../lib/desktopBridge', () => ({
   isTauriDesktop: vi.fn(),
@@ -411,5 +412,101 @@ describe('desktop startup', () => {
     fireEvent.click(screen.getByRole('button', { name: updateLabels.openReleasePage }));
     expect(desktopBridge.openReleasePage).toHaveBeenCalledOnce();
     expect(desktopBridge.installUpdate).not.toHaveBeenCalled();
+  });
+
+  it('handles Launched installer handoff and recovers via fallback timeout if host fails to exit', async () => {
+    const sha = 'c'.repeat(64);
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.7.0',
+      notes: '',
+      downloadUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.7.0/setup.exe',
+      size: 8 * 1024 * 1024,
+      sha256: sha,
+      installMode: 'nsis',
+    });
+    const pendingInstall = deferred();
+    desktopBridge.installUpdate.mockReturnValueOnce(pendingInstall.promise);
+
+    function UpdateContextProbe() {
+      const ctx = useDesktopUpdate();
+      return (
+        <div data-testid="update-ctx-probe">
+          {JSON.stringify({
+            status: ctx?.status,
+            stage: ctx?.stage,
+            progress: ctx?.progress,
+            installError: ctx?.installError,
+          })}
+        </div>
+      );
+    }
+
+    render(
+      <DesktopStartup intervalMs={100} readyIntervalMs={60_000}>
+        <UpdateContextProbe />
+      </DesktopStartup>,
+    );
+    await tick();
+    await tick(10);
+
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.action }));
+
+    await act(async () => {
+      progressHandler({ downloaded: 4 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 50, phase: 'downloading' });
+    });
+    expect(JSON.parse(screen.getByTestId('update-ctx-probe').textContent)).toEqual({
+      status: 'installing',
+      stage: 'downloading',
+      progress: { downloaded: 4 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 50, phase: 'downloading' },
+      installError: '',
+    });
+
+    await act(async () => {
+      pendingInstall.resolve({ status: 'launched' });
+    });
+    await tick(10);
+
+    expect(screen.getByText(/校验通过，正在启动 1\.7\.0 安装程序/)).toBeTruthy();
+    const launchBtn = screen.getByRole('button', { name: '正在启动安装程序' });
+    expect(launchBtn.disabled).toBe(true);
+    expect(JSON.parse(screen.getByTestId('update-ctx-probe').textContent)).toEqual({
+      status: 'installing',
+      stage: 'launching',
+      progress: { downloaded: 8 * 1024 * 1024, total: 8 * 1024 * 1024, percent: 100, phase: 'launching' },
+      installError: '',
+    });
+
+    // Advance past LAUNCH_EXIT_TIMEOUT_MS -> UI must recover out of installing with actionable fallback
+    await tick(LAUNCH_EXIT_TIMEOUT_MS);
+    expect(screen.getByRole('alert').textContent).toContain('安装程序已启动，但应用未能自动退出');
+    expect(screen.getByRole('button', { name: '重试更新' })).toBeTruthy();
+    expect(JSON.parse(screen.getByTestId('update-ctx-probe').textContent)).toEqual({
+      status: 'available',
+      stage: 'available',
+      progress: null,
+      installError: '安装程序已启动，但应用未能自动退出。请手动关闭本应用后继续安装，或重试更新。',
+    });
+  });
+
+  it('recovers out of installing state if installUpdate resolves with an unexpected outcome', async () => {
+    desktopBridge.backendStatus.mockResolvedValue({ phase: 'ready' });
+    desktopBridge.checkUpdate.mockResolvedValue({
+      version: '1.7.0',
+      downloadUrl: 'https://github.com/RRRRUDDDD/chaoxing-gui/releases/download/v1.7.0/setup.exe',
+      sha256: 'd'.repeat(64),
+      installMode: 'nsis',
+    });
+    desktopBridge.installUpdate.mockResolvedValueOnce({});
+
+    show();
+    await tick();
+    await tick(10);
+
+    fireEvent.click(screen.getByRole('button', { name: updateLabels.action }));
+    await tick(10);
+
+    expect(screen.getByRole('alert').textContent).toContain('更新安装状态异常');
+    expect(screen.getByRole('button', { name: '重试更新' })).toBeTruthy();
   });
 });

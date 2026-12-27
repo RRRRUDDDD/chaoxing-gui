@@ -6,7 +6,7 @@ import {
 } from '../../components/ui';
 import { desktopBridge } from '../../lib/desktopBridge';
 import { updateLabels } from '../../lib/uiText';
-import { formatBytes, useDesktopUpdate } from '../../lib/updateContext';
+import { formatBytes, isActiveUpdateStage, useDesktopUpdate } from '../../lib/updateContext';
 
 /**
  * `/settings/desktop` (Tauri desktop only):
@@ -80,12 +80,13 @@ export function DesktopSection() {
     }
   };
 
-  const downloadProgress = updateContext?.progress || updateContext?.downloadProgress || null;
-  const updateStage = updateContext?.stage || updateContext?.status || '';
-  const isDownloading = updateStage === 'downloading' || updateStage === 'verifying' || updateStage === 'installing';
+  const downloadProgress = updateContext?.progress ?? null;
+  const updateStage = updateContext?.stage || updateContext?.status || updateContext?.updateState || 'idle';
+  const isDownloading = isActiveUpdateStage(updateStage);
   const progressPercent = typeof downloadProgress?.percent === 'number'
     ? Math.max(0, Math.min(100, downloadProgress.percent))
     : null;
+  const effectiveUpdateError = updateError || updateContext?.installError || '';
 
   return (
     <div className="space-y-4" data-testid="desktop-section">
@@ -139,6 +140,7 @@ export function DesktopSection() {
             variant="outlined"
             size="sm"
             loading={checkingUpdate}
+            disabled={isDownloading}
             onClick={() => void handleCheckUpdate()}
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -147,33 +149,39 @@ export function DesktopSection() {
         </div>
 
         {isDownloading && (
-          <div className="space-y-2 rounded-[12px] bg-app-canvas p-3">
+          <div className="space-y-2 rounded-[12px] bg-app-canvas p-3" data-testid="desktop-update-progress">
             <div className="flex items-center justify-between text-xs text-on-surface">
               <span>
                 {updateStage === 'verifying'
                   ? '正在校验安装包完整性 (SHA256)…'
-                  : updateStage === 'installing'
-                    ? '正在启动安装程序…'
+                  : (updateStage === 'launching' || updateStage === 'installing')
+                    ? '校验通过，正在启动安装程序，应用即将退出并重启…'
                     : '正在下载新版本安装包…'}
               </span>
               {progressPercent !== null && (
                 <span className="font-mono tnum">
                   {Math.round(progressPercent)}%
-                  {downloadProgress?.total
+                  {downloadProgress?.total > 0
                     ? ` · ${formatBytes(downloadProgress.downloaded)} / ${formatBytes(downloadProgress.total)}`
-                    : ''}
+                    : downloadProgress?.downloaded > 0
+                      ? ` · ${formatBytes(downloadProgress.downloaded)}`
+                      : ''}
                 </span>
               )}
             </div>
-            <LinearProgress value={progressPercent ?? undefined} indeterminate={progressPercent === null} />
+            <LinearProgress
+              ariaLabel="更新下载进度"
+              value={progressPercent ?? undefined}
+              indeterminate={progressPercent === null}
+            />
           </div>
         )}
 
         {updateMessage && (
           <p role="status" className="text-xs text-on-surface-variant">{updateMessage}</p>
         )}
-        {updateError && (
-          <p role="alert" className="text-xs text-error">{updateLabels.error}：{updateError}</p>
+        {effectiveUpdateError && (
+          <p role="alert" className="text-xs text-error">{updateLabels.error}：{effectiveUpdateError}</p>
         )}
       </Card>
 

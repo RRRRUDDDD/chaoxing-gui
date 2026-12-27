@@ -338,4 +338,71 @@ describe('SettingsPage (Unified Settings Center)', () => {
     renderSettings('/settings/models');
     expect(await screen.findByTestId('quick-setup-card')).toBeTruthy();
   });
+
+  it('renders live download/verifying/launching progress and fallback errors in DesktopSection from DesktopUpdateContext', async () => {
+    isTauriDesktop.mockReturnValue(true);
+
+    // 1. Downloading stage with percentage and formatted bytes
+    const { unmount: unmount1 } = renderSettings('/settings/desktop', {
+      updateContextValue: {
+        updateState: 'installing',
+        status: 'installing',
+        stage: 'downloading',
+        progress: { downloaded: 4 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 40, phase: 'downloading' },
+        installError: '',
+        checkForUpdates: vi.fn(),
+      },
+    });
+    const progressBox = await screen.findByTestId('desktop-update-progress');
+    expect(progressBox.textContent).toContain('正在下载新版本安装包');
+    expect(progressBox.textContent).toContain('40% · 4.0 MB / 10.0 MB');
+    expect(within(progressBox).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('40');
+    unmount1();
+
+    // 2. Verifying stage
+    const { unmount: unmount2 } = renderSettings('/settings/desktop', {
+      updateContextValue: {
+        updateState: 'installing',
+        status: 'installing',
+        stage: 'verifying',
+        progress: { downloaded: 10 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 100, phase: 'verifying' },
+        installError: '',
+        checkForUpdates: vi.fn(),
+      },
+    });
+    const verifyBox = await screen.findByTestId('desktop-update-progress');
+    expect(verifyBox.textContent).toContain('正在校验安装包完整性 (SHA256)');
+    expect(within(verifyBox).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+    unmount2();
+
+    // 3. Launching stage
+    const { unmount: unmount3 } = renderSettings('/settings/desktop', {
+      updateContextValue: {
+        updateState: 'installing',
+        status: 'installing',
+        stage: 'launching',
+        progress: { downloaded: 10 * 1024 * 1024, total: 10 * 1024 * 1024, percent: 100, phase: 'launching' },
+        installError: '',
+        checkForUpdates: vi.fn(),
+      },
+    });
+    const launchBox = await screen.findByTestId('desktop-update-progress');
+    expect(launchBox.textContent).toContain('正在启动安装程序，应用即将退出并重启');
+    unmount3();
+
+    // 4. Fallback error after timeout/failure hides progress bar and shows alert
+    renderSettings('/settings/desktop', {
+      updateContextValue: {
+        updateState: 'available',
+        status: 'available',
+        stage: 'available',
+        progress: null,
+        installError: '安装程序已启动，但应用未能自动退出。',
+        checkForUpdates: vi.fn(),
+      },
+    });
+    await screen.findByTestId('desktop-section');
+    expect(screen.queryByTestId('desktop-update-progress')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('安装程序已启动，但应用未能自动退出');
+  });
 });

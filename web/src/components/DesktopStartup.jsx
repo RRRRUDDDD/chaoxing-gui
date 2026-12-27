@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Download, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { recheckLabel, updateLabels } from '../lib/uiText';
-import { DesktopUpdateContext, formatBytes } from '../lib/updateContext';
+import {
+  DesktopUpdateContext,
+  INITIAL_UPDATE_PROGRESS,
+  deriveUpdateStage,
+  formatBytes,
+  normalizeUpdateProgress,
+} from '../lib/updateContext';
 import Button from './ui/Button';
 import MarkdownContent from './ui/MarkdownContent';
 
@@ -16,9 +22,14 @@ const messages = {
   unavailable: ['无法读取服务状态', '请稍后重新检查。如果问题持续，请关闭应用后重新打开。'],
 };
 
-const initialProgress = { downloaded: 0, total: 0, percent: 0, phase: 'downloading' };
+export const LAUNCH_EXIT_TIMEOUT_MS = 15_000;
 
-export default function DesktopStartup({ children, intervalMs = 1000, readyIntervalMs = 4000 }) {
+export default function DesktopStartup({
+  children,
+  intervalMs = 1000,
+  readyIntervalMs = 4000,
+  launchExitTimeoutMs = LAUNCH_EXIT_TIMEOUT_MS,
+}) {
   const [runtime] = useState(() => {
     try { return isTauriDesktop() ? 'desktop' : 'web'; }
     catch { return 'unavailable'; }
@@ -35,11 +46,19 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
   const [notesExpanded, setNotesExpanded] = useState(false);
   const [installError, setInstallError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
-  const [downloadProgress, setDownloadProgress] = useState(initialProgress);
+  const [downloadProgress, setDownloadProgress] = useState(INITIAL_UPDATE_PROGRESS);
   const [cancellingDownload, setCancellingDownload] = useState(false);
   const updateChecked = useRef(false);
   const updateStateRef = useRef('idle');
+  const launchFallbackTimerRef = useRef(null);
   const mountedRef = useRef(true);
+
+  const clearLaunchFallbackTimer = useCallback(() => {
+    if (launchFallbackTimerRef.current !== null) {
+      clearTimeout(launchFallbackTimerRef.current);
+      launchFallbackTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     updateStateRef.current = updateState;
@@ -47,8 +66,11 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      clearLaunchFallbackTimer();
+    };
+  }, [clearLaunchFallbackTimer]);
 
   useEffect(() => {
     if (runtime === 'web' || (runtime === 'unavailable' && checkVersion === 0)) return undefined;
@@ -100,13 +122,11 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
     let unlisten;
     Promise.resolve(
       desktopBridge.onUpdateDownloadProgress((payload) => {
-        if (!active || !mountedRef.current || !payload) return;
-        const downloaded = Math.max(0, Number(payload.downloaded) || 0);
-        const total = Math.max(0, Number(payload.total) || 0);
-        const percent = Math.max(0, Math.min(100, Number(payload.percent) || 0));
-        const nextPhase = payload.phase || 'downloading';
-        setDownloadProgress({ downloaded, total, percent, phase: nextPhase });
-        if (nextPhase !== 'downloading') setCancellingDownload(false);
+        if (!active || !mountedRef.current) return;
+        const normalized = normalizeUpdateProgress(payload);
+        if (!normalized) return;
+        setDownloadProgress(normalized);
+        if (normalized.phase !== 'downloading') setCancellingDownload(false);
       }),
     )
       .then((fn) => {
@@ -163,8 +183,9 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
     return () => { cancelled = true; };
   }, [phase, runtime, updateState, checkForUpdates]);
 
-  const handleInstallUpdate = () => {
-    if (!updateInfo || updateState === 'installing') return;
+  const handleInstallUpdate = useCallback(() => {
+    if (!updateInfo || updateStateRef.current === 'installing') return;
+    clearLaunchFallbackTimer();
     setInstallError('');
     setCancelNotice('');
 
@@ -189,12 +210,17 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
       percent: 0,
       phase: 'downloading',
     });
+    updateStateRef.current = 'installing';
     setUpdateState('installing');
     const onError = (error) => {
       if (!mountedRef.current) return;
+      clearLaunchFallbackTimer();
       const message = typeof error === 'string' ? error : error?.message || '下载或安装更新失败，请稍后重试';
       setCancellingDownload(false);
+      setDownloadProgress(INITIAL_UPDATE_PROGRESS);
       setInstallError(message);
+      setUpdateDismissed(false);
+      updateStateRef.current = 'available';
       setUpdateState('available');
     };
     try {
@@ -204,19 +230,45 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
         .then((outcome) => {
           if (!mountedRef.current) return;
           if (outcome?.status === 'cancelled') {
+            clearLaunchFallbackTimer();
             setCancellingDownload(false);
+            setDownloadProgress(INITIAL_UPDATE_PROGRESS);
             setCancelNotice('已取消下载，可随时重新更新。');
+            updateStateRef.current = 'available';
             setUpdateState('available');
+            return;
           }
+          if (outcome?.status === 'launched') {
+            setCancellingDownload(false);
+            setDownloadProgress((prev) => ({
+              downloaded: prev.total > 0 ? prev.total : prev.downloaded,
+              total: prev.total,
+              percent: 100,
+              phase: 'launching',
+            }));
+            clearLaunchFallbackTimer();
+            launchFallbackTimerRef.current = setTimeout(() => {
+              launchFallbackTimerRef.current = null;
+              if (!mountedRef.current || updateStateRef.current !== 'installing') return;
+              setCancellingDownload(false);
+              setDownloadProgress(INITIAL_UPDATE_PROGRESS);
+              setInstallError('安装程序已启动，但应用未能自动退出。请手动关闭本应用后继续安装，或重试更新。');
+              setUpdateDismissed(false);
+              updateStateRef.current = 'available';
+              setUpdateState('available');
+            }, launchExitTimeoutMs);
+            return;
+          }
+          onError(new Error('更新安装状态异常，请稍后重试'));
         })
         .catch(onError);
     } catch (error) {
       onError(error);
     }
-  };
+  }, [updateInfo, clearLaunchFallbackTimer, launchExitTimeoutMs]);
 
-  const handleCancelDownload = () => {
-    if (updateState !== 'installing' || downloadProgress.phase !== 'downloading' || cancellingDownload) return;
+  const handleCancelDownload = useCallback(() => {
+    if (updateStateRef.current !== 'installing' || downloadProgress.phase !== 'downloading' || cancellingDownload) return;
     setCancellingDownload(true);
     try {
       Promise.resolve(desktopBridge.cancelUpdateDownload?.())
@@ -231,15 +283,35 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
     } catch {
       setCancellingDownload(false);
     }
-  };
+  }, [downloadProgress.phase, cancellingDownload]);
+
+  const updateStage = deriveUpdateStage(updateState, downloadProgress);
+  const exposedProgress = updateState === 'installing' ? downloadProgress : null;
 
   const updateContextValue = useMemo(
     () => ({
       updateInfo,
       updateState,
+      status: updateState,
+      stage: updateStage,
+      progress: exposedProgress,
+      installError,
+      cancellingDownload,
       checkForUpdates,
+      installUpdate: handleInstallUpdate,
+      cancelDownload: handleCancelDownload,
     }),
-    [updateInfo, updateState, checkForUpdates],
+    [
+      updateInfo,
+      updateState,
+      updateStage,
+      exposedProgress,
+      installError,
+      cancellingDownload,
+      checkForUpdates,
+      handleInstallUpdate,
+      handleCancelDownload,
+    ],
   );
 
   if (phase === 'ready') {
@@ -292,7 +364,13 @@ export default function DesktopStartup({ children, intervalMs = 1000, readyInter
                   disabled={cancelLocked || cancellingDownload}
                   onClick={handleCancelDownload}
                 >
-                  {cancelLocked ? '校验中，无法取消' : cancellingDownload ? '正在取消…' : updateLabels.cancelDownload}
+                  {downloadProgress.phase === 'launching'
+                    ? '正在启动安装程序'
+                    : cancelLocked
+                      ? '校验中，无法取消'
+                      : cancellingDownload
+                        ? '正在取消…'
+                        : updateLabels.cancelDownload}
                 </Button>
               </div>
               <div className="mt-2.5 flex items-center gap-3">
