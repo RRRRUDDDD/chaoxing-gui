@@ -39,6 +39,12 @@ from api.logger import logger
 from api.privacy import redact
 from api.review_sync import save_review_corrections
 from api.url_policy import UrlMessages, canonical_https_url
+from api.work_submit_pipeline import (
+    finalize_homework_summary,
+    log_question_summaries,
+    query_solvable_questions,
+    resolve_review_and_submit_decision,
+)
 
 
 DEFAULT_TRUE_LIST: Tuple[str, ...] = ("正确", "对", "T", "True", "true", "√", "✓", "是")
@@ -1910,34 +1916,15 @@ class HomeworkService:
 
             questions = parse_mobilelearn_quiz_questions(raw_questions)
             total_q = len(questions)
-            if callable(on_progress):
-                on_progress(0, total_q)
-
             solvable_indices = [idx for idx, q in enumerate(questions) if not q.get("unsupported")]
-            solvable_questions = [questions[idx] for idx in solvable_indices]
-            raw_answers: Dict[int, Optional[str]] = {}
-            answer_metas: Dict[int, Dict[str, Any]] = {}
-
-            if solvable_questions:
-                self._check_cancelled()
-                if getattr(active_tiku, "SUPPORTS_BATCH_QUERY", False) and hasattr(active_tiku, "query_batch"):
-                    batch_answers = active_tiku.query_batch(solvable_questions, cancel_check=self.cancel_check)
-                    batch_metas = list(getattr(active_tiku, "last_batch_meta", []) or [])
-                    for pos, q_idx in enumerate(solvable_indices):
-                        raw_answers[q_idx] = batch_answers[pos] if pos < len(batch_answers) else None
-                        answer_metas[q_idx] = batch_metas[pos] if pos < len(batch_metas) else {"source": "none", "modelName": ""}
-                else:
-                    for pos, q_idx in enumerate(solvable_indices):
-                        self._check_cancelled()
-                        ans = active_tiku.query(questions[q_idx])
-                        raw_answers[q_idx] = ans
-                        answer_metas[q_idx] = {"source": "tiku" if ans else "none", "modelName": ""}
-                        if callable(on_progress):
-                            on_progress(pos + 1, total_q)
-
-            self._check_cancelled()
-            if callable(on_progress):
-                on_progress(total_q, total_q)
+            raw_answers, answer_metas = query_solvable_questions(
+                questions,
+                solvable_indices,
+                active_tiku,
+                check_cancelled=self._check_cancelled,
+                cancel_check=self.cancel_check,
+                on_progress=on_progress,
+            )
 
             true_list = tuple(getattr(active_tiku, "true_list", None) or DEFAULT_TRUE_LIST)
             false_list = tuple(getattr(active_tiku, "false_list", None) or DEFAULT_FALSE_LIST)
@@ -1956,107 +1943,56 @@ class HomeworkService:
                 or homework.get("name")
                 or f"随堂测验 {active_id}"
             ).strip()
-            for item in summary["question_summaries"]:
-                if item["status"] == "saved":
-                    logger.info("随堂测验「{}」第 {} 题已求解（来源：{}）", hw_label, item["number"], item["source"])
-                else:
-                    logger.warning(
-                        "随堂测验「{}」第 {} 题跳过（状态：{}，原因：{}）",
-                        hw_label,
-                        item["number"],
-                        item["status"],
-                        redact(item.get("reason") or ""),
-                    )
+            log_question_summaries("随堂测验", hw_label, summary)
 
-            submit_mode = self._resolve_submit_mode(active_tiku)
-            cover_rate_threshold = self._resolve_cover_rate(active_tiku)
-            cover_rate = (summary["solved_count"] / total_q) * 100.0 if total_q else 0.0
-            will_submit = False
-            below_cover_rate = False
+            decision = resolve_review_and_submit_decision(
+                kind_label="随堂测验",
+                hw_label=hw_label,
+                total_q=total_q,
+                submit_mode=self._resolve_submit_mode(active_tiku),
+                cover_rate_threshold=self._resolve_cover_rate(active_tiku),
+                applied_data=updated_raw,
+                summary=summary,
+                submit_blocked=submit_blocked,
+                raw_answers=raw_answers,
+                answer_metas=answer_metas,
+                review_handler=self._active_review_handler(),
+                build_review_payload=lambda cur_summary, cur_rate: self._build_homework_review_payload(
+                    course,
+                    {**homework, "title": hw_label, "work_id": active_id},
+                    {"questions": questions, "homework_title": hw_label, "workRelationId": active_id},
+                    raw_answers,
+                    answer_metas,
+                    cur_summary,
+                    cur_rate,
+                    true_list=true_list,
+                    false_list=false_list,
+                ),
+                save_corrections=lambda edited_indices: self._save_review_corrections(
+                    questions,
+                    edited_indices,
+                    active_tiku,
+                    true_list=true_list,
+                    false_list=false_list,
+                ),
+                reapply_answers=lambda: apply_solved_answers_to_mobilelearn_quiz(
+                    raw_questions,
+                    questions,
+                    raw_answers,
+                    answer_metas,
+                    true_list=true_list,
+                    false_list=false_list,
+                ),
+                format_message=format_homework_summary_message,
+                check_cancelled=self._check_cancelled,
+                include_title_on_abort=True,
+            )
+            if decision.aborted:
+                return decision.summary
 
-            if submit_mode == "review":
-                active_review_handler = self._active_review_handler()
-                if callable(active_review_handler):
-                    review_payload, id_to_index = self._build_homework_review_payload(
-                        course,
-                        {**homework, "title": hw_label, "work_id": active_id},
-                        {"questions": questions, "homework_title": hw_label, "workRelationId": active_id},
-                        raw_answers,
-                        answer_metas,
-                        summary,
-                        cover_rate,
-                        true_list=true_list,
-                        false_list=false_list,
-                    )
-                    logger.info("随堂测验「{}」进入人工核验模式（覆盖率 {:.0f}%），等待用户确认...", hw_label, cover_rate)
-                    decision = active_review_handler(review_payload)
-                    self._check_cancelled()
-                    if not isinstance(decision, dict) or str(decision.get("action") or "skip").strip().lower() == "skip":
-                        summary["saved"] = False
-                        summary["submitted"] = False
-                        summary["submit_mode"] = submit_mode
-                        summary["skipped_by_review"] = True
-                        summary["homework_title"] = hw_label
-                        summary["message"] = format_homework_summary_message(summary)
-                        return summary
-                    action = str(decision.get("action") or "skip").strip().lower()
-                    edited = decision.get("editedAnswers") or {}
-                    if isinstance(edited, dict) and edited:
-                        edited_indices: List[Tuple[int, str]] = []
-                        for review_qid, new_val in edited.items():
-                            q_idx = id_to_index.get(str(review_qid))
-                            if q_idx is None:
-                                continue
-                            cleaned_val = str(new_val if new_val is not None else "").strip()
-                            raw_answers[q_idx] = cleaned_val
-                            answer_metas[q_idx] = {"source": "manual", "modelName": ""}
-                            edited_indices.append((q_idx, cleaned_val))
-                        if edited_indices:
-                            if bool(decision.get("saveCorrections", False)):
-                                self._save_review_corrections(
-                                    questions,
-                                    edited_indices,
-                                    active_tiku,
-                                    true_list=true_list,
-                                    false_list=false_list,
-                                )
-                            updated_raw, summary, submit_blocked = apply_solved_answers_to_mobilelearn_quiz(
-                                raw_questions,
-                                questions,
-                                raw_answers,
-                                answer_metas,
-                                true_list=true_list,
-                                false_list=false_list,
-                            )
-                            cover_rate = (summary["solved_count"] / total_q) * 100.0 if total_q else 0.0
-                    will_submit = action == "submit"
-                else:
-                    logger.warning("当前运行环境不支持人工核验界面，随堂测验「{}」自动降级为仅暂存", hw_label)
-                    will_submit = False
-            elif submit_mode == "auto":
-                if summary["solved_count"] > 0 and cover_rate >= cover_rate_threshold * 100.0:
-                    will_submit = True
-                elif summary["solved_count"] > 0:
-                    below_cover_rate = True
-                    logger.info(
-                        "随堂测验「{}」题库覆盖率 {:.0f}% 低于 {:.0f}%，改为仅暂存",
-                        hw_label,
-                        cover_rate,
-                        cover_rate_threshold * 100.0,
-                    )
-
-            if summary["solved_count"] <= 0:
-                summary["saved"] = False
-                summary["submitted"] = False
-                summary["submit_mode"] = submit_mode
-                summary["homework_title"] = hw_label
-                summary["cover_rate"] = round(cover_rate, 1)
-                summary["message"] = format_homework_summary_message(summary)
-                return summary
-
-            if will_submit and submit_blocked:
-                logger.warning("随堂测验「{}」{}，自动改为仅暂存", hw_label, submit_blocked)
-                will_submit = False
+            updated_raw = decision.applied_data
+            summary = decision.summary
+            will_submit = decision.will_submit
 
             if will_submit:
                 post_url = MOBILELEARN_QUIZ_SUBMIT_URL
@@ -2097,17 +2033,13 @@ class HomeworkService:
                 msg = redact(res_json.get("errorMsg") or res_json.get("msg") or default_err)
                 raise RuntimeError(f"{action_label}失败：{msg}")
 
-            summary["saved"] = True
-            summary["submitted"] = bool(will_submit)
-            summary["submit_mode"] = submit_mode
-            summary["homework_title"] = hw_label
-            summary["cover_rate"] = round(cover_rate, 1)
-            summary["cover_rate_threshold"] = round(cover_rate_threshold * 100.0, 1)
-            if below_cover_rate:
-                summary["below_cover_rate"] = True
-            summary["save_msg"] = redact(res_json.get("msg") or ("提交成功" if will_submit else "保存成功"))
-            summary["message"] = format_homework_summary_message(summary)
-            return summary
+            return finalize_homework_summary(
+                summary,
+                hw_label=hw_label,
+                decision=decision,
+                save_msg=res_json.get("msg"),
+                format_message=format_homework_summary_message,
+            )
         finally:
             if owns_tiku and hasattr(active_tiku, "close"):
                 try:
@@ -2174,42 +2106,19 @@ class HomeworkService:
                 raise RuntimeError("未在作业页面中解析到题目，可能作业已关闭或页面结构不受支持")
 
             total_q = len(questions)
-            if callable(on_progress):
-                on_progress(0, total_q)
-
             # Collect solvable question indices (unsupported/undecodable stay untouched)
             solvable_indices = [
                 idx for idx, q in enumerate(questions)
                 if not q.get("unsupported") and not q.get("undecodable")
             ]
-            solvable_questions = [questions[idx] for idx in solvable_indices]
-
-            raw_answers: Dict[int, Optional[str]] = {}
-            answer_metas: Dict[int, Dict[str, Any]] = {}
-
-            if solvable_questions:
-                self._check_cancelled()
-                if getattr(active_tiku, "SUPPORTS_BATCH_QUERY", False) and hasattr(active_tiku, "query_batch"):
-                    batch_answers = active_tiku.query_batch(
-                        solvable_questions,
-                        cancel_check=self.cancel_check,
-                    )
-                    batch_metas = list(getattr(active_tiku, "last_batch_meta", []) or [])
-                    for pos, q_idx in enumerate(solvable_indices):
-                        raw_answers[q_idx] = batch_answers[pos] if pos < len(batch_answers) else None
-                        answer_metas[q_idx] = batch_metas[pos] if pos < len(batch_metas) else {"source": "none", "modelName": ""}
-                else:
-                    for pos, q_idx in enumerate(solvable_indices):
-                        self._check_cancelled()
-                        ans = active_tiku.query(questions[q_idx])
-                        raw_answers[q_idx] = ans
-                        answer_metas[q_idx] = {"source": "tiku" if ans else "none", "modelName": ""}
-                        if callable(on_progress):
-                            on_progress(pos + 1, total_q)
-
-            self._check_cancelled()
-            if callable(on_progress):
-                on_progress(total_q, total_q)
+            raw_answers, answer_metas = query_solvable_questions(
+                questions,
+                solvable_indices,
+                active_tiku,
+                check_cancelled=self._check_cancelled,
+                cancel_check=self.cancel_check,
+                on_progress=on_progress,
+            )
 
             true_list = tuple(getattr(active_tiku, "true_list", None) or DEFAULT_TRUE_LIST)
             false_list = tuple(getattr(active_tiku, "false_list", None) or DEFAULT_FALSE_LIST)
@@ -2223,117 +2132,59 @@ class HomeworkService:
 
             # Log per-question breakdown (sanitized via redact)
             hw_label = str(homework.get("title") or homework.get("name") or parsed.get("homework_title") or "未命名作业")
-            for item in summary["question_summaries"]:
-                if item["status"] == "saved":
-                    logger.info(
-                        "独立作业「{}」第 {} 题已求解（来源：{}）",
-                        hw_label,
-                        item["number"],
-                        item["source"],
-                    )
-                else:
-                    logger.warning(
-                        "独立作业「{}」第 {} 题跳过（状态：{}，原因：{}）",
-                        hw_label,
-                        item["number"],
-                        item["status"],
-                        redact(item.get("reason") or ""),
-                    )
+            log_question_summaries("独立作业", hw_label, summary)
 
-            submit_mode = self._resolve_submit_mode(active_tiku)
-            cover_rate_threshold = self._resolve_cover_rate(active_tiku)
-            cover_rate = (summary["solved_count"] / total_q) * 100.0 if total_q else 0.0
-            will_submit = False
-            below_cover_rate = False
+            def _reapply_homework():
+                updates, new_summary = apply_solved_answers_to_homework(
+                    parsed,
+                    raw_answers,
+                    answer_metas,
+                    true_list=true_list,
+                    false_list=false_list,
+                )
+                return updates, new_summary, None
 
-            if submit_mode == "review":
-                active_review_handler = self._active_review_handler()
-                if callable(active_review_handler):
-                    review_payload, id_to_index = self._build_homework_review_payload(
-                        course,
-                        homework,
-                        parsed,
-                        raw_answers,
-                        answer_metas,
-                        summary,
-                        cover_rate,
-                        true_list=true_list,
-                        false_list=false_list,
-                    )
-                    logger.info(
-                        "独立作业「{}」进入人工核验模式（覆盖率 {:.0f}%），等待用户确认...",
-                        hw_label,
-                        cover_rate,
-                    )
-                    decision = active_review_handler(review_payload)
-                    self._check_cancelled()
-                    if not isinstance(decision, dict):
-                        summary["saved"] = False
-                        summary["submitted"] = False
-                        summary["submit_mode"] = submit_mode
-                        summary["skipped_by_review"] = True
-                        summary["message"] = format_homework_summary_message(summary)
-                        return summary
-                    action = str(decision.get("action") or "skip").strip().lower()
-                    if action == "skip":
-                        logger.info("人工核验选择跳过独立作业「{}」", hw_label)
-                        summary["saved"] = False
-                        summary["submitted"] = False
-                        summary["submit_mode"] = submit_mode
-                        summary["skipped_by_review"] = True
-                        summary["message"] = format_homework_summary_message(summary)
-                        return summary
-                    edited = decision.get("editedAnswers") or {}
-                    if isinstance(edited, dict) and edited:
-                        edited_indices: List[Tuple[int, str]] = []
-                        for review_qid, new_val in edited.items():
-                            q_idx = id_to_index.get(str(review_qid))
-                            if q_idx is None:
-                                continue
-                            cleaned_val = str(new_val if new_val is not None else "").strip()
-                            raw_answers[q_idx] = cleaned_val
-                            answer_metas[q_idx] = {"source": "manual", "modelName": ""}
-                            edited_indices.append((q_idx, cleaned_val))
-                        if edited_indices:
-                            if bool(decision.get("saveCorrections", False)):
-                                self._save_review_corrections(
-                                    questions,
-                                    edited_indices,
-                                    active_tiku,
-                                    true_list=true_list,
-                                    false_list=false_list,
-                                )
-                            form_updates, summary = apply_solved_answers_to_homework(
-                                parsed,
-                                raw_answers,
-                                answer_metas,
-                                true_list=true_list,
-                                false_list=false_list,
-                            )
-                            cover_rate = (summary["solved_count"] / total_q) * 100.0 if total_q else 0.0
-                    will_submit = action == "submit"
-                else:
-                    logger.warning("当前运行环境不支持人工核验界面，独立作业「{}」自动降级为仅暂存", hw_label)
-                    will_submit = False
-            elif submit_mode == "auto":
-                if summary["solved_count"] > 0 and cover_rate >= cover_rate_threshold * 100.0:
-                    will_submit = True
-                elif summary["solved_count"] > 0:
-                    below_cover_rate = True
-                    logger.info(
-                        "独立作业「{}」题库覆盖率 {:.0f}% 低于 {:.0f}%，改为仅暂存",
-                        hw_label,
-                        cover_rate,
-                        cover_rate_threshold * 100.0,
-                    )
+            decision = resolve_review_and_submit_decision(
+                kind_label="独立作业",
+                hw_label=hw_label,
+                total_q=total_q,
+                submit_mode=self._resolve_submit_mode(active_tiku),
+                cover_rate_threshold=self._resolve_cover_rate(active_tiku),
+                applied_data=form_updates,
+                summary=summary,
+                submit_blocked=None,
+                raw_answers=raw_answers,
+                answer_metas=answer_metas,
+                review_handler=self._active_review_handler(),
+                build_review_payload=lambda cur_summary, cur_rate: self._build_homework_review_payload(
+                    course,
+                    homework,
+                    parsed,
+                    raw_answers,
+                    answer_metas,
+                    cur_summary,
+                    cur_rate,
+                    true_list=true_list,
+                    false_list=false_list,
+                ),
+                save_corrections=lambda edited_indices: self._save_review_corrections(
+                    questions,
+                    edited_indices,
+                    active_tiku,
+                    true_list=true_list,
+                    false_list=false_list,
+                ),
+                reapply_answers=_reapply_homework,
+                format_message=format_homework_summary_message,
+                check_cancelled=self._check_cancelled,
+                include_title_on_abort=False,
+            )
+            if decision.aborted:
+                return decision.summary
 
-            if summary["solved_count"] <= 0:
-                summary["saved"] = False
-                summary["submitted"] = False
-                summary["submit_mode"] = submit_mode
-                summary["cover_rate"] = round(cover_rate, 1)
-                summary["message"] = format_homework_summary_message(summary)
-                return summary
+            form_updates = decision.applied_data
+            summary = decision.summary
+            will_submit = decision.will_submit
 
             target_url, payload = build_homework_payload(
                 parsed,
@@ -2371,17 +2222,13 @@ class HomeworkService:
                     raise RuntimeError(f"作业已过期或已截止：{msg}")
                 raise RuntimeError(f"{action_label}失败：{msg}")
 
-            summary["saved"] = True
-            summary["submitted"] = bool(will_submit)
-            summary["submit_mode"] = submit_mode
-            summary["homework_title"] = hw_label
-            summary["cover_rate"] = round(cover_rate, 1)
-            summary["cover_rate_threshold"] = round(cover_rate_threshold * 100.0, 1)
-            if below_cover_rate:
-                summary["below_cover_rate"] = True
-            summary["save_msg"] = redact(res_json.get("msg", "提交成功" if will_submit else "保存成功"))
-            summary["message"] = format_homework_summary_message(summary)
-            return summary
+            return finalize_homework_summary(
+                summary,
+                hw_label=hw_label,
+                decision=decision,
+                save_msg=res_json.get("msg"),
+                format_message=format_homework_summary_message,
+            )
         finally:
             if owns_tiku and hasattr(active_tiku, "close"):
                 try:

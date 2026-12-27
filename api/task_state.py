@@ -205,11 +205,14 @@ class TaskStore:
             if task.resume_config is None:
                 raise TaskNotFound(task_id)
             previous = task.status, task.details, task.logs, task.sequence
-            # A resumed run is a new run: never inherit an earlier stop signal.
+            # A resumed run is a new run: never inherit an earlier stop or interrupt signal.
             task.cancel.clear()
             task.review_event.clear()
             task.review_decision = None
             task.active_review_id = None
+            task.face_event.clear()
+            task.face_action = None
+            task.active_face_verify_id = None
             task.status = deepcopy(status)
             task.status.update(status="running", start_time=self._wall_time())
             task.details = deepcopy(details)

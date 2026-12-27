@@ -25,6 +25,10 @@ from api.privacy import sanitize_errors
 from api.shutdown import shutdown_manager
 from api.task_logging import task_log_sink
 from api.task_state import TaskNotFound
+from api.work_submit_pipeline import (
+    classify_homework_result_row,
+    execute_homework_solve_item,
+)
 
 
 TOOL_TYPES = frozenset({"visits", "catalog", "video_time", "read_time", "download", "homework_list", "homework"})
@@ -1180,6 +1184,34 @@ def _public_homeworks(hw_service, homeworks):
     return public
 
 
+def _merge_homework_catalog_entries(task_id, store, scanned, *, overflow_error: str):
+    """Merge scanned public homework items into task catalog within snapshot budget."""
+    doable_count = sum(1 for entry in scanned if entry.get("doable") is True)
+    state = "completed"
+    with store.edit(task_id) as task:
+        resources = task.details["tool"]["resources"]
+        existing_ids = {entry["id"] for entry in resources}
+        incoming = [entry for entry in scanned if entry["id"] not in existing_ids]
+        merged = [*resources, *incoming]
+        if _catalog_fits(task.details, merged):
+            task.details["tool"]["resources"] = merged
+            if not scanned:
+                message = "未检测到独立作业"
+            else:
+                message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答）"
+        else:
+            prioritized = [e for e in incoming if e.get("doable") is True] + [
+                e for e in incoming if e.get("doable") is not True
+            ]
+            kept = _fit_catalog_prefix(task.details, resources, prioritized)
+            if not kept:
+                raise ValueError(overflow_error)
+            task.details["tool"]["resources"] = [*resources, *kept]
+            state = "partial"
+            message = f"作业列表过多，已保留前 {len(kept)} / {len(incoming)} 项"
+    return state, message
+
+
 def _run_homework_list(task_id, store, config, hw_service, courses, progress, cancelled):
     for course in courses:
         if cancelled():
@@ -1187,7 +1219,6 @@ def _run_homework_list(task_id, store, config, hw_service, courses, progress, ca
         item = {"id": str(course["courseId"]), "name": course["title"]}
         progress.begin(course, item, 1, "页")
         try:
-            state = "completed"
             scanned = _public_homeworks(
                 hw_service,
                 hw_service.list_course_homeworks(
@@ -1195,28 +1226,9 @@ def _run_homework_list(task_id, store, config, hw_service, courses, progress, ca
                     on_page=lambda done, total: progress.update(done, total, count_units=False),
                 ),
             )
-            doable_count = sum(1 for entry in scanned if entry.get("doable") is True)
-            with store.edit(task_id) as task:
-                resources = task.details["tool"]["resources"]
-                existing_ids = {entry["id"] for entry in resources}
-                incoming = [entry for entry in scanned if entry["id"] not in existing_ids]
-                merged = [*resources, *incoming]
-                if _catalog_fits(task.details, merged):
-                    task.details["tool"]["resources"] = merged
-                    if not scanned:
-                        message = "未检测到独立作业"
-                    else:
-                        message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答）"
-                else:
-                    prioritized = [e for e in incoming if e.get("doable") is True] + [
-                        e for e in incoming if e.get("doable") is not True
-                    ]
-                    kept = _fit_catalog_prefix(task.details, resources, prioritized)
-                    if not kept:
-                        raise ValueError("作业列表过多，请减少勾选课程后分批读取")
-                    task.details["tool"]["resources"] = [*resources, *kept]
-                    state = "partial"
-                    message = f"作业列表过多，已保留前 {len(kept)} / {len(incoming)} 项"
+            state, message = _merge_homework_catalog_entries(
+                task_id, store, scanned, overflow_error="作业列表过多，请减少勾选课程后分批读取",
+            )
             progress.completed = 1
             progress.record(course, item, state, {"scanned": 1}, message)
             logger.info("{}：{}", course["title"], message)
@@ -1290,60 +1302,30 @@ def _run_homework(task_id, store, config, hw_service, courses, progress, cancell
             for item in items:
                 if cancelled():
                     break
-                progress.begin(course, item, None, "题")
-                try:
-                    fresh = fresh_by_id.get(item["id"])
-                    if fresh is None and item.get("work_id"):
-                        fresh = fresh_by_work.get((item.get("work_id", ""), item.get("work_answer_id", "")))
+
+                def _solve_selected(cur_item=item, cur_course=course):
+                    fresh = fresh_by_id.get(cur_item["id"])
+                    if fresh is None and cur_item.get("work_id"):
+                        fresh = fresh_by_work.get((cur_item.get("work_id", ""), cur_item.get("work_answer_id", "")))
                     if fresh is None:
                         raise ValueError("该作业已不可用或列表已变更，请重新读取作业列表")
-                    result = hw_service.solve_and_save_homework(
-                        course,
+                    return hw_service.solve_and_save_homework(
+                        cur_course,
                         fresh,
                         on_progress=lambda done, total: progress.update(done, total, count_units=False),
                         tiku=tiku,
                     )
-                    solved_count = int(result.get("solved_count") or 0)
-                    has_gaps = bool(
-                        result.get("unanswered_numbers")
-                        or result.get("unsupported_numbers")
-                        or result.get("undecodable_numbers")
-                    )
-                    if not result.get("saved") and not result.get("submitted"):
-                        row_state = "skipped"
-                    elif has_gaps:
-                        row_state = "partial"
-                    else:
-                        row_state = "completed"
-                    progress.completed = solved_count
-                    row_data = {
-                        "total_questions": int(result.get("total_questions") or 0),
-                        "solved_count": solved_count,
-                        "saved": bool(result.get("saved")),
-                        "submitted": bool(result.get("submitted")),
-                        "unanswered_numbers": list(result.get("unanswered_numbers") or [])[:80],
-                        "unsupported_numbers": list(result.get("unsupported_numbers") or [])[:80],
-                        "undecodable_numbers": list(result.get("undecodable_numbers") or [])[:80],
-                        "sources": dict(result.get("sources") or {}),
-                    }
-                    message = str(result.get("message") or "")
-                    progress.record(course, item, row_state, row_data, message)
-                    logger.info("{}：{}", item["name"], message)
-                except CheckpointError:
-                    raise
-                except Exception as exc:
-                    progress.completed = 0
-                    progress.record(
-                        course,
-                        item,
-                        "skipped" if cancelled() else "error",
-                        {"solved_count": 0, "saved": False},
-                        message="已停止" if cancelled() else str(exc),
-                    )
-                    if not cancelled():
-                        logger.error("独立作业「{}」处理失败：{}", item["name"], exc)
-                    else:
-                        break
+
+                if not execute_homework_solve_item(
+                    course,
+                    item,
+                    solve_fn=_solve_selected,
+                    progress=progress,
+                    cancelled=cancelled,
+                    checkpoint_error_cls=CheckpointError,
+                    use_result_title=False,
+                ):
+                    break
 
             with store.edit(task_id) as task:
                 _set_course_status(
@@ -1382,7 +1364,6 @@ def _run_homework_list_urls(task_id, store, config, hw_service, enrolled, progre
         item = {"id": f"url-{index}", "name": course["title"]}
         progress.begin(course, item, 1, "页")
         try:
-            state = "completed"
             scanned = _public_homeworks(
                 hw_service,
                 hw_service.list_course_homeworks(
@@ -1391,28 +1372,9 @@ def _run_homework_list_urls(task_id, store, config, hw_service, enrolled, progre
                     list_url_override=raw_url,
                 ),
             )
-            doable_count = sum(1 for entry in scanned if entry.get("doable") is True)
-            with store.edit(task_id) as task:
-                resources = task.details["tool"]["resources"]
-                existing_ids = {entry["id"] for entry in resources}
-                incoming = [entry for entry in scanned if entry["id"] not in existing_ids]
-                merged = [*resources, *incoming]
-                if _catalog_fits(task.details, merged):
-                    task.details["tool"]["resources"] = merged
-                    if not scanned:
-                        message = "未检测到独立作业"
-                    else:
-                        message = f"读取到 {len(scanned)} 项作业（其中 {doable_count} 项可作答）"
-                else:
-                    prioritized = [e for e in incoming if e.get("doable") is True] + [
-                        e for e in incoming if e.get("doable") is not True
-                    ]
-                    kept = _fit_catalog_prefix(task.details, resources, prioritized)
-                    if not kept:
-                        raise ValueError("作业列表过多，请减少链接数量后分批读取")
-                    task.details["tool"]["resources"] = [*resources, *kept]
-                    state = "partial"
-                    message = f"作业列表过多，已保留前 {len(kept)} / {len(incoming)} 项"
+            state, message = _merge_homework_catalog_entries(
+                task_id, store, scanned, overflow_error="作业列表过多，请减少链接数量后分批读取",
+            )
             progress.completed = 1
             progress.record(course, item, state, {"scanned": 1}, message)
             logger.info("{}：{}", course["title"], message)
@@ -1429,33 +1391,11 @@ def _run_homework_list_urls(task_id, store, config, hw_service, enrolled, progre
 
 
 def _record_homework_solve_result(course, item, result, progress):
-    solved_count = int(result.get("solved_count") or 0)
-    has_gaps = bool(
-        result.get("unanswered_numbers")
-        or result.get("unsupported_numbers")
-        or result.get("undecodable_numbers")
-    )
-    if not result.get("saved") and not result.get("submitted"):
-        row_state = "skipped"
-    elif has_gaps:
-        row_state = "partial"
-    else:
-        row_state = "completed"
+    row_state, solved_count, row_data, message = classify_homework_result_row(result)
     progress.completed = solved_count
-    row_data = {
-        "total_questions": int(result.get("total_questions") or 0),
-        "solved_count": solved_count,
-        "saved": bool(result.get("saved")),
-        "submitted": bool(result.get("submitted")),
-        "unanswered_numbers": list(result.get("unanswered_numbers") or [])[:80],
-        "unsupported_numbers": list(result.get("unsupported_numbers") or [])[:80],
-        "undecodable_numbers": list(result.get("undecodable_numbers") or [])[:80],
-        "sources": dict(result.get("sources") or {}),
-    }
     display_item = item
     if result.get("homework_title") and str(result["homework_title"]).strip():
         display_item = {**item, "name": str(result["homework_title"]).strip()}
-    message = str(result.get("message") or "")
     progress.record(course, display_item, row_state, row_data, message)
     logger.info("{}：{}", display_item["name"], message)
 
@@ -1496,30 +1436,21 @@ def _run_homework_urls(task_id, store, config, hw_service, enrolled, progress, c
                     "source_kind": "mobilelearn_quiz" if is_ml else "dowork",
                     "do_url": raw_url,
                 }
-                progress.begin(course, hw_item, None, "题")
-                try:
-                    result = hw_service.solve_and_save_homework(
-                        course,
-                        hw_item,
+                if not execute_homework_solve_item(
+                    course,
+                    hw_item,
+                    solve_fn=lambda c=course, h=hw_item: hw_service.solve_and_save_homework(
+                        c,
+                        h,
                         on_progress=lambda done, total: progress.update(done, total, count_units=False),
                         tiku=tiku,
-                    )
-                    _record_homework_solve_result(course, hw_item, result, progress)
-                except CheckpointError:
-                    raise
-                except Exception as exc:
-                    progress.completed = 0
-                    progress.record(
-                        course,
-                        hw_item,
-                        "skipped" if cancelled() else "error",
-                        {"solved_count": 0, "saved": False},
-                        message="已停止" if cancelled() else str(exc),
-                    )
-                    if not cancelled():
-                        logger.error("独立作业「{}」处理失败：{}", hw_item["name"], exc)
-                    else:
-                        break
+                    ),
+                    progress=progress,
+                    cancelled=cancelled,
+                    checkpoint_error_cls=CheckpointError,
+                    use_result_title=True,
+                ):
+                    break
             else:
                 scan_item = {"id": f"url-list-{index}", "name": f"读取作业列表：{course['title']}"}
                 progress.begin(course, scan_item, 1, "页")
@@ -1567,30 +1498,21 @@ def _run_homework_urls(task_id, store, config, hw_service, enrolled, progress, c
                 for hw in doable:
                     if cancelled():
                         break
-                    progress.begin(course, hw, None, "题")
-                    try:
-                        result = hw_service.solve_and_save_homework(
-                            course,
-                            hw,
+                    if not execute_homework_solve_item(
+                        course,
+                        hw,
+                        solve_fn=lambda c=course, h=hw: hw_service.solve_and_save_homework(
+                            c,
+                            h,
                             on_progress=lambda done, total: progress.update(done, total, count_units=False),
                             tiku=tiku,
-                        )
-                        _record_homework_solve_result(course, hw, result, progress)
-                    except CheckpointError:
-                        raise
-                    except Exception as exc:
-                        progress.completed = 0
-                        progress.record(
-                            course,
-                            hw,
-                            "skipped" if cancelled() else "error",
-                            {"solved_count": 0, "saved": False},
-                            message="已停止" if cancelled() else str(exc),
-                        )
-                        if not cancelled():
-                            logger.error("独立作业「{}」处理失败：{}", hw.get("name") or hw.get("title"), exc)
-                        else:
-                            break
+                        ),
+                        progress=progress,
+                        cancelled=cancelled,
+                        checkpoint_error_cls=CheckpointError,
+                        use_result_title=True,
+                    ):
+                        break
 
         if not cancelled():
             with store.edit(task_id) as task:

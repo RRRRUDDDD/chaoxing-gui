@@ -356,6 +356,37 @@ class TaskStoreTests(unittest.TestCase):
                     writer.join(3)
             self.assertFalse(writer.is_alive())
 
+    def test_resume_clears_stale_face_verify_state(self):
+        settings = {
+            "course_list": ["c1"], "jobs": 1, "speed": 1,
+            "retry_interval": 1, "notopen_action": "retry",
+            "tiku_config": {}, "notification_config": {},
+        }
+        task_id = self.store.create("alice", {"progress": 0}, {"courses": []}, resume_config=settings)
+        # Simulate stale face-verification state left over before interruption.
+        with self.store.edit(task_id) as task:
+            task.face_event.set()
+            task.face_action = "skip"
+            task.active_face_verify_id = "stale-verify-id"
+            task.status["status"] = "interrupted"
+
+        resumed = self.store.resume(task_id, "alice", {"progress": 0}, {"courses": []})
+        self.assertEqual(resumed, settings)
+
+        task = self.store._tasks[task_id]
+        self.assertFalse(task.face_event.is_set())
+        self.assertIsNone(task.face_action)
+        self.assertIsNone(task.active_face_verify_id)
+
+        # Confirm a subsequent face-verify wait proceeds normally instead of inheriting 'skip'.
+        result = self.store.wait_for_face_verify(
+            task_id,
+            {"course_id": "c1", "qr_base64": "ZmFrZQ=="},
+            poll_interval=0.01,
+            poller=lambda _s, _t: {"done": True},
+        )
+        self.assertEqual(result["status"], "verified")
+
 
 if __name__ == "__main__":
     unittest.main()
