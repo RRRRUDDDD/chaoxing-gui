@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Download, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { recheckLabel, updateLabels } from '../lib/uiText';
@@ -10,7 +10,8 @@ import {
   normalizeUpdateProgress,
 } from '../lib/updateContext';
 import Button from './ui/Button';
-import MarkdownContent from './ui/MarkdownContent';
+
+const LazyMarkdownContent = lazy(() => import('./ui/MarkdownContent'));
 
 const phases = new Set(['starting', 'ready', 'stopping', 'stopped', 'failed']);
 const messages = {
@@ -449,7 +450,9 @@ export default function DesktopStartup({
                   </button>
                   {notesExpanded && (
                     <div className="mt-2 max-h-60 overflow-y-auto rounded-[16px] bg-app-canvas p-3.5">
-                      <MarkdownContent content={updateInfo.notes} compact />
+                      <Suspense fallback={<p className="text-xs text-on-surface-variant">正在加载更新说明…</p>}>
+                        <LazyMarkdownContent content={updateInfo.notes} compact />
+                      </Suspense>
                     </div>
                   )}
                 </div>

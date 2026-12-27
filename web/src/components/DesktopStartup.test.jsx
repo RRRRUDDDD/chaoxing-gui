@@ -279,6 +279,7 @@ describe('desktop startup', () => {
 
     expect(screen.queryByText(/强制 SHA256 校验/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: updateLabels.showNotes }));
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(screen.getByRole('heading', { level: 2, name: '1.5.0' })).toBeTruthy();
     expect(screen.getByText(/强制 SHA256 校验/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: updateLabels.hideNotes }));
@@ -312,6 +313,7 @@ describe('desktop startup', () => {
     await tick(10);
 
     fireEvent.click(screen.getByRole('button', { name: updateLabels.showNotes }));
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(screen.getByRole('heading', { level: 2, name: '新特性' })).toBeTruthy();
     expect(screen.getByText('Markdown').tagName).toBe('STRONG');
     expect(screen.getByText('ETag').tagName).toBe('CODE');

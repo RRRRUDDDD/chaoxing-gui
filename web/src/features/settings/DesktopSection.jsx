@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { AppWindow, CheckCircle2, Cpu, RefreshCw } from 'lucide-react';
-import pkg from '../../../package.json';
 import {
   Badge, Button, Card, Label, LinearProgress, Select,
 } from '../../components/ui';
@@ -17,7 +16,7 @@ import { formatBytes, isActiveUpdateStage, useDesktopUpdate } from '../../lib/up
 export function DesktopSection() {
   const updateContext = useDesktopUpdate();
   const [closeAction, setCloseAction] = useState('');
-  const [appVersion, setAppVersion] = useState(pkg.version || '');
+  const [appVersion, setAppVersion] = useState(typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '');
   const [installMode, setInstallMode] = useState('nsis');
   const [prefError, setPrefError] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);

@@ -1,7 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import '@fontsource-variable/inter';
-import '@fontsource-variable/jetbrains-mono';
+import './styles/fonts.css';
 import App from './App.jsx';
 import DesktopStartup from './components/DesktopStartup.jsx';
 import CloseChoice from './components/CloseChoiceDialog.jsx';
