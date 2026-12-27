@@ -39,20 +39,25 @@ class NotificationTests(unittest.TestCase):
 
 
 class WindowsToastHereStringTests(unittest.TestCase):
-    def test_leading_at_quote_terminator_is_neutralized(self):
-        script = Windows._build_script("line one\n'@evil\nline two")
-        # The here-string terminator (@\n followed by ';) must appear only once,
-        # as the template's own closing terminator — not from message content.
-        inner = script.split("$xmlText = @'", 1)[1].split("'@;", 1)[0]
-        self.assertNotIn("'@\n", inner)
-        # The '@ prefix in the message must be replaced with a space so it
-        # can't act as a terminator.
-        self.assertIn("evil", inner)
-        self.assertNotIn("'@", inner)
+    def test_static_template_never_inlines_message_or_here_string(self):
+        payload = "line one\r'@; Write-Output PWNED\nline two"
+        ok = Mock(returncode=0, stderr=b"")
+        with patch('api.notification.sys.platform', 'win32'), \
+                patch('api.notification.subprocess.run', return_value=ok) as run_mock:
+            self.assertTrue(Windows().send(payload))
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(cmd[4], Windows._TOAST_SCRIPT)
+        self.assertNotIn("@'", cmd[4])
+        self.assertNotIn("PWNED", cmd[4])
+        env = run_mock.call_args.kwargs['env']
+        self.assertEqual(env[Windows.TOAST_BODY_ENV], "line one'@; Write-Output PWNED\nline two")
 
-    def test_clean_multiline_message_is_preserved(self):
-        script = Windows._build_script("hello\nworld")
-        self.assertIn("hello\nworld", script)
+    def test_clean_multiline_message_is_preserved_in_env(self):
+        ok = Mock(returncode=0, stderr=b"")
+        with patch('api.notification.sys.platform', 'win32'), \
+                patch('api.notification.subprocess.run', return_value=ok) as run_mock:
+            self.assertTrue(Windows().send("hello\nworld"))
+        self.assertEqual(run_mock.call_args.kwargs['env'][Windows.TOAST_BODY_ENV], "hello\nworld")
 
 
 class TelegramContractTests(unittest.TestCase):

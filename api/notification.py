@@ -4,6 +4,7 @@
 """
 
 import configparser
+import os
 import re
 import subprocess
 import sys
@@ -294,6 +295,32 @@ class Windows(NotificationService):
     PowerShell 7 (pwsh) 没有 WinRT 投影，无法加载 Toast 类型。
     """
 
+    TOAST_TITLE_ENV = "CHAOXING_TOAST_TITLE"
+    TOAST_BODY_ENV = "CHAOXING_TOAST_BODY"
+    DEFAULT_TOAST_TITLE = "超星学习通"
+    _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\r]")
+
+    # 固定静态脚本：不向脚本内联拼接任何运行时文本，标题与正文仅通过子进程环境变量传入，
+    # 由 WinRT XmlDocument.CreateTextNode 安全写入文本节点，杜绝 PowerShell/XML 注入。
+    _TOAST_SCRIPT = (
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
+        "ContentType = WindowsRuntime] | Out-Null; "
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, "
+        "ContentType = WindowsRuntime] | Out-Null; "
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+        "$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"></binding></visual></toast>'); "
+        "$binding = $xml.GetElementsByTagName('binding').Item(0); "
+        "foreach ($v in @($env:CHAOXING_TOAST_TITLE, $env:CHAOXING_TOAST_BODY)) { "
+        "if ($v) { "
+        "$t = $xml.CreateElement('text'); "
+        "$t.AppendChild($xml.CreateTextNode($v)) | Out-Null; "
+        "$binding.AppendChild($t) | Out-Null "
+        "} }; "
+        "$toast = New-Object Windows.UI.Notifications.ToastNotification($xml); "
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+        "'Microsoft.Windows.Explorer').Show($toast)"
+    )
+
     def _init_service(self) -> None:
         """初始化Windows系统通知服务"""
         if sys.platform != 'win32':
@@ -302,7 +329,7 @@ class Windows(NotificationService):
             return
 
         # 预先探测 PowerShell 能否成功弹出 Toast（同时作为启用确认）
-        ok, err = self._run_powershell(self._build_script("Windows 系统通知已启用"))
+        ok, err = self._run_powershell("Windows 系统通知已启用")
         if not ok:
             self.disabled = True
             logger.error("Windows系统通知不可用，已忽略该通知服务: {}", err)
@@ -310,52 +337,39 @@ class Windows(NotificationService):
 
         logger.info("已初始化Windows系统通知服务")
 
-    @staticmethod
-    def _build_script(message: str) -> str:
+    @classmethod
+    def _sanitize_text(cls, text: str) -> str:
+        """剔除 NUL、孤立 CR 及其他不可见控制字符（保留 \\t 与 \\n）。"""
+        return cls._CONTROL_CHARS_RE.sub("", str(text or ""))
+
+    @classmethod
+    def _run_powershell(cls, body: str, title: Optional[str] = None) -> tuple:
         """
-        构造发送 Toast 通知的 PowerShell 脚本
+        使用固定静态脚本和环境变量传参执行 PowerShell Toast 通知。
 
         Args:
-            message: 通知内容（调用方需保证已 XML 转义）
-        """
-        # Neutralize PowerShell here-string terminators ('@ at line starts)
-        # so multi-line messages (e.g. tracebacks) don't prematurely close
-        # the template or allow command injection. Replace the leading quote
-        # with a space so '@... becomes  @... — no longer a terminator.
-        safe = re.sub(r"(?m)^[ \t]*'@", " ", message)
-        return (
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
-            "ContentType = WindowsRuntime] | Out-Null; "
-            "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, "
-            "ContentType = WindowsRuntime] | Out-Null; "
-            "$xmlText = @'\n"
-            '<toast><visual><binding template="ToastGeneric">'
-            f"<text>{safe}</text>"
-            '</binding></visual></toast>\n'
-            "'@; "
-            "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
-            "$xml.LoadXml($xmlText); "
-            "$toast = New-Object Windows.UI.Notifications.ToastNotification($xml); "
-            "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
-            "'Microsoft.Windows.Explorer').Show($toast)"
-        )
-
-    @staticmethod
-    def _run_powershell(script: str) -> tuple:
-        """
-        执行 PowerShell 脚本
-
-        Args:
-            script: PowerShell 脚本内容
+            body: 通知正文
+            title: 通知标题（默认使用 DEFAULT_TOAST_TITLE）
 
         Returns:
             (是否成功, 错误信息)
         """
+        env = os.environ.copy()
+        env[cls.TOAST_TITLE_ENV] = cls._sanitize_text(
+            cls.DEFAULT_TOAST_TITLE if title is None else title
+        )
+        env[cls.TOAST_BODY_ENV] = cls._sanitize_text(body)
+        run_kwargs = {
+            "capture_output": True,
+            "timeout": 15,
+            "env": env,
+        }
+        if sys.platform == "win32":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             result = subprocess.run(
-                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
-                capture_output=True,
-                timeout=15,
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', cls._TOAST_SCRIPT],
+                **run_kwargs,
             )
             if result.returncode == 0:
                 return True, ''
@@ -370,8 +384,7 @@ class Windows(NotificationService):
         Args:
             message: 要发送的消息内容
         """
-        # 消息需经过 XML 转义后再嵌入 Toast 模板
-        ok, err = self._run_powershell(self._build_script(escape(message)))
+        ok, err = self._run_powershell(message)
         if ok:
             logger.info("Windows系统通知发送成功")
         else:
