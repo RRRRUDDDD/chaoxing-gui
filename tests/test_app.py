@@ -538,6 +538,24 @@ class WebAppTests(unittest.TestCase):
         self.assertFalse(response.get_json()["status"])
         self.chaoxing.close.assert_called_once_with()
 
+    def test_open_downloads_redacts_secrets_in_500_response(self):
+        from api import privacy
+
+        privacy.register_secret("super-secret-path-token")
+        with patch(
+            "app.course_tool_tasks.open_download_directory",
+            side_effect=RuntimeError("boom super-secret-path-token 13812345678"),
+        ):
+            response = self.client.post(
+                "/api/task/task-1/open-downloads",
+                json={"username": "alice"},
+            )
+        self.assertEqual(response.status_code, 500)
+        msg = response.get_json()["msg"]
+        self.assertNotIn("super-secret-path-token", msg)
+        self.assertNotIn("13812345678", msg)
+        self.assertIn("[redacted]", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

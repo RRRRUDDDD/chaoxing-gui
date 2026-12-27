@@ -371,6 +371,15 @@ def _close_thread_session(chaoxing):
         manager.close_current_session()
 
 
+def _close_thread_sessions(chaoxing, thread_ids):
+    if not thread_ids:
+        return
+    manager = getattr(chaoxing, "session_manager", None)
+    close_many = getattr(manager, "close_sessions_for_threads", None)
+    if callable(close_many):
+        close_many(thread_ids)
+
+
 class JobProcessor:
     DEFAULT_NETWORK_BACKOFF_THRESHOLD = DEFAULT_NETWORK_BACKOFF_THRESHOLD
     DEFAULT_NETWORK_BACKOFF_SCHEDULE = DEFAULT_NETWORK_BACKOFF_SCHEDULE
@@ -590,11 +599,23 @@ class JobProcessor:
             for task in self.tasks:
                 self.task_queue.put(task)
         watcher = None
-        self._job_executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="chaoxing-job")
+        worker_count = 1 if self.serial_mode else min(self.worker_num, len(self.tasks))
+        job_pool_workers = min(max(5, worker_count), 16)
+        pool_thread_ids: set[int] = set()
+        pool_ids_lock = threading.Lock()
+
+        def _register_pool_thread():
+            with pool_ids_lock:
+                pool_thread_ids.add(threading.get_ident())
+
+        self._job_executor = ThreadPoolExecutor(
+            max_workers=job_pool_workers,
+            thread_name_prefix="chaoxing-job",
+            initializer=_register_pool_thread,
+        )
         try:
             watcher = self._start_cancel_watcher()
             self._retry_worker = self._start_thread(self.retry_thread, "chaoxing-retry")
-            worker_count = 1 if self.serial_mode else min(self.worker_num, len(self.tasks))
             for i in range(worker_count):
                 self._workers.append(self._start_thread(self.worker_thread, f"chaoxing-worker-{i + 1}"))
             self.task_queue.join()
@@ -612,7 +633,10 @@ class JobProcessor:
             for thread in self.threads:
                 thread.join()
             if self._job_executor is not None:
-                self._job_executor.shutdown()
+                self._job_executor.shutdown(wait=True)
+                with pool_ids_lock:
+                    exited_ids = tuple(pool_thread_ids)
+                _close_thread_sessions(self.chaoxing, exited_ids)
 
     def _start_cancel_watcher(self):
         """Poll an external stop request so workers react within a second.
@@ -660,16 +684,40 @@ class JobProcessor:
     def _refresh_serial_points(self, pending: list[ChapterTask]) -> None:
         if not pending or not any(bool(task.point.get("need_unlock")) for task in pending):
             return
-        try:
-            with _session_context(self.chaoxing):
-                point_list = self.chaoxing.get_course_point(
-                    self.course["courseId"],
-                    self.course["clazzId"],
-                    self.course["cpi"],
+        max_attempts = 3
+        point_list = None
+        for attempt in range(1, max_attempts + 1):
+            if self.cancelled() or self._stop.is_set():
+                return
+            if not self._wait_for_network_backoff():
+                return
+            try:
+                with _session_context(self.chaoxing):
+                    point_list = self.chaoxing.get_course_point(
+                        self.course["courseId"],
+                        self.course["clazzId"],
+                        self.course["cpi"],
+                    )
+            except Exception as exc:
+                if _is_network_exception(exc):
+                    self._record_network_failure(exc)
+                logger.warning(
+                    "刷新章节锁定状态失败 (第 {}/{} 次): {} - {}",
+                    attempt,
+                    max_attempts,
+                    self.course.get("title", ""),
+                    redact(exc),
                 )
-        except Exception as exc:
-            logger.warning("刷新章节锁定状态失败: {} - {}", self.course.get("title", ""), exc)
-            return
+                if self.cancelled() or self._stop.is_set() or self.network_circuit_open:
+                    return
+                if attempt >= max_attempts:
+                    return
+                delay = 0.0 if self.retry_interval == 0 else min(float(attempt), 3.0)
+                if delay > 0 and self._stop.wait(delay):
+                    return
+                continue
+            self._record_network_success()
+            break
 
         points = point_list.get("points") if isinstance(point_list, dict) else None
         if not isinstance(points, list):
@@ -992,22 +1040,27 @@ def process_chapter(
         # Queued jobs must not start after the user asked to stop.
         if stopped():
             return StudyResult.SKIPPED
-        # copy_context() carries the session manager binding; this thread's
-        # session stays open across jobs so its pooled connections get reused.
-        with _session_context(chaoxing):
-            effective_job_info = (
-                {**job_info, "chapter_title": point.get("title", "")}
-                if job.get("type") == "workid" and isinstance(job_info, dict) and "chapter_title" not in job_info
-                else job_info
-            )
-            result = process_job(
-                chaoxing, course, job, effective_job_info, speed,
-                progress_callback=video_progress_callback,
-                cancel_check=cancel_check,
-                point=point,
-                face_verify_handler=face_verify_handler,
-            )
-            return result if isinstance(result, StudyResult) else StudyResult.ERROR
+        # copy_context() carries the session manager binding; for course-wide
+        # pools sessions stay open across jobs and are recycled when the pool
+        # finishes; standalone per-chapter pools close on exit.
+        try:
+            with _session_context(chaoxing):
+                effective_job_info = (
+                    {**job_info, "chapter_title": point.get("title", "")}
+                    if job.get("type") == "workid" and isinstance(job_info, dict) and "chapter_title" not in job_info
+                    else job_info
+                )
+                result = process_job(
+                    chaoxing, course, job, effective_job_info, speed,
+                    progress_callback=video_progress_callback,
+                    cancel_check=cancel_check,
+                    point=point,
+                    face_verify_handler=face_verify_handler,
+                )
+                return result if isinstance(result, StudyResult) else StudyResult.ERROR
+        finally:
+            if job_executor is None:
+                _close_thread_session(chaoxing)
 
     if pending:
         if job_executor is not None:

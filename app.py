@@ -497,7 +497,7 @@ def create_app(
             return jsonify({"status": False, "msg": redact(exc)}), 400
         except Exception as exc:
             logger.error(f"打开下载目录失败: {exc}")
-            return jsonify({"status": False, "msg": f"无法打开下载目录：{exc}"}), 500
+            return jsonify({"status": False, "msg": f"无法打开下载目录：{redact(exc)}"}), 500
 
     @flask_app.route("/api/task/<task_id>/cancel-shutdown", methods=["POST"])
     def cancel_task_shutdown(task_id):

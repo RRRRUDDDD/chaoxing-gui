@@ -742,6 +742,90 @@ class SchedulerTests(unittest.TestCase):
                     config(**overrides),
                 )
 
+    def test_refresh_serial_points_retries_transient_timeout_and_counts_network_failures(self):
+        ch1 = point(1, need_unlock=False)
+        ch2 = point(2, need_unlock=True)
+        tasks = [main.ChapterTask(0, ch1), main.ChapterTask(1, ch2)]
+        client = Mock(session_manager=None)
+        attempts = []
+
+        def flaky_refresh(course_id, clazz_id, cpi):
+            attempts.append(len(attempts) + 1)
+            if len(attempts) < 3:
+                raise requests.exceptions.Timeout('transient timeout')
+            return {'points': [
+                {**ch1, 'has_finished': True, 'need_unlock': False},
+                {**ch2, 'need_unlock': False},
+            ]}
+
+        client.get_course_point.side_effect = flaky_refresh
+        visited = []
+
+        def process(_client, _course, pt, _speed, _cfg, **_kwargs):
+            visited.append(pt['id'])
+            return main.ChapterResult.SUCCESS
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=2, retry_interval=0))
+        with patch('api.study_runner.process_chapter', side_effect=process):
+            result = processor.run()
+
+        self.assertTrue(result.success)
+        self.assertEqual(attempts, [1, 2, 3])
+        self.assertEqual(visited, ['1', '2'])
+        # Network failure counter reset upon successful 3rd attempt.
+        self.assertEqual(processor.consecutive_network_failures, 0)
+
+        # Persistent timeouts count toward network failures and respect cancellation.
+        ch1b = point(1, need_unlock=False)
+        ch2b = point(2, need_unlock=True)
+        client_fail = Mock(session_manager=None)
+        client_fail.get_course_point.side_effect = requests.exceptions.Timeout('down')
+        proc_fail = main.JobProcessor(
+            client_fail, COURSE,
+            [main.ChapterTask(0, ch1b), main.ChapterTask(1, ch2b)],
+            config(jobs=1, retry_interval=0, network_failure_limit=10, network_backoff_threshold=10),
+        )
+        with patch('api.study_runner.process_chapter', return_value=main.ChapterResult.SUCCESS):
+            res_fail = proc_fail.run()
+        self.assertFalse(res_fail.success)
+        self.assertEqual(client_fail.get_course_point.call_count, 3)
+        self.assertEqual(proc_fail.consecutive_network_failures, 3)
+
+    def test_job_executor_scales_with_worker_count_and_recycles_pool_sessions(self):
+        from api.session import SessionManager
+
+        manager = SessionManager('pool-test')
+        self.addCleanup(manager.close)
+        client = SimpleNamespace(
+            session_manager=manager,
+            rate_limiter=Mock(),
+            get_job_list=Mock(return_value=([{'type': 'read', 'jobid': 'j1'}, {'type': 'read', 'jobid': 'j2'}], {})),
+        )
+        tasks = [main.ChapterTask(i, point(i + 1)) for i in range(8)]
+        observed_max_workers = []
+
+        def fake_job(_client, _course, job, *_args, **_kwargs):
+            # Create a thread-local session inside the job pool thread.
+            manager.get_session()
+            return StudyResult.SUCCESS
+
+        processor = main.JobProcessor(client, COURSE, tasks, config(jobs=8, retry_interval=0))
+        orig_tpe = study_runner.ThreadPoolExecutor
+
+        def capture_tpe(*args, **kwargs):
+            observed_max_workers.append(kwargs.get('max_workers'))
+            return orig_tpe(*args, **kwargs)
+
+        with patch('api.study_runner.ThreadPoolExecutor', side_effect=capture_tpe), \
+                patch('api.study_runner.process_job', side_effect=fake_job):
+            result = processor.run()
+
+        self.assertTrue(result.success)
+        self.assertEqual(observed_max_workers, [8])
+        # Every worker and job-pool session must be closed & untracked after run().
+        self.assertEqual(len(manager._sessions), 0)
+        self.assertEqual(len(manager._thread_sessions), 0)
+
 
 if __name__ == '__main__':
     unittest.main()

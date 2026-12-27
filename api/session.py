@@ -24,6 +24,7 @@ class SessionManager:
         self._lock = threading.RLock()
         self._local = threading.local()
         self._sessions = set()
+        self._thread_sessions: dict[int, requests.Session] = {}
         self._cookies = requests.cookies.RequestsCookieJar()
         self._revision = 0
         self._closed = False
@@ -33,6 +34,7 @@ class SessionManager:
         # first use, cookie republish and shutdown take the global RLock.
         session = getattr(self._local, 'session', None)
         if (session is not None
+                and not getattr(session, '_sm_closed', False)
                 and self._local.revision == self._revision
                 and not self._closed):
             return session
@@ -40,6 +42,9 @@ class SessionManager:
             if self._closed:
                 raise RuntimeError('HTTP session manager is closed')
             session = getattr(self._local, 'session', None)
+            if session is not None and getattr(session, '_sm_closed', False):
+                session = None
+                self._local.session = None
             if session is None:
                 session = requests.Session()
                 # Retry only safe reads. Login/submission POSTs must not be replayed.
@@ -52,9 +57,11 @@ class SessionManager:
                 session.request = functools.partial(session.request, timeout=HTTP_TIMEOUT)
                 session.headers.clear()
                 session.headers.update(gc.HEADERS)
+                session._sm_closed = False
                 self._local.session = session
                 self._local.revision = -1
                 self._sessions.add(session)
+                self._thread_sessions[threading.get_ident()] = session
             if self._local.revision != self._revision:
                 session.cookies.clear()
                 session.cookies.update(self._cookies)
@@ -90,13 +97,34 @@ class SessionManager:
             _current_manager.reset(token)
 
     def close_current_session(self):
+        tid = threading.get_ident()
         with self._lock:
             session = getattr(self._local, 'session', None)
             if session is None:
-                return
-            self._local.session = None
+                session = self._thread_sessions.pop(tid, None)
+                if session is None:
+                    return
+            else:
+                self._local.session = None
+                if self._thread_sessions.get(tid) is session:
+                    del self._thread_sessions[tid]
+            session._sm_closed = True
             self._sessions.discard(session)
         session.close()
+
+    def close_sessions_for_threads(self, thread_ids) -> int:
+        """Close and untrack sessions owned by exited worker pool threads."""
+        sessions_to_close = []
+        with self._lock:
+            for tid in thread_ids:
+                session = self._thread_sessions.pop(tid, None)
+                if session is not None:
+                    session._sm_closed = True
+                    self._sessions.discard(session)
+                    sessions_to_close.append(session)
+        for session in sessions_to_close:
+            session.close()
+        return len(sessions_to_close)
 
     def close(self):
         # Owners call this after joining their workers, not during live requests.
@@ -106,7 +134,10 @@ class SessionManager:
             self._closed = True
             sessions = tuple(self._sessions)
             self._sessions.clear()
+            self._thread_sessions.clear()
             self._cookies.clear()
+            for session in sessions:
+                session._sm_closed = True
         for session in sessions:
             session.close()
 

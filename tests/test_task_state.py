@@ -281,6 +281,81 @@ class TaskStoreTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.store.get_status(task_id)
 
+    def test_readonly_methods_bypass_edit_and_sanitize_outside_global_lock(self):
+        task_id = self.create()
+        self.store.append_log(task_id, "log line")
+        with self.store.edit(task_id) as task:
+            task.status["error"] = "13812345678"
+            task.details["courses"] = [{"error": "13912345678"}]
+
+        lock_held_during_sanitize = []
+
+        def spy_sanitize(value):
+            # Probe from another thread whether self._lock is held during sanitize_errors.
+            acquired = []
+
+            def probe():
+                got = self.store._lock.acquire(blocking=False)
+                acquired.append(got)
+                if got:
+                    self.store._lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(2)
+            lock_held_during_sanitize.append(not acquired[0])
+            return sanitize_errors(value)
+
+        with patch.object(self.store, "edit", side_effect=AssertionError("read-only paths must not call edit()")), \
+                patch("api.task_state.sanitize_errors", side_effect=spy_sanitize) as spy:
+            logs = self.store.read_logs(task_id)
+            self.assertEqual(len(logs["data"]), 1)
+            self.assertEqual(spy.call_count, 0)
+
+            status = self.store.get_status(task_id)
+            details = self.store.get_details(task_id)
+
+        self.assertEqual(status["error"], "[redacted account]")
+        self.assertEqual(details["courses"][0]["error"], "[redacted account]")
+        self.assertEqual(lock_held_during_sanitize, [False, False])
+
+    def test_checkpoint_disk_write_runs_outside_global_lock_with_per_task_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_file = Path(directory) / "tasks.json"
+            settings = {
+                "course_list": ["c1"], "jobs": 1, "speed": 1,
+                "retry_interval": 1, "notopen_action": "retry",
+                "tiku_config": {}, "notification_config": {},
+            }
+            store = TaskStore(state_file=state_file, clock=lambda: self.now, wall_time=lambda: self.now)
+            self.addCleanup(store.close)
+            task_id = store.create("alice", {"progress": 0}, {"courses": []}, resume_config=settings)
+            store.append_log(task_id, "running")
+
+            entered_disk = threading.Event()
+            release_disk = threading.Event()
+            orig_write = store._write_payload_to_disk
+
+            def slow_disk_write(tid, payload):
+                entered_disk.set()
+                release_disk.wait(3)
+                return orig_write(tid, payload)
+
+            with patch.object(store, "_write_payload_to_disk", side_effect=slow_disk_write):
+                writer = threading.Thread(target=store.checkpoint, args=(task_id,))
+                writer.start()
+                try:
+                    self.assertTrue(entered_disk.wait(3))
+                    # While disk fsync/replace is blocked, read_logs and get_status must NOT block on global lock.
+                    logs = store.read_logs(task_id)
+                    status = store.get_status(task_id)
+                    self.assertEqual(len(logs["data"]), 1)
+                    self.assertEqual(status["progress"], 0)
+                finally:
+                    release_disk.set()
+                    writer.join(3)
+            self.assertFalse(writer.is_alive())
+
 
 if __name__ == "__main__":
     unittest.main()

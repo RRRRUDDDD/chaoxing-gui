@@ -91,6 +91,60 @@ class TelegramContractTests(unittest.TestCase):
         self.assertIn('&amp;', body['text'])
 
 
+class WebhookSecurityTests(unittest.TestCase):
+    def test_invalid_scheme_or_metadata_url_is_rejected_at_init_and_post(self):
+        for bad_url in (
+            'file:///etc/passwd',
+            'ftp://example.invalid/hook',
+            'javascript:alert(1)',
+            'http://169.254.169.254/latest/meta-data/',
+            'http://metadata.google.internal/computeMetadata/v1/',
+            'https://example.invalid/hook\nX-Inject: 1',
+            'http:///missing-host',
+        ):
+            with self.subTest(bad_url=bad_url):
+                svc = Bark()
+                svc.config_set({'url': bad_url})
+                svc.init_notification()
+                self.assertTrue(svc.disabled)
+
+                direct = Bark()
+                direct.url = bad_url
+                with patch('api.notification.requests.post') as post:
+                    self.assertFalse(direct.send('hello', attempts=1))
+                post.assert_not_called()
+
+    def test_redirects_block_cross_host_and_https_downgrade_but_allow_same_host_https_upgrade(self):
+        for start_url, location in (
+            ('https://hook.example.invalid/notify', 'https://evil.example.invalid/steal'),
+            ('https://hook.example.invalid/notify', 'http://hook.example.invalid/downgrade'),
+            ('https://hook.example.invalid/notify', 'http://169.254.169.254/latest/meta-data/'),
+        ):
+            with self.subTest(start_url=start_url, location=location):
+                svc = Bark()
+                svc.url = start_url
+                redir = Mock(status_code=302, headers={'Location': location})
+                with patch('api.notification.requests.post', return_value=redir) as post:
+                    self.assertFalse(svc.send('secret-msg', attempts=1))
+                post.assert_called_once()
+                self.assertIs(post.call_args.kwargs['allow_redirects'], False)
+                redir.close.assert_called_once()
+
+        # Same-host http -> https upgrade is permitted.
+        svc = Bark()
+        svc.url = 'http://hook.example.invalid/notify'
+        redir = Mock(status_code=307, headers={'Location': 'https://hook.example.invalid/notify'})
+        ok = Mock(status_code=200)
+        ok.raise_for_status.return_value = None
+        ok.json.return_value = {'code': 200}
+        with patch('api.notification.requests.post', side_effect=[redir, ok]) as post:
+            self.assertTrue(svc.send('hello', attempts=1))
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[1].args[0], 'https://hook.example.invalid/notify')
+        redir.close.assert_called_once()
+        ok.close.assert_called_once()
+
+
 if __name__ == '__main__':
     """config.ini.example must only advertise keys the code actually reads."""
 

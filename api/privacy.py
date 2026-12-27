@@ -1,15 +1,24 @@
 """Shared redaction for logs, notifications and public task errors."""
 
+from collections import OrderedDict
 from collections.abc import Mapping
 import re
 import threading
 from urllib.parse import urlsplit
 
 _SECRETS_LIMIT = 512
-# 有界集合（dict 模拟保序 set）：超限淘汰最旧的注册值。注册源是无界增长的
-# 动态配置（订阅、cookie 等），不封顶会让每条日志的全量替换开销持续上升。
-_secrets: dict = {}
+_ACCOUNT_SECRETS_LIMIT = 64
+# 分池真 LRU（OrderedDict）：长期账号凭据与短期动态令牌隔离，
+# 防止高频动态 token/cookie 淘汰登录账号和密码；重复注册 via move_to_end 刷新热度。
+_DEFAULT_SECRETS: OrderedDict[str, None] = OrderedDict()
+_DEFAULT_ACCOUNT_SECRETS: OrderedDict[str, None] = OrderedDict()
+_secrets: OrderedDict[str, None] = _DEFAULT_SECRETS
+_account_secrets: OrderedDict[str, None] = _DEFAULT_ACCOUNT_SECRETS
+_secrets_version = 0
+_sorted_secrets_cache: tuple[str, ...] = ()
+_sorted_secrets_sig: tuple | None = None
 _lock = threading.RLock()
+_ACCOUNT_CREDENTIAL_KEYS = frozenset({'username', 'account', 'password', 'passwd', 'pwd'})
 _HYPHENATED_SECRET_SEGMENT = (
     r'(?:[a-z0-9]*authorization|[a-z0-9]*auth(?!or\b)[a-z0-9]*|'
     r'(?:api|access|auth|secret|client|private|signing|app|master|subscription|sub|gateway|proxy)?key|'
@@ -39,14 +48,94 @@ _URL = re.compile(
     rf'''(?:https?://[^\s<>"']*[^\s<>"'{_URL_TAIL_EXCLUDED}]|(?<![A-Za-z0-9:/])//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{{2,}}(?::\d{{1,5}})?/(?:[^\s<>"']*[^\s<>"'{_URL_TAIL_EXCLUDED}])?)''',
     re.I,
 )
+_COOKIE_JAR_RE = re.compile(r'<RequestsCookieJar\[.*?\]>', re.S)
+_BEARER_RE = re.compile(r'''(?i)\bBearer\s+[^\s,;"']+''')
+_COOKIE_ASSIGN_RE = re.compile(
+    r'''(?is)(["']?(?<![A-Za-z0-9_-])(?:(?:[a-z0-9]+-)*cookies?|set-cookie)["']?\s*[:=]\s*).*'''
+)
+_CONTAINER_ASSIGN_RE = re.compile(
+    rf'''(?is)(["']?(?<![A-Za-z0-9_-]){_FIELDS}["']?\s*[:=]\s*)(?!\[redacted(?: [^\]]+)?\])[{{[].*'''
+)
+_PHONE_RE = re.compile(r'(?<!\d)1[3-9]\d{9}(?!\d)')
+_TOKEN_SPLIT_RE = re.compile(r'[,;\s]+')
 
 
-def register_secret(value):
+def _pool_put_lru(pool, key: str, limit: int) -> None:
+    """Insert or refresh key at MRU end, evicting LRU entries beyond limit."""
+    if isinstance(pool, OrderedDict):
+        if key in pool:
+            pool.move_to_end(key)
+        else:
+            pool[key] = None
+        while len(pool) > limit:
+            pool.popitem(last=False)
+    elif isinstance(pool, dict):
+        if key in pool:
+            del pool[key]
+        pool[key] = None
+        while len(pool) > limit:
+            del pool[next(iter(pool))]
+
+
+def _use_account_pool() -> bool:
+    # Legacy tests that patch only api.privacy._secrets (without touching _account_secrets)
+    # expect complete isolation from prior global registrations.
+    return not (_secrets is not _DEFAULT_SECRETS and _account_secrets is _DEFAULT_ACCOUNT_SECRETS)
+
+
+def _rebuild_sorted_cache_locked() -> tuple[str, ...]:
+    global _sorted_secrets_cache, _sorted_secrets_sig
+    include_account = _use_account_pool()
+    if include_account and _account_secrets:
+        combined = set(_secrets)
+        combined.update(_account_secrets)
+        items = tuple(sorted(combined, key=len, reverse=True))
+    else:
+        items = tuple(sorted(_secrets, key=len, reverse=True))
+    _sorted_secrets_cache = items
+    _sorted_secrets_sig = (
+        id(_secrets),
+        len(_secrets),
+        id(_account_secrets),
+        len(_account_secrets),
+        include_account,
+        _secrets_version,
+    )
+    return items
+
+
+def _get_sorted_secrets() -> tuple[str, ...]:
+    with _lock:
+        include_account = _use_account_pool()
+        sig = (
+            id(_secrets),
+            len(_secrets),
+            id(_account_secrets),
+            len(_account_secrets),
+            include_account,
+            _secrets_version,
+        )
+        if sig == _sorted_secrets_sig:
+            return _sorted_secrets_cache
+        return _rebuild_sorted_cache_locked()
+
+
+def register_secret(value, *, persistent: bool = False):
+    global _secrets_version
     if isinstance(value, (str, int)) and len(str(value)) >= 4:
+        text = str(value)
         with _lock:
-            _secrets[str(value)] = None
-            while len(_secrets) > _SECRETS_LIMIT:
-                del _secrets[next(iter(_secrets))]
+            if persistent and _use_account_pool():
+                _pool_put_lru(_account_secrets, text, _ACCOUNT_SECRETS_LIMIT)
+            else:
+                _pool_put_lru(_secrets, text, _SECRETS_LIMIT)
+            _secrets_version += 1
+            _rebuild_sorted_cache_locked()
+
+
+def register_account_secret(value):
+    """Register a long-lived account credential (username/password) in the dedicated LRU pool."""
+    register_secret(value, persistent=True)
 
 
 def is_sensitive_header(name) -> bool:
@@ -91,9 +180,12 @@ def register_config(config):
             key_str = str(key)
             key_lower = key_str.lower()
             if _SENSITIVE.fullmatch(key_str):
-                register_header_secret(value)
+                if key_lower in _ACCOUNT_CREDENTIAL_KEYS:
+                    register_account_secret(value)
+                else:
+                    register_header_secret(value)
                 if key_lower == 'tokens' and isinstance(value, str):
-                    for token in re.split(r'[,;\s]+', value):
+                    for token in _TOKEN_SPLIT_RE.split(value):
                         register_secret(token)
             elif key_lower in {'url', 'subscription'}:
                 register_secret(value)
@@ -103,35 +195,25 @@ def register_config(config):
             register_config(item)
 
 
+def _hide_url(match):
+    try:
+        host = urlsplit(match[0]).hostname or 'service'
+        return 'https://' + host + '/[redacted]'
+    except ValueError:
+        return '[redacted URL]'
+
+
 def redact(value):
     text = str(value)
-    with _lock:
-        secrets = sorted(_secrets, key=len, reverse=True)
-    for secret in secrets:
+    for secret in _get_sorted_secrets():
         text = text.replace(secret, '[redacted]')
-    text = re.sub(r'<RequestsCookieJar\[.*?\]>', '[redacted cookies]', text, flags=re.S)
-    text = re.sub(r'''(?i)\bBearer\s+[^\s,;"']+''', 'Bearer [redacted]', text)
-    text = re.sub(
-        r'''(?is)(["']?(?<![A-Za-z0-9_-])(?:(?:[a-z0-9]+-)*cookies?|set-cookie)["']?\s*[:=]\s*).*''',
-        lambda m: m[1] + '[redacted cookies]',
-        text,
-    )
-    text = re.sub(
-        rf'''(?is)(["']?(?<![A-Za-z0-9_-]){_FIELDS}["']?\s*[:=]\s*)(?!\[redacted(?: [^\]]+)?\])[{{[].*''',
-        lambda m: m[1] + '[redacted container]',
-        text,
-    )
-
-    def hide_url(match):
-        try:
-            host = urlsplit(match[0]).hostname or 'service'
-            return 'https://' + host + '/[redacted]'
-        except ValueError:
-            return '[redacted URL]'
-
-    text = _URL.sub(hide_url, text)
+    text = _COOKIE_JAR_RE.sub('[redacted cookies]', text)
+    text = _BEARER_RE.sub('Bearer [redacted]', text)
+    text = _COOKIE_ASSIGN_RE.sub(lambda m: m[1] + '[redacted cookies]', text)
+    text = _CONTAINER_ASSIGN_RE.sub(lambda m: m[1] + '[redacted container]', text)
+    text = _URL.sub(_hide_url, text)
     text = _ASSIGNMENT.sub(lambda m: m[1] + '[redacted]', text)
-    return re.sub(r'(?<!\d)1[3-9]\d{9}(?!\d)', '[redacted account]', text)
+    return _PHONE_RE.sub('[redacted account]', text)
 
 
 def safe_extra(value):

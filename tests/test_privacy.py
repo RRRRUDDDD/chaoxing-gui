@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import io
 import tempfile
 import unittest
@@ -14,9 +15,12 @@ from api.task_state import TaskStore
 
 class PrivacyTests(unittest.TestCase):
     def setUp(self):
-        self.registry = patch.object(privacy, '_secrets', {})
+        self.registry = patch.object(privacy, '_secrets', OrderedDict())
         self.registry.start()
         self.addCleanup(self.registry.stop)
+        self.account_registry = patch.object(privacy, '_account_secrets', OrderedDict())
+        self.account_registry.start()
+        self.addCleanup(self.account_registry.stop)
 
     def test_structures_urls_headers_and_registered_values(self):
         privacy.register_config({'headers': {'Authorization': 'Bearer canary-key'},
@@ -263,3 +267,33 @@ class PrivacyTests(unittest.TestCase):
         ):
             self.assertNotIn(leaked, privacy.redact(f"upstream error: {leaked}"))
         self.assertIn("BenignAppTitle", privacy.redact("app=BenignAppTitle"))
+
+    def test_true_lru_move_to_end_and_account_credential_pool_isolation(self):
+        with patch.object(privacy, '_SECRETS_LIMIT', 3):
+            # Register long-lived account credentials in dedicated pool.
+            privacy.register_account_secret('acct-user-canary')
+            privacy.register_account_secret('acct-pass-canary')
+
+            # Register short-lived tokens and touch 'tok-one' again to refresh its LRU position.
+            privacy.register_secret('tok-one')
+            privacy.register_secret('tok-two')
+            privacy.register_secret('tok-three')
+            privacy.register_secret('tok-one')  # MRU now: [tok-two, tok-three, tok-one]
+            privacy.register_secret('tok-four')  # Evicts tok-two (LRU), keeps tok-one!
+
+            self.assertEqual(list(privacy._secrets), ['tok-three', 'tok-one', 'tok-four'])
+            self.assertNotIn('tok-one', privacy.redact('leak tok-one'))
+            self.assertIn('tok-two', privacy.redact('leak tok-two'))
+
+            # Flood short-lived tokens: long-lived account credentials must NEVER be evicted.
+            for idx in range(20):
+                privacy.register_secret(f'ephemeral-tok-{idx:02d}')
+            redacted = privacy.redact('user=acct-user-canary pass=acct-pass-canary')
+            self.assertNotIn('acct-user-canary', redacted)
+            self.assertNotIn('acct-pass-canary', redacted)
+
+        # Cached sorted tuple must be reused across repeated redact() calls without re-sorting.
+        first_tuple = privacy._get_sorted_secrets()
+        second_tuple = privacy._get_sorted_secrets()
+        self.assertIs(first_tuple, second_tuple)
+        self.assertEqual(first_tuple, tuple(sorted(first_tuple, key=len, reverse=True)))

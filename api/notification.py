@@ -4,12 +4,14 @@
 """
 
 import configparser
+import ipaddress
 import os
 import re
 import subprocess
 import sys
 from abc import ABC, abstractmethod
 from typing import Callable, Dict, Optional
+from urllib.parse import urljoin, urlsplit
 from xml.sax.saxutils import escape
 
 import requests
@@ -19,6 +21,40 @@ from api.privacy import redact, register_config
 
 
 NOTIFICATION_TIMEOUT = (5, 10)
+_NOTIFICATION_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_NOTIFICATION_REDIRECTS = 3
+_UNSAFE_URL_CHARS = re.compile(r"[\x00-\x20\x7f]")
+_BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
+
+
+def _validate_webhook_url(url: str) -> str:
+    """Validate an external notification webhook URL (http/https only, no cloud metadata/link-local)."""
+    if not isinstance(url, str):
+        raise ValueError("通知地址必须为字符串")
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > 2048 or _UNSAFE_URL_CHARS.search(cleaned):
+        raise ValueError("通知地址格式无效")
+    try:
+        parts = urlsplit(cleaned)
+        _ = parts.port
+    except ValueError:
+        raise ValueError("通知地址格式无效") from None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        raise ValueError("通知地址仅支持 http 或 https 协议")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("拒绝访问云元数据地址")
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise ValueError("拒绝访问链路本地或保留地址")
+    return cleaned
 
 
 class NotificationService(ABC):
@@ -110,14 +146,54 @@ class NotificationService(ABC):
 
     def _post(self, provider: str, ok: Optional[Callable[[dict], bool]] = None, **kwargs) -> bool:
         """
-        HTTP 通知服务共用的发送路径：POST 后校验状态码与 JSON 响应。
+        HTTP 通知服务共用的发送路径：校验地址与重定向边界后 POST，并校验状态码与 JSON 响应。
 
         Args:
             provider: 日志中显示的服务名（如 "Server酱"）
             ok: 可选的响应级成功判定；为 None 时任何可解析的 JSON 都视为送达
         """
         try:
-            response = requests.post(self.url, timeout=NOTIFICATION_TIMEOUT, **kwargs)
+            current_url = _validate_webhook_url(self.url)
+        except ValueError as exc:
+            logger.error("{}通知地址无效: {}", provider, exc)
+            return False
+
+        origin_host = (urlsplit(current_url).hostname or "").lower()
+        response = None
+        try:
+            for _ in range(_MAX_NOTIFICATION_REDIRECTS + 1):
+                response = requests.post(
+                    current_url,
+                    timeout=NOTIFICATION_TIMEOUT,
+                    allow_redirects=False,
+                    **kwargs,
+                )
+                status_code = getattr(response, "status_code", None)
+                if status_code in _NOTIFICATION_REDIRECT_STATUSES:
+                    headers = getattr(response, "headers", None) or {}
+                    location = headers.get("Location") or headers.get("location")
+                    if callable(getattr(response, "close", None)):
+                        response.close()
+                    response = None
+                    if not location:
+                        logger.error("{}通知重定向缺少目标地址", provider)
+                        return False
+                    next_url = _validate_webhook_url(urljoin(current_url, str(location)))
+                    prev_scheme = urlsplit(current_url).scheme.lower()
+                    next_parts = urlsplit(next_url)
+                    if prev_scheme == "https" and next_parts.scheme.lower() != "https":
+                        logger.error("{}通知拒绝 HTTPS 降级重定向", provider)
+                        return False
+                    if (next_parts.hostname or "").lower() != origin_host:
+                        logger.error("{}通知拒绝跨站重定向", provider)
+                        return False
+                    current_url = next_url
+                    continue
+                break
+            else:
+                logger.error("{}通知重定向次数过多", provider)
+                return False
+
             response.raise_for_status()
             result = response.json()
         except requests.RequestException as exc:
@@ -126,6 +202,9 @@ class NotificationService(ABC):
         except ValueError as exc:
             logger.error("{}返回数据解析失败: {}", provider, exc)
             return False
+        finally:
+            if response is not None and callable(getattr(response, "close", None)):
+                response.close()
         if ok is not None and not ok(result):
             logger.error("{}通知发送失败: {}", provider, result)
             return False
@@ -192,7 +271,12 @@ class ServerChan(NotificationService):
             logger.info("未找到Server酱url配置，已忽略该通知服务")
             return
 
-        self.url = self._conf['url']
+        try:
+            self.url = _validate_webhook_url(self._conf['url'])
+        except ValueError as exc:
+            self.disabled = True
+            logger.error("Server酱url配置无效，已忽略该通知服务: {}", exc)
+            return
         logger.info("已初始化Server酱通知服务")
 
     def _send(self, message: str) -> bool:
@@ -220,7 +304,12 @@ class Qmsg(NotificationService):
             logger.info("未找到Qmsg酱url配置，已忽略该通知服务")
             return
 
-        self.url = self._conf['url']
+        try:
+            self.url = _validate_webhook_url(self._conf['url'])
+        except ValueError as exc:
+            self.disabled = True
+            logger.error("Qmsg酱url配置无效，已忽略该通知服务: {}", exc)
+            return
         logger.info("已初始化Qmsg酱通知服务")
 
     def _send(self, message: str) -> bool:
@@ -247,7 +336,12 @@ class Bark(NotificationService):
             logger.info("未找到Bark的url配置，已忽略该通知服务")
             return
 
-        self.url = self._conf['url']
+        try:
+            self.url = _validate_webhook_url(self._conf['url'])
+        except ValueError as exc:
+            self.disabled = True
+            logger.error("Bark的url配置无效，已忽略该通知服务: {}", exc)
+            return
         logger.info("已初始化Bark通知服务")
 
     def _send(self, message: str) -> bool:
@@ -270,8 +364,13 @@ class Telegram(NotificationService):
             self.disabled = True
             logger.info("未找到Telegram的url或tg_chat_id配置，已忽略该通知服务")
             return
+        try:
+            self.url = _validate_webhook_url(self._conf['url'])
+        except ValueError as exc:
+            self.disabled = True
+            logger.error("Telegram的url配置无效，已忽略该通知服务: {}", exc)
+            return
         self.tg_chat_id = self._conf['tg_chat_id']
-        self.url = self._conf['url']
         logger.info("已初始化Telegram通知服务")
 
     def _send(self, message: str) -> bool:

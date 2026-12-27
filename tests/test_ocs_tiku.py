@@ -157,7 +157,7 @@ class TikuOcsTests(unittest.TestCase):
         self.assertIsInstance(loaded, TikuOcs)
         loaded.init_tiku()
 
-        def fake_get(method, url, params=None, headers=None, timeout=None):
+        def fake_get(method, url, params=None, headers=None, timeout=None, **kwargs):
             response = Mock()
             response.raise_for_status.return_value = None
             if url.startswith("https://empty.test"):
@@ -225,7 +225,7 @@ class TikuOcsTests(unittest.TestCase):
         ]})
         tiku.init_tiku()
 
-        def fake_get(method, url, params=None, headers=None, timeout=None):
+        def fake_get(method, url, params=None, headers=None, timeout=None, **kwargs):
             if "down.test" in url:
                 raise requests.ConnectionError("offline")
             response = Mock()
@@ -798,6 +798,74 @@ class AdditionalCompatibilityTests(unittest.TestCase):
             for t in threads:
                 t.join(5)
         self.assertEqual(bank._wrapper_failures.get(0), 3)
+
+    def test_streaming_byte_limits_enforced_for_subscription_and_wrapper(self):
+        from api.ocs_tiku import (
+            ResponseParseError,
+            _MAX_SUBSCRIPTION_BYTES,
+            _MAX_WRAPPER_RESPONSE_BYTES,
+            fetch_subscription,
+        )
+
+        consumed = []
+
+        class StreamingResp:
+            def __init__(self, chunks, headers=None):
+                self._chunks = chunks
+                self.headers = headers or {}
+                self.encoding = "utf-8"
+                self.closed = False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size=16384):
+                for idx, chunk in enumerate(self._chunks):
+                    consumed.append(idx)
+                    yield chunk
+
+            def close(self):
+                self.closed = True
+
+        # Subscription exceeding _MAX_SUBSCRIPTION_BYTES stops streaming early and closes response.
+        big_chunks = [b"x" * 200_000, b"x" * 200_000, b"x" * 200_000, b"never-read"]
+        sub_resp = StreamingResp(big_chunks)
+        with requests.Session() as sess, patch.object(sess, "request", return_value=sub_resp) as req:
+            with self.assertRaisesRegex(ValueError, "过大"):
+                fetch_subscription("https://bank.test/ocs.json", sess)
+        self.assertIs(req.call_args.kwargs["stream"], True)
+        self.assertTrue(sub_resp.closed)
+        self.assertNotIn(3, consumed)
+
+        # Content-Length header exceeding limit rejects immediately without reading body.
+        consumed.clear()
+        hdr_resp = StreamingResp([b"[]"], headers={"Content-Length": str(_MAX_SUBSCRIPTION_BYTES + 1)})
+        with requests.Session() as sess, patch.object(sess, "request", return_value=hdr_resp):
+            with self.assertRaisesRegex(ValueError, "过大"):
+                fetch_subscription("https://bank.test/ocs.json", sess)
+        self.assertEqual(consumed, [])
+        self.assertTrue(hdr_resp.closed)
+
+        # Wrapper response exceeding _MAX_WRAPPER_RESPONSE_BYTES aborts mid-stream.
+        consumed.clear()
+        chunk_size = (_MAX_WRAPPER_RESPONSE_BYTES // 2) + 1024
+        wrap_resp = StreamingResp([b"a" * chunk_size, b"b" * chunk_size, b"c" * chunk_size])
+        wrapper = normalize_wrapper(_wrapper(contentType="text"))
+        with requests.Session() as sess, patch.object(sess, "request", return_value=wrap_resp) as req:
+            with self.assertRaisesRegex(ResponseParseError, "response_too_large"):
+                request_wrapper(wrapper, question_env({"title": "Q"}), sess)
+        self.assertIs(req.call_args.kwargs["stream"], True)
+        self.assertTrue(wrap_resp.closed)
+        self.assertNotIn(2, consumed)
+
+        # Valid streamed JSON payload parses cleanly.
+        ok_resp = StreamingResp([b'{"code":1,', b'"answer":"A"}'])
+        json_wrapper = normalize_wrapper(_wrapper(contentType="json"))
+        with requests.Session() as sess, patch.object(sess, "request", return_value=ok_resp):
+            parsed = request_wrapper(json_wrapper, question_env({"title": "Q"}), sess)
+        self.assertEqual(parsed, {"code": 1, "answer": "A"})
+        self.assertTrue(ok_resp.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

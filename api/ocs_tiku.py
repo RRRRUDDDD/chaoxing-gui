@@ -34,6 +34,8 @@ from api.session import get_current_session
 _MAX_WRAPPERS = 20
 _MAX_HANDLER_LENGTH = 8000
 _MAX_SUBSCRIPTION_BYTES = 512_000
+_MAX_WRAPPER_RESPONSE_BYTES = 2 * 1024 * 1024
+_STREAM_CHUNK_SIZE = 16384
 # 熔断：连续失败达到上限后，本任务内跳过该题库；401/403 认证拒绝立即熔断。
 _WRAPPER_FAILURE_LIMIT = 3
 # 计入熔断的失败都是"题库不可达或响应不可用"；no_answer/unmatched 说明题库在线。
@@ -149,13 +151,71 @@ def _send(session: requests.Session, method: str, url: str, **kwargs) -> request
         return session.request(method, url, **kwargs)
 
 
+def _read_bounded_stream(
+    response: Any,
+    max_bytes: int,
+    *,
+    too_large_exc: type[Exception],
+    too_large_msg: str,
+) -> bytes | None:
+    """Stream response body in chunks enforcing max_bytes; returns None for non-streaming mock objects."""
+    headers = getattr(response, "headers", None)
+    if isinstance(headers, Mapping):
+        raw_length = headers.get("Content-Length") or headers.get("content-length")
+        if isinstance(raw_length, (str, int)):
+            try:
+                declared_length = int(raw_length)
+            except ValueError:
+                declared_length = None
+            if declared_length is not None and declared_length > max_bytes:
+                raise too_large_exc(too_large_msg)
+    iter_fn = getattr(response, "iter_content", None)
+    if callable(iter_fn):
+        raw_iter = iter_fn(chunk_size=_STREAM_CHUNK_SIZE)
+        try:
+            iterator = iter(raw_iter)
+        except TypeError:
+            iterator = None
+        if iterator is not None:
+            buf = bytearray()
+            saw_bytes = False
+            for chunk in iterator:
+                if not isinstance(chunk, (bytes, bytearray)):
+                    return None
+                saw_bytes = True
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise too_large_exc(too_large_msg)
+            if saw_bytes or isinstance(response, requests.Response):
+                return bytes(buf)
+    raw_content = getattr(response, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > max_bytes:
+        raise too_large_exc(too_large_msg)
+    return None
+
+
+def _response_encoding(response: Any) -> str:
+    enc = getattr(response, "encoding", None)
+    if isinstance(enc, str) and enc.strip():
+        return enc
+    return "utf-8"
+
+
 def fetch_subscription(url: str, session: requests.Session) -> Any:
     checked = _check_http_url(url)
-    response = _send(session, "get", checked, timeout=20)
+    response = _send(session, "get", checked, timeout=20, stream=True)
     try:
         response.raise_for_status()
-        if len(response.content) > _MAX_SUBSCRIPTION_BYTES:
-            raise ValueError("题库订阅内容过大")
+        streamed = _read_bounded_stream(
+            response,
+            _MAX_SUBSCRIPTION_BYTES,
+            too_large_exc=ValueError,
+            too_large_msg="题库订阅内容过大",
+        )
+        if streamed is not None:
+            return json.loads(streamed.decode(_response_encoding(response), errors="replace"))
         return response.json()
     finally:
         response.close()
@@ -280,20 +340,37 @@ def request_wrapper(wrapper: Mapping[str, Any], env: Mapping[str, Any], session:
         parts = urlsplit(url)
         query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key not in data]
         url = urlunsplit(parts._replace(query=urlencode(query)))
-        response = _send(session, "get", url, params=data or None, headers=headers, timeout=30)
+        response = _send(session, "get", url, params=data or None, headers=headers, timeout=30, stream=True)
     else:
         content_type = next((value for key, value in headers.items() if key.lower() == "content-type"), "")
         form = wrapper["request_type"] == "GM_xmlhttpRequest" and content_type == "application/x-www-form-urlencoded"
         body = data if form else payload.encode("utf-8")
-        response = _send(session, "post", url, data=body, headers=headers, timeout=30)
+        response = _send(session, "post", url, data=body, headers=headers, timeout=30, stream=True)
     try:
         response.raise_for_status()
+        streamed = _read_bounded_stream(
+            response,
+            _MAX_WRAPPER_RESPONSE_BYTES,
+            too_large_exc=ResponseParseError,
+            too_large_msg="response_too_large",
+        )
+        if streamed is not None:
+            text = streamed.decode(_response_encoding(response), errors="replace")
+            if wrapper["content_type"] == "json":
+                try:
+                    return json.loads(text)
+                except ValueError:
+                    raise ResponseParseError("invalid_json_response") from None
+            return text
         if wrapper["content_type"] == "json":
             try:
                 return response.json()
             except ValueError:
                 raise ResponseParseError("invalid_json_response") from None
-        return response.text
+        text = response.text
+        if isinstance(text, str) and len(text.encode("utf-8")) > _MAX_WRAPPER_RESPONSE_BYTES:
+            raise ResponseParseError("response_too_large")
+        return text
     finally:
         response.close()
 

@@ -27,7 +27,7 @@ from api.cookies import (
     save_cookies,
 )
 from api.logger import truncated
-from api.privacy import redact, register_secret
+from api.privacy import redact, register_account_secret, register_secret
 from api.quiz_retry import OBJECTIVE_TYPES, QuizRetryState, canonical_objective_answer
 from api.review_sync import (
     format_answer_for_bank,
@@ -249,8 +249,8 @@ class Account:
     password = None
 
     def __init__(self, _username, _password):
-        register_secret(_username)
-        register_secret(_password)
+        register_account_secret(_username)
+        register_account_secret(_password)
         self.username = _username
         self.password = _password
 
@@ -422,7 +422,9 @@ class Chaoxing:
         logger.trace("正在尝试登录...")
         resp = _session.post(_url, headers=gc.HEADERS, data=_data, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
-        result = resp.json()
+        result = self._parse_json_dict(resp, "登录")
+        if result is None:
+            return {"status": False, "msg": "登录接口返回数据格式异常，请稍后重试"}
         if result.get("status") is True:
             save_cookies(_session, self.account.username)
             self.session_manager.set_cookies(_session.cookies)
@@ -1434,6 +1436,18 @@ class Chaoxing:
         return edited_count
 
     @staticmethod
+    def _parse_json_dict(resp, label: str) -> Optional[dict]:
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            logger.warning("{}响应 JSON 解析失败: {}, 摘要={}", label, exc, truncated(getattr(resp, "text", "")))
+            return None
+        if not isinstance(payload, dict):
+            logger.warning("{}响应格式异常（期望 JSON 对象）: {}", label, truncated(getattr(resp, "text", "")))
+            return None
+        return payload
+
+    @staticmethod
     def _post_work_form(_session, form_data: dict) -> tuple[bool, Optional[StudyResult]]:
         """Submit or save the quiz form. Returns (ok, terminal_result_if_failed)."""
         res = _session.post(
@@ -1457,9 +1471,11 @@ class Chaoxing:
         )
         action_label = "提交" if form_data.get("pyFlag") == "" else "保存"
         if res.status_code == 200:
-            res_json = res.json()
-            if res_json["status"]:
-                logger.info(f'{action_label}答题成功 -> {res_json["msg"]}')
+            res_json = Chaoxing._parse_json_dict(res, f"{action_label}答题")
+            if res_json is None:
+                return False, StudyResult.ERROR
+            if res_json.get("status"):
+                logger.info(f'{action_label}答题成功 -> {res_json.get("msg", "")}')
                 return True, None
             msg = str(res_json.get("msg", ""))
             if "已过期" in msg:
@@ -2054,10 +2070,11 @@ class Chaoxing:
         if _resp.status_code != 200:
             logger.error(f"阅读任务学习失败 -> [{_resp.status_code}]{_resp.text}")
             return StudyResult.ERROR
-        else:
-            _resp_json = _resp.json()
-            logger.info(f"阅读任务学习 -> {_resp_json['msg']}")
-            return StudyResult.SUCCESS
+        _resp_json = self._parse_json_dict(_resp, "阅读任务学习")
+        if _resp_json is None:
+            return StudyResult.ERROR
+        logger.info(f"阅读任务学习 -> {_resp_json.get('msg', '')}")
+        return StudyResult.SUCCESS
 
     def study_emptypage(self, _course, point, cancel_check=None) -> StudyResult:
         _session = self.session_manager.get_session()

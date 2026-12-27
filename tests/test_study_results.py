@@ -448,6 +448,54 @@ class StudyResultTests(unittest.TestCase):
         self.assertEqual(res, StudyResult.ERROR)
         self.assertEqual(study_session.get.call_count, 2)
 
+    def test_login_post_work_form_and_study_read_handle_malformed_json_safely(self):
+        # 1. login() handles non-JSON and non-dict JSON safely
+        for payload_mode in ('invalid_json', 'list_json'):
+            with self.subTest(endpoint='login', mode=payload_mode):
+                resp = Mock(status_code=200, text='<html>waf</html>')
+                resp.raise_for_status.return_value = None
+                if payload_mode == 'invalid_json':
+                    resp.json.side_effect = ValueError('not json')
+                else:
+                    resp.json.return_value = ['unexpected', 'list']
+                sess = Mock()
+                sess.post.return_value = resp
+                with patch.object(self.client.session_manager, 'get_session', return_value=sess):
+                    out = self.client.login(login_with_cookies=False)
+                self.assertFalse(out['status'])
+
+        # 2. _post_work_form() handles non-JSON and non-dict JSON safely
+        for payload_mode in ('invalid_json', 'list_json'):
+            with self.subTest(endpoint='_post_work_form', mode=payload_mode):
+                resp = Mock(status_code=200, text='not json')
+                if payload_mode == 'invalid_json':
+                    resp.json.side_effect = ValueError('not json')
+                else:
+                    resp.json.return_value = 'scalar'
+                sess = Mock()
+                sess.post.return_value = resp
+                ok, terminal = self.client._post_work_form(sess, {'pyFlag': ''})
+                self.assertFalse(ok)
+                self.assertEqual(terminal, StudyResult.ERROR)
+
+        # 3. study_read() handles non-JSON and non-dict JSON safely
+        for payload_mode in ('invalid_json', 'list_json'):
+            with self.subTest(endpoint='study_read', mode=payload_mode):
+                resp = Mock(status_code=200, text='not json')
+                if payload_mode == 'invalid_json':
+                    resp.json.side_effect = ValueError('not json')
+                else:
+                    resp.json.return_value = 123
+                sess = Mock()
+                with patch.object(self.client.session_manager, 'get_session', return_value=sess), \
+                        patch.object(self.client, '_get_past_captcha', return_value=resp):
+                    res = self.client.study_read(
+                        COURSE,
+                        {'jobid': 'r1', 'jtoken': 'jt'},
+                        {'knowledgeid': 'k1'},
+                    )
+                self.assertEqual(res, StudyResult.ERROR)
+
 
 if __name__ == '__main__':
     unittest.main()

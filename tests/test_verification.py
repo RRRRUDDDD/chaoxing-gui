@@ -146,7 +146,8 @@ class VerificationTests(OfflineToolsCase):
             'type': 'customWidget', 'job': True, 'jobid': 'unk-1', 'isPassed': True,
             'property': {'module': 'customMod'},
         }
-        with patch.dict('api.privacy._secrets', {}, clear=True):
+        with patch.dict('api.privacy._secrets', {}, clear=True), \
+                patch.dict('api.privacy._account_secrets', {}, clear=True):
             result = self.verify([page, '<input id="cardcount" value="1">', card_page([unsupported])])
         self.assertEqual(result['status'], 'unknown')
         self.assertIn('存在未支持的任务类型', result['reason'])

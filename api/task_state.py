@@ -64,6 +64,8 @@ class _Task:
     face_event: threading.Event = field(default_factory=threading.Event)
     face_action: str | None = None
     active_face_verify_id: str | None = None
+    # Monotonic per-task write sequence for lock-free disk serialization ordering.
+    write_seq: int = 0
 
 
 class TaskStore:
@@ -106,6 +108,8 @@ class TaskStore:
         self._tasks: dict[str, _Task] = {}
         self._active_accounts: dict[str, str] = {}
         self._expirations: list[tuple[float, str]] = []
+        self._write_locks: dict[str, threading.Lock] = {}
+        self._last_written_seq: dict[str, int] = {}
         self._stop = threading.Event()
         self._cleaner: threading.Thread | None = None
         self._state_file = Path(state_file) if state_file is not None else None
@@ -113,6 +117,7 @@ class TaskStore:
         self._loaded = state_file is None
 
     def create(self, account: str, status: dict, details: dict, *, resume_config: dict | None = None) -> str:
+        pending_write = None
         with self._lock:
             self._cleanup_locked()
             active_id = self._active_accounts.get(account)
@@ -122,22 +127,33 @@ class TaskStore:
             state = deepcopy(status)
             state["status"] = "running"
             state.setdefault("start_time", self._wall_time())
-            self._tasks[task_id] = _Task(
+            task = _Task(
                 account=account,
                 status=state,
                 details=deepcopy(details),
                 resume_config=self._resume_settings(resume_config),
                 logs=deque(maxlen=self._max_logs),
             )
+            self._tasks[task_id] = task
             self._active_accounts[account] = task_id
             try:
                 self._start_cleaner_locked()
-                self._save_locked(task_id)
+                pending_write = self._prepare_write_locked(task_id, task)
             except BaseException:
-                del self._tasks[task_id]
-                del self._active_accounts[account]
+                self._tasks.pop(task_id, None)
+                if self._active_accounts.get(account) == task_id:
+                    del self._active_accounts[account]
                 raise
-            return task_id
+        if pending_write is not None:
+            try:
+                self._write_record(*pending_write)
+            except BaseException:
+                with self._lock:
+                    self._tasks.pop(task_id, None)
+                    if self._active_accounts.get(account) == task_id:
+                        del self._active_accounts[account]
+                raise
+        return task_id
 
     @staticmethod
     def _resume_settings(config):
@@ -159,19 +175,30 @@ class TaskStore:
 
     def checkpoint(self, task_id: str) -> None:
         """Persist a utility's acknowledged progress before its next operation."""
-        with self.edit(task_id):
-            self._save_locked(task_id)
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            pending_write = self._prepare_write_locked(task_id, task)
+        if pending_write is not None:
+            self._write_record(*pending_write)
 
     def get_resume_config(self, task_id: str, account: str) -> dict | None:
-        with self.edit(task_id) as task:
-            if task.account != account:
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None or task.account != account:
                 raise TaskNotFound(task_id)
             return deepcopy(task.resume_config) if task.status["status"] == "interrupted" else None
 
     def resume(self, task_id: str, account: str, status: dict, details: dict) -> dict | None:
         """Claim an interrupted task once, retaining its ID and account lock."""
-        with self.edit(task_id) as task:
-            if task.account != account:
+        pending_write = None
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None or task.account != account:
                 raise TaskNotFound(task_id)
             if task.status["status"] != "interrupted":
                 return None
@@ -190,25 +217,47 @@ class TaskStore:
             task.sequence = 0
             try:
                 self._start_cleaner_locked()
-                self._save_locked(task_id)
+                pending_write = self._prepare_write_locked(task_id, task)
+                resume_cfg = deepcopy(task.resume_config)
             except BaseException:
                 task.status, task.details, task.logs, task.sequence = previous
                 raise
-            return deepcopy(task.resume_config)
+        if pending_write is not None:
+            try:
+                self._write_record(*pending_write)
+            except BaseException:
+                with self._lock:
+                    cur = self._tasks.get(task_id)
+                    if cur is task:
+                        task.status, task.details, task.logs, task.sequence = previous
+                raise
+        return resume_cfg
 
     def interrupt(self, task_id: str, error: str) -> None:
         """A worker that could not start remains eligible for explicit retry."""
-        with self.edit(task_id) as task:
+        pending_write = None
+        recovery_msg = "保存任务恢复信息失败，请检查数据目录后重试"
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
             if task.status["status"] in TERMINAL_STATES:
                 return
             if task.cancel.is_set():
-                self._finish_locked(task_id, task, "cancelled")
-                return
-            task.status.update(status="interrupted", resume_error=error)
+                pending_write = self._finish_locked(task_id, task, "cancelled")
+                recovery_msg = "任务已结束，但保存结果失败；重新打开时可能需要再次核对学习进度"
+            else:
+                task.status.update(status="interrupted", resume_error=error)
+                pending_write = self._prepare_write_locked(task_id, task)
+        if pending_write is not None:
             try:
-                self._save_locked(task_id)
+                self._write_record(*pending_write)
             except OSError:
-                task.status["recovery_error"] = "保存任务恢复信息失败，请检查数据目录后重试"
+                with self._lock:
+                    cur = self._tasks.get(task_id)
+                    if cur is not None:
+                        cur.status["recovery_error"] = recovery_msg
 
     def request_cancel(self, task_id: str, account: str) -> str:
         """Ask a task to stop, reporting what the request actually changed.
@@ -216,8 +265,12 @@ class TaskStore:
         An interrupted task has no worker to notice the signal, so it becomes
         terminal here; that also releases the account for a new task.
         """
-        with self.edit(task_id) as task:
-            if task.account != account:
+        pending_write = None
+        recovery_msg = "已请求停止，但保存任务状态失败，请检查数据目录"
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None or task.account != account:
                 raise TaskNotFound(task_id)
             if task.status["status"] in TERMINAL_STATES:
                 return "already_finished"
@@ -230,15 +283,23 @@ class TaskStore:
             task.face_action = "cancel"
             task.face_event.set()
             if task.status["status"] == "interrupted":
-                self._finish_locked(task_id, task, "cancelled")
-                return "cancelled"
-            task.status["cancel_requested"] = True
+                pending_write = self._finish_locked(task_id, task, "cancelled")
+                recovery_msg = "任务已结束，但保存结果失败；重新打开时可能需要再次核对学习进度"
+                outcome = "cancelled"
+            else:
+                task.status["cancel_requested"] = True
+                pending_write = self._prepare_write_locked(task_id, task)
+                outcome = "stopping"
+        if pending_write is not None:
             try:
-                self._save_locked(task_id)
+                self._write_record(*pending_write)
             except OSError:
                 # The stop itself is in memory and still takes effect.
-                task.status["recovery_error"] = "已请求停止，但保存任务状态失败，请检查数据目录"
-            return "stopping"
+                with self._lock:
+                    cur = self._tasks.get(task_id)
+                    if cur is not None:
+                        cur.status["recovery_error"] = recovery_msg
+        return outcome
 
     def running_count(self) -> int:
         """Tasks with a live worker; interrupted ones have none to lose."""
@@ -634,7 +695,7 @@ class TaskStore:
                 except (OSError, KeyError, TypeError, ValueError) as exc:
                     raise OSError("任务迁移目标冲突或损坏，原文件已保留") from exc
             else:
-                self._write_record(task_id, task)
+                self._write_payload_to_disk(task_id, self._serialize_task(task))
         # Windows rename refuses an existing destination; keep the original on failure.
         self._state_file.rename(backup)
 
@@ -673,18 +734,32 @@ class TaskStore:
         self._loaded = True
         for task_id in stopped_tasks:
             try:
-                self._save_locked(task_id)
+                task = self._tasks[task_id]
+                sanitize_errors(task.status)
+                sanitize_errors(task.details)
+                if self._state_dir is not None and task.resume_config is not None:
+                    self._write_payload_to_disk(task_id, self._serialize_task(task))
             except OSError:
                 self._tasks[task_id].status["recovery_error"] = "任务已停止，但保存结果失败，请检查数据目录"
 
-    def _save_locked(self, task_id):
-        task = self._tasks[task_id]
+    def _serialize_task(self, task: _Task) -> str:
+        try:
+            return json.dumps({"version": 1, "task": self._record(task)}, ensure_ascii=False, allow_nan=False)
+        except (ValueError, TypeError) as exc:
+            raise OSError("保存任务恢复信息失败，请检查数据目录后重试") from exc
+
+    def _prepare_write_locked(self, task_id: str, task: _Task):
+        """Sanitize and serialize snapshot under self._lock; caller writes outside global lock."""
         sanitize_errors(task.status)
         sanitize_errors(task.details)
-        if self._state_dir is not None and task.resume_config is not None:
-            self._write_record(task_id, task)
+        if self._state_dir is None or task.resume_config is None:
+            return None
+        payload = self._serialize_task(task)
+        task.write_seq += 1
+        write_lock = self._write_locks.setdefault(task_id, threading.Lock())
+        return (task_id, payload, write_lock, task.write_seq)
 
-    def _write_record(self, task_id, task):
+    def _write_payload_to_disk(self, task_id: str, payload: str) -> None:
         target = self._state_dir / (task_id + ".json")
         temporary = None
         try:
@@ -694,7 +769,7 @@ class TaskStore:
                 prefix=target.name + ".", suffix=".tmp", delete=False,
             ) as output:
                 temporary = output.name
-                json.dump({"version": 1, "task": self._record(task)}, output, ensure_ascii=False, allow_nan=False)
+                output.write(payload)
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(temporary, target)
@@ -706,6 +781,23 @@ class TaskStore:
                     os.unlink(temporary)
                 except OSError:
                     pass
+
+    def _write_record(self, task_id: str, payload_or_task, write_lock=None, seq: int | None = None) -> None:
+        """Write a serialized task snapshot to disk outside self._lock using a per-task lock."""
+        if isinstance(payload_or_task, _Task):
+            payload = self._serialize_task(payload_or_task)
+        else:
+            payload = payload_or_task
+        lock = write_lock
+        if lock is None:
+            with self._lock:
+                lock = self._write_locks.setdefault(task_id, threading.Lock())
+        with lock:
+            if seq is not None and seq <= self._last_written_seq.get(task_id, 0):
+                return
+            self._write_payload_to_disk(task_id, payload)
+            if seq is not None:
+                self._last_written_seq[task_id] = seq
 
     def _delete_record(self, task_id):
         if self._state_dir is None:
@@ -741,26 +833,48 @@ class TaskStore:
                     sanitize(task)
 
     def get_status(self, task_id: str) -> dict:
-        with self.edit(task_id) as task:
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
             snapshot = deepcopy(task.status)
-            sanitize_errors(snapshot)
-            return snapshot
+        sanitize_errors(snapshot)
+        return snapshot
 
     def get_details(self, task_id: str) -> dict:
-        with self.edit(task_id) as task:
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
             snapshot = deepcopy(task.details)
-            sanitize_errors(snapshot)
-            return snapshot
+        sanitize_errors(snapshot)
+        return snapshot
 
     def finish(self, task_id: str, status: str, *, error: str | None = None) -> None:
         if status not in TERMINAL_STATES:
             raise ValueError("Invalid terminal task status")
-        with self.edit(task_id) as task:
-            self._finish_locked(task_id, task, status, error=error)
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            pending_write = self._finish_locked(task_id, task, status, error=error)
+        if pending_write is not None:
+            try:
+                self._write_record(*pending_write)
+            except OSError:
+                # Completion must remain terminal even when storage becomes
+                # unavailable. The UI exposes the durability failure.
+                with self._lock:
+                    cur = self._tasks.get(task_id)
+                    if cur is not None:
+                        cur.status["recovery_error"] = "任务已结束，但保存结果失败；重新打开时可能需要再次核对学习进度"
 
-    def _finish_locked(self, task_id: str, task: _Task, status: str, *, error: str | None = None) -> None:
+    def _finish_locked(self, task_id: str, task: _Task, status: str, *, error: str | None = None):
         if task.expires_at is not None:
-            return
+            return None
         # Resolve the race with request_cancel under the same lock. Cleanup
         # and logger flushing may have happened after the worker chose a result.
         if task.cancel.is_set():
@@ -782,12 +896,7 @@ class TaskStore:
         heappush(self._expirations, (task.expires_at, task_id))
         if self._active_accounts.get(task.account) == task_id:
             del self._active_accounts[task.account]
-        try:
-            self._save_locked(task_id)
-        except OSError:
-            # Completion must remain terminal even when storage becomes
-            # unavailable. The UI exposes the durability failure.
-            task.status["recovery_error"] = "任务已结束，但保存结果失败；重新打开时可能需要再次核对学习进度"
+        return self._prepare_write_locked(task_id, task)
 
     def append_log(
         self, task_id: str, message: str, *, level: str = "info",
@@ -817,12 +926,19 @@ class TaskStore:
     def read_logs(self, task_id: str, after: int = 0) -> dict:
         if not isinstance(after, int) or isinstance(after, bool) or after < 0:
             raise ValueError("after must be a non-negative integer")
-        with self.edit(task_id) as task:
-            return {
-                "data": [dict(entry) for entry in task.logs if entry["seq"] > after],
-                "next_cursor": max(after, task.sequence),
-                "truncated": bool(task.logs and after < task.logs[0]["seq"] - 1),
-            }
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            entries = [dict(entry) for entry in task.logs if entry["seq"] > after]
+            next_cursor = max(after, task.sequence)
+            truncated = bool(task.logs and after < task.logs[0]["seq"] - 1)
+        return {
+            "data": entries,
+            "next_cursor": next_cursor,
+            "truncated": truncated,
+        }
 
     def cleanup(self) -> int:
         with self._lock:
@@ -835,7 +951,9 @@ class TaskStore:
         while self._expirations and self._expirations[0][0] <= now:
             _, task_id = heappop(self._expirations)
             self._delete_record(task_id)
-            del self._tasks[task_id]
+            self._tasks.pop(task_id, None)
+            self._write_locks.pop(task_id, None)
+            self._last_written_seq.pop(task_id, None)
             removed += 1
         return removed
 
