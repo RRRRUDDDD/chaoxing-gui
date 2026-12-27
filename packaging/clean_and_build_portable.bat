@@ -12,8 +12,12 @@ set "BUILD_DIR=%SCRIPT_DIR%portable_build"
 set "DIST_DIR=%SCRIPT_DIR%chaoxing_portable"
 set "PYTHON_VERSION=3.11.9"
 set "PYTHON_EMBED_URL=https://www.python.org/ftp/python/%PYTHON_VERSION%/python-%PYTHON_VERSION%-embed-amd64.zip"
+REM Official SHA256 for python-3.11.9-embed-amd64.zip (https://www.python.org/downloads/release/python-3119/)
+set "PYTHON_EMBED_SHA256=009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"
+set "GET_PIP_URL=https://bootstrap.pypa.io/get-pip.py"
+REM Verified SHA256 for bootstrap.pypa.io/get-pip.py (override GET_PIP_SHA256 only if upstream rotates get-pip.py)
+if not defined GET_PIP_SHA256 set "GET_PIP_SHA256=5e94c07a6edd97b0253953e677990add4f01a9ae5a56ee3ff00fbfa17156985f"
 set "PYTHON_EMBED_LOCAL=%SCRIPT_DIR%python-embed.zip"
-set "HAS_ERRORS=0"
 set "SKIP_OCR=0"
 set "FRONTEND_OK=0"
 
@@ -26,52 +30,12 @@ if exist "%PYTHON_EMBED_LOCAL%" (
 )
 
 echo ========================================
-echo [1/8] 清理所有缓存文件...
+echo [1/8] 清理临时构建目录与编译缓存...
 echo ========================================
+echo    (保留仓库根目录用户数据: cookies.txt / config.ini / cache.json / *.log)
 
-REM 清理 __pycache__ 目录
-echo    清理 __pycache__ 目录...
-for /d /r "%SCRIPT_DIR%" %%d in (__pycache__) do (
-    if exist "%%d" (
-        echo    删除: %%d
-        rd /s /q "%%d" 2>nul
-    )
-)
-
-REM 清理 .pyc 文件
-echo    清理 .pyc 文件...
-del /s /q "%SCRIPT_DIR%*.pyc" 2>nul
-
-REM 清理日志文件
-echo    清理日志文件...
-if exist "%SCRIPT_DIR%chaoxing.log" (
-    echo    删除: chaoxing.log
-    del /q "%SCRIPT_DIR%chaoxing.log" 2>nul
-)
-if exist "%SCRIPT_DIR%*.log" del /q "%SCRIPT_DIR%*.log" 2>nul
-
-REM 清理缓存JSON
-echo    清理缓存文件...
-if exist "%SCRIPT_DIR%cache.json" (
-    echo    删除: cache.json
-    del /q "%SCRIPT_DIR%cache.json" 2>nul
-)
-
-REM 清理 cookies (用户敏感信息)
-echo    清理用户敏感信息...
-if exist "%SCRIPT_DIR%cookies.txt" (
-    echo    删除: cookies.txt
-    del /q "%SCRIPT_DIR%cookies.txt" 2>nul
-)
-
-REM 清理配置文件中的敏感信息 (保留模板)
-if exist "%SCRIPT_DIR%config.ini" (
-    echo    删除: config.ini (保留 config.ini.example)
-    del /q "%SCRIPT_DIR%config.ini" 2>nul
-)
-
-REM 清理旧的便携版
-echo    清理旧的便携版...
+REM 仅清理旧的便携版产物与临时构建目录，不删除仓库根目录下的用户数据
+echo    清理旧的便携版产物与构建目录...
 if exist "%DIST_DIR%" (
     echo    删除: chaoxing_portable 目录
     rd /s /q "%DIST_DIR%" 2>nul
@@ -80,20 +44,20 @@ if exist "%SCRIPT_DIR%chaoxing_portable.zip" (
     echo    删除: chaoxing_portable.zip
     del /q "%SCRIPT_DIR%chaoxing_portable.zip" 2>nul
 )
+if exist "%BUILD_DIR%" (
+    echo    删除: portable_build 临时目录
+    rd /s /q "%BUILD_DIR%" 2>nul
+)
 
-REM 清理构建临时目录
-if exist "%BUILD_DIR%" rd /s /q "%BUILD_DIR%" 2>nul
-
-REM 清理 web 临时文件
-echo    清理前端临时文件...
+REM 清理前端构建缓存目录
+echo    清理前端临时缓存...
 if exist "%SCRIPT_DIR%web\.vite" rd /s /q "%SCRIPT_DIR%web\.vite" 2>nul
 if exist "%SCRIPT_DIR%web\node_modules\.cache" rd /s /q "%SCRIPT_DIR%web\node_modules\.cache" 2>nul
 
-REM 清理 pip 缓存相关
-echo    清理 pip 缓存...
+REM 清理 egg-info 构建元数据
 if exist "%SCRIPT_DIR%*.egg-info" rd /s /q "%SCRIPT_DIR%*.egg-info" 2>nul
 
-echo    ✅ 缓存清理完成
+echo    ✅ 临时构建目录清理完成
 echo.
 
 echo ========================================
@@ -134,6 +98,16 @@ if "%USE_LOCAL_PYTHON%"=="1" (
     )
     echo    ✅ Python 下载完成
 )
+
+echo    校验 Python 嵌入包 SHA256...
+powershell -NoProfile -Command "$actual = (Get-FileHash -LiteralPath '%PYTHON_ZIP%' -Algorithm SHA256).Hash.ToLowerInvariant(); if ($actual -ne '%PYTHON_EMBED_SHA256%') { Write-Error \"python-embed.zip SHA256 mismatch: expected %PYTHON_EMBED_SHA256%, got $actual\"; exit 1 }"
+if errorlevel 1 (
+    echo    ❌ Python 嵌入包 SHA256 校验失败，已中止打包
+    rd /s /q "%BUILD_DIR%" 2>nul
+    pause
+    exit /b 1
+)
+echo    ✅ Python 嵌入包 SHA256 校验通过
 echo.
 
 echo ========================================
@@ -172,16 +146,26 @@ if exist "%GET_PIP_LOCAL%" (
     copy "%GET_PIP_LOCAL%" "%GET_PIP%" >nul
 ) else (
     echo    下载 get-pip.py...
-    powershell -Command "& {[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile '%GET_PIP%'}" 2>nul
+    powershell -Command "& {[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '%GET_PIP_URL%' -OutFile '%GET_PIP%'}" 2>nul
     if errorlevel 1 (
         echo    ❌ 下载 get-pip.py 失败
         echo.
-        echo    解决方案: 手动下载 https://bootstrap.pypa.io/get-pip.py
+        echo    解决方案: 手动下载 %GET_PIP_URL%
         echo              放置在本脚本同目录下，然后重新运行
         pause
         exit /b 1
     )
 )
+
+echo    校验 get-pip.py SHA256...
+powershell -NoProfile -Command "$actual = (Get-FileHash -LiteralPath '%GET_PIP%' -Algorithm SHA256).Hash.ToLowerInvariant(); if ($actual -ne '%GET_PIP_SHA256%') { Write-Error \"get-pip.py SHA256 mismatch: expected %GET_PIP_SHA256%, got $actual\"; exit 1 }"
+if errorlevel 1 (
+    echo    ❌ get-pip.py SHA256 校验失败，已中止打包
+    rd /s /q "%BUILD_DIR%" 2>nul
+    pause
+    exit /b 1
+)
+echo    ✅ get-pip.py SHA256 校验通过
 
 REM 安装 pip
 echo    安装 pip...
@@ -192,34 +176,41 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM 安装项目依赖
-echo    正在安装项目依赖，这可能需要几分钟...
-echo    (如果某些依赖安装失败，程序仍会尝试继续)
+REM 安装项目核心依赖（任一失败立即中止，禁止继续打包残缺产物）
+echo    正在安装项目核心依赖，这可能需要几分钟...
 "%PYTHON_EXE%" -m pip install --no-warn-script-location -r "%SCRIPT_DIR%requirements.txt"
 if errorlevel 1 (
-    echo    ⚠️  部分核心依赖安装失败
-    set "HAS_ERRORS=1"
+    echo    ❌ 核心依赖安装失败，已中止打包
+    rd /s /q "%BUILD_DIR%" 2>nul
+    pause
+    exit /b 1
 )
 
-REM 安装 OCR 依赖（完整版默认安装）
-echo    安装 OCR 依赖 paddlepaddle...
-REM paddlepaddle 不固定版本：CPU 专用源安装最新稳定 3.x，与下方 paddleocr>=3.7.0,<3.8.0
-REM 配套（paddleocr 3.x 需要 paddlepaddle 3.x）；升级 paddleocr 时需一并复核。
-"%PYTHON_EXE%" -m pip install --no-warn-script-location paddlepaddle -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-if errorlevel 1 (
-    echo    ⚠️  paddlepaddle 安装失败，便携版将无法使用本地 OCR
-    echo    (程序仍可运行，但验证码需要手动输入或使用在线 OCR)
+REM 安装 OCR 依赖（可通过设置 CHAOXING_PORTABLE_SKIP_OCR=1 显式跳过；默认安装，失败即中止）
+if "%CHAOXING_PORTABLE_SKIP_OCR%"=="1" (
+    echo    已设置 CHAOXING_PORTABLE_SKIP_OCR=1，跳过本地 OCR 依赖安装
     set "SKIP_OCR=1"
 ) else (
-    echo    ✅ paddlepaddle 安装成功
-    echo    安装 OCR 依赖 paddleocr 3.7...
-    "%PYTHON_EXE%" -m pip install --no-warn-script-location "paddleocr>=3.7.0,<3.8.0"
+    echo    安装 OCR 依赖 paddlepaddle...
+    REM paddlepaddle 不固定版本：CPU 专用源安装最新稳定 3.x，与 requirements-ocr.txt 中的
+    REM paddleocr>=3.7.0,<3.8.0 配套（paddleocr 3.x 需要 paddlepaddle 3.x）；升级时需一并复核。
+    "%PYTHON_EXE%" -m pip install --no-warn-script-location paddlepaddle -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
     if errorlevel 1 (
-        echo    ⚠️  paddleocr 安装失败
-        set "SKIP_OCR=1"
-    ) else (
-        echo    ✅ paddleocr 安装成功
+        echo    ❌ paddlepaddle 安装失败，已中止打包（如需无本地 OCR 版本请设置 CHAOXING_PORTABLE_SKIP_OCR=1）
+        rd /s /q "%BUILD_DIR%" 2>nul
+        pause
+        exit /b 1
     )
+    echo    ✅ paddlepaddle 安装成功
+    echo    安装 OCR 依赖 (requirements-ocr.txt)...
+    "%PYTHON_EXE%" -m pip install --no-warn-script-location -r "%SCRIPT_DIR%requirements-ocr.txt"
+    if errorlevel 1 (
+        echo    ❌ requirements-ocr.txt 安装失败，已中止打包
+        rd /s /q "%BUILD_DIR%" 2>nul
+        pause
+        exit /b 1
+    )
+    echo    ✅ paddleocr 安装成功
 )
 
 REM 清理 pip 缓存以减小体积
@@ -308,6 +299,7 @@ echo    复制主要文件...
 copy "%SCRIPT_DIR%app.py" "%DIST_DIR%\" >nul
 copy "%SCRIPT_DIR%main.py" "%DIST_DIR%\" >nul
 copy "%SCRIPT_DIR%requirements.txt" "%DIST_DIR%\" >nul
+if exist "%SCRIPT_DIR%requirements-ocr.txt" copy "%SCRIPT_DIR%requirements-ocr.txt" "%DIST_DIR%\" >nul
 
 REM 复制配置文件模板 (不复制实际配置)
 echo    复制配置模板...
@@ -494,14 +486,10 @@ echo ║  [√] OCR 识别: 已包含                                        ║
 ) else (
 echo ║  [X] OCR 识别: 未包含 (需手动输入验证码)                     ║
 )
-if "%HAS_ERRORS%"=="1" (
-echo ║  [!] 警告: 部分依赖安装失败，功能可能受限                    ║
-)
 echo ╠══════════════════════════════════════════════════════════════╣
-echo ║  已清理的缓存:                                               ║
-echo ║    - __pycache__ 目录 / *.pyc 编译文件                       ║
-echo ║    - *.log 日志文件 / cache.json 缓存                        ║
-echo ║    - cookies.txt / config.ini (用户敏感信息)                 ║
+echo ║  打包说明:                                                   ║
+echo ║    - 仅清理临时构建目录与打包产物内部缓存                    ║
+echo ║    - 仓库根目录用户数据 (cookies/config/cache/log) 已保留    ║
 echo ╠══════════════════════════════════════════════════════════════╣
 echo ║  使用方法:                                                   ║
 echo ║    1. 将 chaoxing_portable 文件夹复制到任意位置              ║

@@ -1,0 +1,6 @@
+# Optional local OCR dependencies (installed separately from core requirements.txt).
+# Install PaddlePaddle CPU/GPU wheel first from the platform-appropriate index:
+#   python -m pip install paddlepaddle -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
+# Then install this file:
+#   python -m pip install -r requirements-ocr.txt
+paddleocr>=3.7.0,<3.8.0

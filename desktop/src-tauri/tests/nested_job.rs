@@ -49,7 +49,7 @@ struct FixtureDirectory(PathBuf);
 impl FixtureDirectory {
     fn create() -> Self {
         let mut nonce = [0u8; 8];
-        getrandom::getrandom(&mut nonce).expect("fixture nonce");
+        getrandom::fill(&mut nonce).expect("fixture nonce");
         let path = std::env::temp_dir().join(format!(
             "cx-nested-job-{}-{:016x}",
             std::process::id(),

@@ -537,14 +537,20 @@ fn open_external_url_unix(url: &str) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let program = "xdg-open";
 
-    std::process::Command::new(program)
+    let mut child = std::process::Command::new(program)
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|_| "无法打开系统默认浏览器".into())
+        .map_err(|_| "无法打开系统默认浏览器".to_string())?;
+    // Reap the launcher child in a short background thread so it never lingers as a zombie.
+    let _ = std::thread::Builder::new()
+        .name("reap-browser-opener".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 fn open_verified_release_url(url: &str) -> Result<(), String> {

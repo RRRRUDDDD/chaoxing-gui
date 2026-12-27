@@ -13,7 +13,7 @@
     "sync:version": "python scripts/version.py --sync"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.11.4",
+    "@tauri-apps/cli": "2.11.5",
     "playwright-core": "1.63.0"
   }
 }

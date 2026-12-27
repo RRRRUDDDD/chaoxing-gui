@@ -43,6 +43,8 @@ const EXIT_STOP_GRACE: Duration = Duration::from_millis(500);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// HTTP timeout for general API requests proxied through the desktop backend.
 const API_TIMEOUT: Duration = Duration::from_secs(30);
+/// Extended HTTP timeout for AI RPC operations (LLM streaming / batch calls).
+const AI_RPC_TIMEOUT: Duration = Duration::from_secs(150);
 /// Per-line read cap on backend stdout; lines longer than this are split into
 /// cap-sized chunks (with the total byte count logged in backend.log).
 const MAX_HANDSHAKE_LINE: usize = 8192;
@@ -460,7 +462,7 @@ impl LogFile {
 
 fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
     let mut buf = vec![0u8; bytes];
-    getrandom::getrandom(&mut buf)?;
+    getrandom::fill(&mut buf)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -1082,9 +1084,12 @@ pub fn api_request(
         let method = op.route().0;
         let url = format!("http://127.0.0.1:{port}{path}");
         let mut req = state.api_agent.request(method, &url);
-        if matches!(op, ApiOperation::AiRpc) {
-            req = req.timeout(Duration::from_secs(150));
-        }
+        let request_timeout = if matches!(op, ApiOperation::AiRpc) {
+            req = req.timeout(AI_RPC_TIMEOUT);
+            AI_RPC_TIMEOUT
+        } else {
+            API_TIMEOUT
+        };
         let token = state
             .token
             .lock()
@@ -1107,7 +1112,7 @@ pub fn api_request(
         // HTTP errors use exactly the same bounded body read as successful responses.
         let resp = match resp {
             Ok(resp) | Err(ureq::Error::Status(_, resp)) => resp,
-            Err(error) => return Err(http_error(&error)),
+            Err(error) => return Err(http_error(&error, request_timeout)),
         };
         let status = resp.status();
         let declared_len = resp
@@ -1115,7 +1120,7 @@ pub fn api_request(
             .and_then(|value| value.parse::<u64>().ok());
         if declared_len.is_some_and(|length| length > crate::api_proxy::MAX_RESPONSE_BODY as u64) {
             return Err(ProxyError::Network {
-                reason: "响应体超过 2MB 上限".into(),
+                reason: response_body_limit_error(),
             });
         }
         let mut body = Vec::new();
@@ -1148,10 +1153,10 @@ pub fn api_request(
         if flag.load(Ordering::Acquire) {
             return Err(ProxyError::Cancelled);
         }
-        read.map_err(|error| http_error(&error))?;
+        read.map_err(|error| http_error(&error, request_timeout))?;
         if body.len() > crate::api_proxy::MAX_RESPONSE_BODY {
             return Err(ProxyError::Network {
-                reason: "响应体超过 2MB 上限".into(),
+                reason: response_body_limit_error(),
             });
         }
         if declared_len.is_some_and(|length| length != body.len() as u64) {
@@ -1225,7 +1230,12 @@ pub fn api_cancel(state: &Arc<BackendState>, request_id: u64) -> bool {
         .cancel(request_id)
 }
 
-fn http_error(error: &(dyn std::error::Error + 'static)) -> ProxyError {
+fn response_body_limit_error() -> String {
+    let limit_mb = crate::api_proxy::MAX_RESPONSE_BODY / (1024 * 1024);
+    format!("响应体超过 {limit_mb}MB 上限")
+}
+
+fn http_error(error: &(dyn std::error::Error + 'static), timeout: Duration) -> ProxyError {
     let mut cause = Some(error);
     while let Some(current) = cause {
         if current.downcast_ref::<std::io::Error>().is_some_and(|io| {
@@ -1235,7 +1245,7 @@ fn http_error(error: &(dyn std::error::Error + 'static)) -> ProxyError {
             )
         }) {
             return ProxyError::Timeout {
-                reason: "后端请求超时（30s）".into(),
+                reason: format!("后端请求超时（{}s）", timeout.as_secs()),
             };
         }
         cause = current.source();
@@ -1458,8 +1468,19 @@ mod tests {
     #[test]
     fn timeout_io_error_is_distinct_from_network_error() {
         let timeout = std::io::Error::new(std::io::ErrorKind::TimedOut, "fixture timeout");
-        assert!(matches!(http_error(&timeout), ProxyError::Timeout { .. }));
+        assert!(matches!(
+            http_error(&timeout, API_TIMEOUT),
+            ProxyError::Timeout { ref reason } if reason.contains("30s")
+        ));
+        assert!(matches!(
+            http_error(&timeout, AI_RPC_TIMEOUT),
+            ProxyError::Timeout { ref reason } if reason.contains("150s")
+        ));
+        assert_eq!(response_body_limit_error(), "响应体超过 4MB 上限");
         let network = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "fixture reset");
-        assert!(matches!(http_error(&network), ProxyError::Network { .. }));
+        assert!(matches!(
+            http_error(&network, API_TIMEOUT),
+            ProxyError::Network { .. }
+        ));
     }
 }
