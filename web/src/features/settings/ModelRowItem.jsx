@@ -57,7 +57,7 @@ export function ModelRowItem({
               >
                 {model.displayName}
               </span>
-              <span className="truncate rounded-[6px] bg-surface-container-high px-1.5 py-0.5 font-mono text-[11px] text-on-surface-variant">
+              <span className="truncate rounded-[6px] bg-surface-container px-1.5 py-0.5 font-mono text-[11px] text-on-surface-variant">
                 {model.modelId}
               </span>
               {model.hasVision && (
@@ -73,7 +73,7 @@ export function ModelRowItem({
                 <span
                   title="支持深度思考"
                   aria-label="支持深度思考"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-surface-container-high text-primary"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-surface-container text-primary"
                 >
                   <Brain className="h-3 w-3" aria-hidden="true" />
                 </span>
@@ -137,7 +137,7 @@ export function ModelRowItem({
       </div>
 
       {expanded && (
-        <div className="space-y-3 border-t border-outline-variant/60 bg-app-card-tonal px-4 py-3 text-xs">
+        <div className="space-y-3 border-t border-outline-variant/50 bg-surface-container px-4 py-3 text-xs">
           <div className="space-y-1.5">
             <span className="block text-[11px] font-medium text-on-surface-variant">角色分配</span>
             <div className="flex flex-wrap items-center gap-1.5">

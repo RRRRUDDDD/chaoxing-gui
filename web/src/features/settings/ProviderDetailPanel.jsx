@@ -1,21 +1,38 @@
 import { useState } from 'react';
 import {
-  ArrowLeft, ChevronDown, ChevronUp, Eye, EyeOff, RefreshCw, Trash2,
+  ArrowLeft, Cpu, Eye, EyeOff, RefreshCw, Trash2,
 } from 'lucide-react';
 import {
   Badge, Button, Card, ConfirmDialog, Input, Label, Select, Switch,
 } from '../../components/ui';
 import { AddModelForm } from './AddModelForm';
+import { CollapsibleRow, SettingCardFooter, SettingCardHeader } from './components';
 import { CustomHeadersEditor } from './CustomHeadersEditor';
 import { ModelRowItem } from './ModelRowItem';
 import { normalizeCustomHeaders } from './settingsHelpers';
 
+function protocolShortLabel(apiProtocol) {
+  if (apiProtocol === 'openai_responses') return 'OpenAI Responses';
+  if (apiProtocol === 'anthropic') return 'Anthropic Messages';
+  return 'OpenAI Chat';
+}
+
+function hostFromUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '未设置地址';
+  try {
+    return new URL(trimmed).host || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
 /**
- * Detail panel for a single AI provider:
- * - Credentials & protocol settings
- * - Collapsible `customHeaders` key-value editor
- * - Ollama local model discovery + sync latest preset models
- * - Slim model rows + inline add-model form
+ * Detail panel for a single AI provider (keyed by `activePlatform.id` by parent):
+ * - SettingCardHeader + enable Switch
+ * - 2-col primary credentials (Display Name + API Key)
+ * - Stacked CollapsibleRows: Advanced connection settings & Custom headers
+ * - Model rows + inline AddModelForm + SettingCardFooter
  * Reused on desktop (right column) and mobile (drill-down subpage with back bar).
  */
 export function ProviderDetailPanel({
@@ -43,18 +60,24 @@ export function ProviderDetailPanel({
   onToggleRoleAgent,
 }) {
   const [showKey, setShowKey] = useState(false);
-  const [headersOpen, setHeadersOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   if (!platform) return null;
 
   const isOllama = platform.id === 'ollama' || /ollama|11434/i.test(platform.baseUrl || '');
+  const models = platform.models || [];
   const headerCount = Object.keys(normalizeCustomHeaders(platform.customHeaders)).length;
+  const protocolLabel = protocolShortLabel(platform.apiProtocol);
+  const hostLabel = hostFromUrl(platform.baseUrl);
 
   return (
-    <Card variant="outlined" padding="md" className="space-y-5" data-testid="provider-detail-panel">
+    <Card
+      variant="tonal"
+      className="space-y-5 rounded-[20px] p-5 sm:p-6"
+      data-testid="provider-detail-panel"
+    >
       {onBack && (
-        <div className="flex items-center gap-2 border-b border-outline-variant/60 pb-3">
+        <div className="flex items-center gap-2 border-b border-outline-variant/50 pb-3">
           <Button type="button" variant="text" size="sm" onClick={onBack} className="-ml-2 px-2">
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>返回供应商列表</span>
@@ -62,10 +85,13 @@ export function ProviderDetailPanel({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant/60 pb-3.5">
-        <div className="flex flex-wrap items-center gap-3">
-          <h3 className="text-base font-semibold text-on-surface">{platform.displayName}</h3>
-          <div className="flex items-center gap-2">
+      <SettingCardHeader
+        icon={Cpu}
+        tone={platform.enabled === false ? 'neutral' : 'secondary'}
+        title={platform.displayName || '未命名供应商'}
+        description={`${protocolLabel} · ${models.length} 个模型`}
+        action={(
+          <div className="flex items-center gap-2 pt-1">
             <Switch
               id={`provider-enabled-${platform.id}`}
               size="sm"
@@ -76,23 +102,12 @@ export function ProviderDetailPanel({
               启用供应商
             </Label>
           </div>
-        </div>
-
-        {!platform.isPreset && (
-          <Button
-            type="button"
-            size="sm"
-            variant="error-tonal"
-            onClick={() => setConfirmDeleteOpen(true)}
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>删除供应商</span>
-          </Button>
         )}
-      </div>
+      />
 
-      <div className="grid gap-3.5 sm:grid-cols-2">
-        <div className="space-y-1">
+      {/* Primary 2-Column Credentials Grid */}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-1.5">
           <Label htmlFor={`provider-name-${platform.id}`}>显示名称</Label>
           <Input
             id={`provider-name-${platform.id}`}
@@ -104,31 +119,7 @@ export function ProviderDetailPanel({
           />
         </div>
 
-        <div className="space-y-1">
-          <Label htmlFor={`provider-protocol-${platform.id}`}>接口协议</Label>
-          <Select
-            id={`provider-protocol-${platform.id}`}
-            value={platform.apiProtocol || 'openai_chat'}
-            onChange={(e) => onUpdatePlatform(platform.id, { apiProtocol: e.target.value })}
-          >
-            <option value="openai_chat">OpenAI Chat Completions (/chat/completions)</option>
-            <option value="openai_responses">OpenAI Responses (/responses)</option>
-            <option value="anthropic">Anthropic Messages (/messages)</option>
-          </Select>
-        </div>
-
-        <div className="space-y-1 sm:col-span-2">
-          <Label htmlFor={`provider-url-${platform.id}`}>Base URL</Label>
-          <Input
-            id={`provider-url-${platform.id}`}
-            value={platform.baseUrl || ''}
-            onChange={(e) => onUpdatePlatform(platform.id, { baseUrl: e.target.value })}
-            placeholder="https://api.deepseek.com/v1"
-            className="font-mono text-xs"
-          />
-        </div>
-
-        <div className="space-y-1 sm:col-span-2">
+        <div className="space-y-1.5">
           <Label htmlFor={`provider-key-${platform.id}`}>API Key</Label>
           <div className="relative">
             <Input
@@ -136,7 +127,11 @@ export function ProviderDetailPanel({
               type={showKey ? 'text' : 'password'}
               value={platform.apiKey || ''}
               onChange={(e) => onUpdatePlatform(platform.id, { apiKey: e.target.value })}
-              placeholder="输入该平台的 API Key（如 sk-...）"
+              placeholder={
+                isOllama
+                  ? '本地 Ollama 通常无需填写'
+                  : '输入该平台的 API Key（如 sk-...）'
+              }
               className="pr-10 font-mono text-xs"
             />
             <button
@@ -151,40 +146,62 @@ export function ProviderDetailPanel({
         </div>
       </div>
 
-      {/* Collapsible customHeaders key-value editor */}
-      <div className="rounded-[12px] border border-outline-variant/70 bg-app-card-tonal px-3.5 py-2.5">
-        <button
-          type="button"
-          aria-expanded={headersOpen}
-          onClick={() => setHeadersOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-xs font-medium text-on-surface"
+      {/* Stacked Progressive-Disclosure Accordions */}
+      <div className="space-y-2.5">
+        <CollapsibleRow
+          title="高级连接设置"
+          summary={`${protocolLabel} · ${hostLabel}`}
+          defaultOpen={!platform.isPreset}
         >
-          <span className="inline-flex items-center gap-2">
-            <span>自定义请求头 (customHeaders)</span>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={`provider-protocol-${platform.id}`}>接口协议</Label>
+              <Select
+                id={`provider-protocol-${platform.id}`}
+                value={platform.apiProtocol || 'openai_chat'}
+                onChange={(e) => onUpdatePlatform(platform.id, { apiProtocol: e.target.value })}
+              >
+                <option value="openai_chat">OpenAI Chat Completions (/chat/completions)</option>
+                <option value="openai_responses">OpenAI Responses (/responses)</option>
+                <option value="anthropic">Anthropic Messages (/messages)</option>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={`provider-url-${platform.id}`}>Base URL</Label>
+              <Input
+                id={`provider-url-${platform.id}`}
+                value={platform.baseUrl || ''}
+                onChange={(e) => onUpdatePlatform(platform.id, { baseUrl: e.target.value })}
+                placeholder="https://api.deepseek.com/v1"
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+        </CollapsibleRow>
+
+        <CollapsibleRow
+          title="自定义请求头 (customHeaders)"
+          summary={(
             <Badge variant={headerCount > 0 ? 'primary' : 'neutral'} size="sm" className="tnum">
               {headerCount} 项
             </Badge>
-          </span>
-          {headersOpen
-            ? <ChevronUp className="h-4 w-4 text-on-surface-variant" aria-hidden="true" />
-            : <ChevronDown className="h-4 w-4 text-on-surface-variant" aria-hidden="true" />}
-        </button>
-        {headersOpen && (
-          <div className="mt-3 border-t border-outline-variant/60 pt-3">
-            <CustomHeadersEditor
-              platformId={platform.id}
-              headers={platform.customHeaders}
-              onChange={(nextHeaders) => onUpdatePlatform(platform.id, { customHeaders: nextHeaders })}
-            />
-          </div>
-        )}
+          )}
+          defaultOpen={false}
+        >
+          <CustomHeadersEditor
+            platformId={platform.id}
+            headers={platform.customHeaders}
+            onChange={(nextHeaders) => onUpdatePlatform(platform.id, { customHeaders: nextHeaders })}
+          />
+        </CollapsibleRow>
       </div>
 
-      {/* Model list */}
-      <div className="space-y-3 border-t border-outline-variant/60 pt-4">
+      {/* Model List Block */}
+      <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs font-semibold text-on-surface tnum">
-            模型列表（{(platform.models || []).length}）
+            模型列表（{models.length}）
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {isOllama && (
@@ -203,7 +220,7 @@ export function ProviderDetailPanel({
               <Button
                 type="button"
                 size="sm"
-                variant="outlined"
+                variant="tonal"
                 loading={syncingPresets}
                 onClick={() => onSyncPresetModels(platform)}
               >
@@ -214,13 +231,13 @@ export function ProviderDetailPanel({
           </div>
         </div>
 
-        <div className="divide-y divide-outline-variant/60 overflow-hidden rounded-[14px] border border-outline-variant/70">
-          {(platform.models || []).length === 0 ? (
-            <p className="bg-app-canvas py-6 text-center text-xs text-on-surface-variant">
+        <div className="divide-y divide-outline-variant/50 overflow-hidden rounded-[14px] border border-outline-variant/60 bg-app-canvas">
+          {models.length === 0 ? (
+            <p className="py-6 text-center text-xs text-on-surface-variant">
               暂无模型，可在下方添加自定义模型
             </p>
           ) : (
-            (platform.models || []).map((model) => (
+            models.map((model) => (
               <ModelRowItem
                 key={model.id}
                 platform={platform}
@@ -245,6 +262,26 @@ export function ProviderDetailPanel({
 
         <AddModelForm platform={platform} onAddModel={onAddModel} />
       </div>
+
+      <SettingCardFooter
+        meta={(
+          <span className="tnum">
+            平台 ID：<span className="font-mono">{platform.id}</span>
+            {platform.isPreset ? ' · 预设平台' : ' · 自定义平台'}
+          </span>
+        )}
+        actions={!platform.isPreset ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="error-tonal"
+            onClick={() => setConfirmDeleteOpen(true)}
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>删除供应商</span>
+          </Button>
+        ) : null}
+      />
 
       <ConfirmDialog
         open={confirmDeleteOpen}

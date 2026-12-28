@@ -73,7 +73,7 @@ export function CustomHeadersEditor({ platformId, headers, onChange }) {
       </div>
 
       {rows.length === 0 ? (
-        <p className="rounded-[12px] bg-app-card-tonal px-3 py-2.5 text-xs text-on-surface-variant">
+        <p className="rounded-[12px] border border-outline-variant/50 bg-app-canvas px-3 py-2.5 text-xs text-on-surface-variant">
           尚未配置自定义请求头
         </p>
       ) : (

@@ -190,6 +190,7 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
       selectedAgentModel: roles.selectedAgentModel,
     }));
     onSyncCooperation?.({ enabled: true });
+    setQuery('');
     setActivePlatformId(platformId);
   };
 
@@ -283,11 +284,17 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
   };
 
   if (isCompact && activePlatform) {
-    return <ProviderDetailPanel {...detailProps} onBack={() => setMobileDetailId(null)} />;
+    return (
+      <ProviderDetailPanel
+        key={activePlatform.id}
+        {...detailProps}
+        onBack={() => setMobileDetailId(null)}
+      />
+    );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {showQuickSetup && (
         <QuickSetupCard platforms={platforms} onApplyQuickSetup={handleApplyQuickSetup} />
       )}
@@ -300,9 +307,10 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
         allEnabledModels={allEnabledModels}
         modelLookup={modelLookup}
         onUpdateAi={onUpdateAi}
+        onToggleRoleText={toggleRoleText}
       />
 
-      <div className={isCompact ? 'space-y-3' : 'grid gap-4 lg:grid-cols-12'}>
+      <div className={isCompact ? 'space-y-3' : 'grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]'}>
         <ProviderListSidebar
           totalCount={platforms.length}
           platforms={sortedPlatforms}
@@ -319,8 +327,8 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
         />
 
         {!isCompact && activePlatform && (
-          <div className="lg:col-span-8">
-            <ProviderDetailPanel {...detailProps} />
+          <div className="min-w-0">
+            <ProviderDetailPanel key={activePlatform.id} {...detailProps} />
           </div>
         )}
       </div>

@@ -37,7 +37,7 @@ export function AddModelForm({ platform, onAddModel }) {
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2.5 rounded-[14px] border border-dashed border-outline-variant bg-app-card-tonal p-3.5"
+      className="space-y-2.5 rounded-[14px] border border-dashed border-outline-variant bg-surface-container/60 p-3.5"
     >
       <p className="text-xs font-medium text-on-surface">向 {platform.displayName} 添加新模型</p>
       <div className="grid gap-2 sm:grid-cols-12">
