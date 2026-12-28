@@ -5,6 +5,33 @@ import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
 import { VIEW_H, VIEW_W, computeFitTransform, layoutNodes } from './layout';
 
+function getSubjectDueCount(subject) {
+  return Number(subject?.dueCount ?? subject?.dueNodes ?? subject?.dueNodeCount) || 0;
+}
+
+function pickMostUrgentNode(nodes = []) {
+  if (!nodes.length) return null;
+  const now = Date.now();
+  return [...nodes].sort((a, b) => {
+    const aDueTime = a.nextReviewDue ? Date.parse(a.nextReviewDue) : Number.POSITIVE_INFINITY;
+    const bDueTime = b.nextReviewDue ? Date.parse(b.nextReviewDue) : Number.POSITIVE_INFINITY;
+    const aIsDue = (Number.isFinite(aDueTime) && aDueTime <= now) || (a.retention ?? 1) < 0.7;
+    const bIsDue = (Number.isFinite(bDueTime) && bDueTime <= now) || (b.retention ?? 1) < 0.7;
+    if (aIsDue !== bIsDue) return aIsDue ? -1 : 1;
+    const retDiff = (a.retention ?? 0) - (b.retention ?? 0);
+    if (retDiff !== 0) return retDiff;
+    return aDueTime - bDueTime;
+  })[0];
+}
+
+function pickFocusDueSubjectId(list = []) {
+  if (!list.length) return null;
+  const dueSubj = list.find((s) => getSubjectDueCount(s) > 0);
+  if (dueSubj) return dueSubj.id;
+  const nonEmptySubj = list.find((s) => (Number(s.nodeCount) || 0) > 0);
+  return (nonEmptySubj || list[0])?.id ?? null;
+}
+
 export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
   const queryClient = useQueryClient();
   const [subjects, setSubjects] = useState([]);
@@ -36,7 +63,11 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
   const activeSubjectIdRef = useRef(activeSubjectId);
   const pendingFocusNodeIdRef = useRef(null);
   const prevFittedSubjectRef = useRef(null);
+  const [focusDuePending, setFocusDuePending] = useState(false);
+  const focusDuePendingRef = useRef(false);
+  const focusDueKeepSubjectRef = useRef(false);
   useEffect(() => { activeSubjectIdRef.current = activeSubjectId; }, [activeSubjectId]);
+  useEffect(() => { focusDuePendingRef.current = focusDuePending; }, [focusDuePending]);
 
   const notify = useCallback((message, type = 'info') => {
     if (onToast) onToast(message, type);
@@ -58,6 +89,11 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
     if (state.nodeId != null) {
       pendingFocusNodeIdRef.current = Number(state.nodeId);
       setSelectedNodeId(Number(state.nodeId));
+    }
+    if (state.focusDue) {
+      focusDueKeepSubjectRef.current = state.subjectId != null;
+      focusDuePendingRef.current = true;
+      setFocusDuePending(true);
     }
     if (state.openGenerate) {
       if (state.folderId != null) setGenFolderId(String(state.folderId));
@@ -108,7 +144,13 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
         const list = subRes?.items || [];
         setSubjects(list);
         setFolders(foldRes?.items || []);
-        setActiveSubjectId((prev) => (prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? null));
+        setActiveSubjectId((prev) => {
+          if (focusDuePendingRef.current && !focusDueKeepSubjectRef.current) {
+            const dueSid = pickFocusDueSubjectId(list);
+            if (dueSid != null) return dueSid;
+          }
+          return prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? null;
+        });
       })
       .catch((err) => { if (!cancelled) setErrorMsg(err?.message || '加载学科失败'); });
     return () => { cancelled = true; };
@@ -138,6 +180,28 @@ export function useStudyGraphState({ intent, onStatsChanged, onToast }) {
       pendingFocusNodeIdRef.current = null;
     }
   }, [graph, bounds, positions]);
+
+  useEffect(() => {
+    if (!focusDuePending || !subjects.length) return;
+    const targetSubjectId = focusDueKeepSubjectRef.current
+      ? activeSubjectId
+      : pickFocusDueSubjectId(subjects);
+    if (targetSubjectId == null) {
+      setFocusDuePending(false);
+      return;
+    }
+    if (activeSubjectId !== targetSubjectId) {
+      setActiveSubjectId(targetSubjectId);
+      return;
+    }
+    if (!graph || graph.subject?.id !== targetSubjectId) return;
+    const urgent = pickMostUrgentNode(graph.nodes || []);
+    if (urgent) {
+      setSelectedNodeId(urgent.id);
+    }
+    focusDueKeepSubjectRef.current = false;
+    setFocusDuePending(false);
+  }, [focusDuePending, subjects, activeSubjectId, graph]);
 
   const handleFitView = useCallback(() => {
     if (!graph?.nodes?.length) { setZoom(1); setPan({ x: 0, y: 0 }); return; }

@@ -40,7 +40,7 @@ export function NodeConnectionsSection({
 
   return (
     <>
-      <div className="space-y-2.5 rounded-[16px] bg-app-canvas p-3.5 text-xs">
+      <div className="space-y-2.5 rounded-[12px] bg-app-canvas p-3.5 text-xs">
         <p className="flex items-center gap-1.5 font-semibold text-on-surface">
           <GitBranch className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
           知识连边（{selectedNodeEdges.length}）
@@ -48,7 +48,7 @@ export function NodeConnectionsSection({
         {selectedNodeEdges.length > 0 && (
           <div className="space-y-1">
             {selectedNodeEdges.map((edge) => (
-              <div key={edge.id} className="flex items-center justify-between rounded-[10px] bg-surface-container-low px-2.5 py-1.5">
+              <div key={edge.id} className="flex items-center justify-between rounded-[10px] bg-app-card-tonal px-2.5 py-1.5">
                 <span className="truncate text-on-surface-variant">
                   {edge.fromName} <span className="text-primary">→ {edge.relation || '关联'} →</span> {edge.toName}
                 </span>
@@ -89,7 +89,7 @@ export function NodeConnectionsSection({
         </div>
       </div>
 
-      <div className="space-y-2 rounded-[16px] bg-app-canvas p-3.5 text-xs">
+      <div className="space-y-2 rounded-[12px] bg-app-canvas p-3.5 text-xs">
         <div className="flex items-center justify-between">
           <p className="flex items-center gap-1.5 font-semibold text-on-surface">
             <Link2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
@@ -101,7 +101,7 @@ export function NodeConnectionsSection({
         </div>
 
         {showLinkPicker && (
-          <div className="space-y-2 rounded-[12px] bg-surface-container-low p-2.5">
+          <div className="space-y-2 rounded-[12px] bg-app-card-tonal p-2.5">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" aria-hidden="true" />
               <Input
@@ -143,7 +143,7 @@ export function NodeConnectionsSection({
         {linkedCount > 0 ? (
           <div className="max-h-40 space-y-1.5 overflow-y-auto">
             {selectedNode.questions.map((q) => (
-              <div key={q.id} className="flex items-start justify-between gap-2 rounded-[10px] bg-surface-container-low px-3 py-2">
+              <div key={q.id} className="flex items-start justify-between gap-2 rounded-[10px] bg-app-card-tonal px-3 py-2">
                 <div className="min-w-0 flex-1">
                   <p className="selectable-content font-medium text-on-surface">{q.question}</p>
                   <p className="mt-0.5 text-tertiary">答：{q.answer}</p>

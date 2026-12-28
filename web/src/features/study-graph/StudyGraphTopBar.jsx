@@ -68,8 +68,11 @@ export function StudyGraphDesktopHeader({
   onOpenAddNode,
 }) {
   return (
-    <div className="hidden flex-wrap items-center justify-between gap-3 lg:flex">
-      <div className="flex min-w-0 items-center gap-2.5">
+    <div
+      data-testid="study-graph-desktop-toolbar"
+      className="hidden h-11 shrink-0 items-center justify-between gap-2.5 lg:flex"
+    >
+      <div className="flex min-w-0 items-center gap-2">
         <Button
           type="button"
           size="icon-sm"
@@ -83,15 +86,15 @@ export function StudyGraphDesktopHeader({
             <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
           )}
         </Button>
-        <div className="min-w-0">
-          <h1 className="truncate text-base font-semibold text-on-surface">{subject.name}</h1>
-          {subject.description && (
-            <p className="truncate text-xs text-on-surface-variant">{subject.description}</p>
-          )}
-        </div>
+        <h2
+          className="truncate text-sm font-semibold text-on-surface"
+          title={subject.description ? `${subject.name} — ${subject.description}` : subject.name}
+        >
+          {subject.name}
+        </h2>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <SegmentedButton
           ariaLabel="知识图谱视图模式"
           size="sm"
@@ -99,11 +102,11 @@ export function StudyGraphDesktopHeader({
           value={viewMode}
           onChange={onViewModeChange}
         />
-        <Button type="button" size="sm" variant="tonal" onClick={onOpenGenerate}>
+        <Button type="button" size="sm" variant="tonal" className="h-8" onClick={onOpenGenerate}>
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           AI 一键生成
         </Button>
-        <Button type="button" size="sm" variant="outlined" onClick={onOpenAddNode}>
+        <Button type="button" size="sm" variant="outlined" className="h-8" onClick={onOpenAddNode}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           添加节点
         </Button>

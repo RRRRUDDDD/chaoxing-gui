@@ -47,7 +47,10 @@ export function PracticeMobileBar({
   onOpenCorrection,
 }) {
   return (
-    <div className="fixed inset-x-0 bottom-0 z-20 flex items-center gap-2 border-t border-outline-variant/60 bg-app-canvas px-4 py-2.5 pb-safe md:hidden">
+    <div
+      data-testid="practice-mobile-bar"
+      className="fixed inset-x-0 bottom-[calc(76px+env(safe-area-inset-bottom,0px))] z-20 flex items-center gap-2 border-t border-outline-variant/50 bg-[var(--app-canvas-main)] px-4 py-2 min-[600px]:bottom-0 min-[600px]:left-20 min-[600px]:pb-safe md:hidden"
+    >
       {!submitted ? (
         <>
           <Button type="button" size="sm" variant="text" disabled={!hasMultiple} onClick={onSkip}>

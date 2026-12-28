@@ -78,7 +78,7 @@ export function GraphOutlineReview({
   if (focusMode) {
     if (!currentCard) {
       return (
-        <div className="flex flex-col items-center justify-center rounded-[20px] bg-surface-container-low px-6 py-14 text-center">
+        <div className="flex flex-col items-center justify-center rounded-[16px] bg-app-card-tonal px-6 py-14 text-center">
           <CheckCircle2 className="mb-3 h-10 w-10 text-tertiary" aria-hidden="true" />
           <p className="text-sm font-semibold text-on-surface">暂无可复习知识点</p>
           <Button type="button" size="sm" variant="tonal" className="mt-4" onClick={onExitFocus}>
@@ -113,7 +113,7 @@ export function GraphOutlineReview({
           size="sm"
         />
 
-        <div className="space-y-5 rounded-[24px] bg-surface-container-low p-5 sm:p-6">
+        <div className="space-y-5 rounded-[16px] bg-app-card-tonal p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Badge variant={pct < 70 ? 'warning' : 'success'}>留存 {pct}%</Badge>
             {linkedCount > 0 && (
@@ -139,7 +139,7 @@ export function GraphOutlineReview({
               展开核心笔记与遗忘曲线
             </Button>
           ) : (
-            <div className="space-y-4 rounded-[16px] bg-app-canvas p-4">
+            <div className="space-y-4 rounded-[12px] bg-app-canvas p-4">
               <p className="selectable-content text-sm leading-relaxed text-on-surface">
                 {currentCard.summary || '暂无笔记，可在大纲或图谱中点击编辑补充。'}
               </p>
@@ -247,7 +247,7 @@ export function GraphOutlineReview({
                   'md-state-layer flex w-full items-center justify-between gap-3 rounded-[14px] px-3.5 py-3 text-left text-xs transition-colors',
                   active
                     ? 'bg-secondary-container text-on-secondary-container'
-                    : 'bg-surface-container-low text-on-surface hover:bg-surface-container-high',
+                    : 'bg-app-card-tonal text-on-surface hover:bg-surface-container-high',
                 )}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">

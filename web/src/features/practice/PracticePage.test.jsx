@@ -88,22 +88,30 @@ afterEach(() => {
 });
 
 describe('PracticePage', () => {
-  it('submits wrong option, invalidates Provider-injected queryClient, reveals linked knowledge node chip, and navigates to /graph', async () => {
+  it('submits wrong option, invalidates Provider-injected queryClient, reveals linked knowledge node chip, and navigates to /companion/graph', async () => {
     const qc = createAppQueryClient();
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
 
     render(
       <AppProviders queryClient={qc}>
-        <MemoryRouter initialEntries={['/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <MemoryRouter initialEntries={['/companion/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <Routes>
-            <Route path="/practice" element={<PracticePage />} />
-            <Route path="/graph" element={<GraphRouteEcho />} />
+            <Route path="/companion/practice" element={<PracticePage />} />
+            <Route path="/companion/graph" element={<GraphRouteEcho />} />
           </Routes>
         </MemoryRouter>
       </AppProviders>,
     );
 
     expect(await screen.findByText(/Belady 异常/)).toBeTruthy();
+
+    // PracticeMobileBar floats above 76px MobileBottomNav (<600px) and docks beside 80px Rail (600~767px)
+    const mobileBar = screen.getByTestId('practice-mobile-bar');
+    const mobileBarClasses = mobileBar.className.split(/\s+/);
+    expect(mobileBarClasses).toContain('bottom-[calc(76px+env(safe-area-inset-bottom,0px))]');
+    expect(mobileBarClasses).toContain('min-[600px]:bottom-0');
+    expect(mobileBarClasses).toContain('min-[600px]:left-20');
+    expect(mobileBarClasses).not.toContain('bottom-0');
 
     fireEvent.click(screen.getByRole('button', { name: /LRU/ }));
     const submitButtons = screen.getAllByRole('button', { name: '提交答案' });
@@ -128,6 +136,45 @@ describe('PracticePage', () => {
 
     const echo = await screen.findByTestId('graph-echo');
     expect(JSON.parse(echo.textContent)).toEqual({ subjectId: 10, nodeId: 88 });
+  });
+
+  it('delegates linked knowledge node and empty-state CTAs to onSwitchTab when embedded', async () => {
+    const onSwitchTab = vi.fn();
+    const qc = createAppQueryClient();
+
+    render(
+      <AppProviders queryClient={qc}>
+        <MemoryRouter initialEntries={['/companion/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <PracticePage embedded onSwitchTab={onSwitchTab} />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText(/Belady 异常/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /LRU/ }));
+    fireEvent.click(screen.getAllByRole('button', { name: '提交答案' })[0]);
+
+    const nodeChipBtn = await screen.findByRole('button', { name: /页面置换算法 · 留存 42%/ });
+    fireEvent.click(nodeChipBtn);
+    expect(onSwitchTab).toHaveBeenCalledWith('graph', { subjectId: 10, nodeId: 88 });
+
+    cleanup();
+    onSwitchTab.mockClear();
+
+    aiApi.getPracticeQueue.mockResolvedValueOnce({ items: [] });
+    render(
+      <AppProviders queryClient={createAppQueryClient()}>
+        <MemoryRouter initialEntries={['/companion/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <PracticePage embedded onSwitchTab={onSwitchTab} />
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '前往题库管理' }));
+    expect(onSwitchTab).toHaveBeenCalledWith('bank', undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /去在线查题/ }));
+    expect(onSwitchTab).toHaveBeenCalledWith('query', undefined);
   });
 
   it('supports desktop keyboard shortcuts A/Enter/E and protects inputs from shortcut bleed', async () => {

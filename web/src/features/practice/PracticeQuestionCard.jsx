@@ -12,7 +12,7 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react';
-import { Badge, Button, Input, Label, Textarea } from '../../components/ui';
+import { Badge, Button, Input, Label, Progress, Switch, Textarea } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { PracticeResultPanel } from './PracticeResultPanel';
 import { getQuestionTypeLabel, isOptionInAnswer, stripOptionPrefix } from './practiceHelpers';
@@ -20,6 +20,12 @@ import { getQuestionTypeLabel, isOptionInAnswer, stripOptionPrefix } from './pra
 export function PracticeQuestionCard({
   question: current,
   record,
+  questionIndex = 0,
+  queueLength = 1,
+  sessionScore = { correct: 0, wrong: 0, answered: 0 },
+  progressPct = 0,
+  autoAdvance = false,
+  onAutoAdvanceChange,
   optionLines,
   isJudgement,
   isMultiple,
@@ -56,32 +62,52 @@ export function PracticeQuestionCard({
   const fixAnsId = useId();
   const fixExpId = useId();
   const textAnsId = useId();
+  const autoAdvanceId = useId();
   const { singleAnswer, multiAnswers, textAnswer, submitted, aiExplain } = record;
 
   return (
-    <div className="space-y-5 rounded-[24px] bg-app-canvas p-5 shadow-md-1 sm:p-7">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="primary">{getQuestionTypeLabel(current.questionType)}</Badge>
-          <Badge variant="neutral">{current.folderName || '默认文件夹'}</Badge>
-          {current.wrongCount > 0 && <Badge variant="warning">曾错 {current.wrongCount} 次</Badge>}
-          {current.isPendingCorrection && <Badge variant="warning">待修正</Badge>}
-        </div>
+    <div className="space-y-5 rounded-[20px] bg-app-card-tonal p-5 sm:p-6">
+      <div className="space-y-2.5 border-b border-outline-variant/45 pb-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2.5 tnum">
+            <span className="font-semibold text-on-surface">第 {questionIndex + 1} / {queueLength} 题</span>
+            <span className="font-medium text-tertiary">对 {sessionScore.correct}</span>
+            <span className="font-medium text-error">错 {sessionScore.wrong}</span>
+          </div>
 
-        <div className="hidden items-center gap-2 sm:flex">
-          {canPrev && (
-            <Button type="button" size="sm" variant="text" className="h-7 px-2 text-xs" onClick={onPrev}>
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              上一题
-            </Button>
-          )}
-          {!submitted && canNext && (
-            <Button type="button" size="sm" variant="text" className="h-7 px-2 text-xs" onClick={onNext}>
-              <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
-              跳过
-            </Button>
-          )}
+          <div className="flex items-center gap-3">
+            {onAutoAdvanceChange && (
+              <div className="hidden items-center gap-2 sm:flex">
+                <Switch id={autoAdvanceId} size="sm" checked={autoAdvance} onCheckedChange={onAutoAdvanceChange} />
+                <Label htmlFor={autoAdvanceId} className="cursor-pointer text-xs font-normal text-on-surface-variant">
+                  答对自动下一题
+                </Label>
+              </div>
+            )}
+            <div className="hidden items-center gap-1 sm:flex">
+              {canPrev && (
+                <Button type="button" size="sm" variant="text" className="h-7 px-2 text-xs" onClick={onPrev}>
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  上一题
+                </Button>
+              )}
+              {!submitted && canNext && (
+                <Button type="button" size="sm" variant="text" className="h-7 px-2 text-xs" onClick={onNext}>
+                  <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                  跳过
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
+        <Progress value={progressPct} ariaLabel="本轮练习进度" size="sm" />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <Badge variant="primary">{getQuestionTypeLabel(current.questionType)}</Badge>
+        <Badge variant="neutral">{current.folderName || '默认文件夹'}</Badge>
+        {current.wrongCount > 0 && <Badge variant="warning">曾错 {current.wrongCount} 次</Badge>}
+        {current.isPendingCorrection && <Badge variant="warning">待修正</Badge>}
       </div>
 
       <h2 className="selectable-content text-[16px] font-semibold leading-[1.65] text-on-surface sm:text-[17px]">
@@ -101,20 +127,20 @@ export function PracticeQuestionCard({
                 disabled={Boolean(submitted)}
                 onClick={() => onSelectSingle(opt)}
                 className={cn(
-                  'md-state-layer flex min-h-[54px] items-center justify-between rounded-[16px] px-4 py-3 text-sm font-medium transition-colors',
+                  'md-state-layer flex min-h-[54px] items-center justify-between rounded-[12px] px-4 py-3 text-sm font-medium transition-colors',
                   submitted
                     ? isRight
                       ? 'bg-tertiary-container text-on-tertiary-container ring-1 ring-tertiary'
                       : isWrongPick
                         ? 'bg-error-container text-on-error-container ring-1 ring-error'
-                        : 'bg-surface-container-low text-on-surface-variant opacity-70'
+                        : 'bg-app-canvas/70 text-on-surface-variant opacity-70'
                     : selected
                       ? 'bg-primary-container text-on-primary-container ring-1 ring-primary'
-                      : 'bg-surface-container-low text-on-surface hover:bg-surface-container-high',
+                      : 'bg-app-canvas text-on-surface hover:bg-surface-container-high',
                 )}
               >
                 <span className="flex items-center gap-2.5">
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-app-canvas/80 font-mono text-xs">
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-app-card-tonal font-mono text-xs">
                     {idx + 1}
                   </span>
                   <span>{opt}</span>
@@ -142,16 +168,16 @@ export function PracticeQuestionCard({
                 disabled={Boolean(submitted)}
                 onClick={() => (isMultiple ? onToggleMulti(stripped) : onSelectSingle(stripped))}
                 className={cn(
-                  'md-state-layer flex min-h-[54px] w-full items-center gap-3 rounded-[16px] px-4 py-3 text-left text-sm transition-colors',
+                  'md-state-layer flex min-h-[54px] w-full items-center gap-3 rounded-[12px] px-4 py-3 text-left text-sm transition-colors',
                   submitted
                     ? isRight
                       ? 'bg-tertiary-container font-medium text-on-tertiary-container ring-1 ring-tertiary'
                       : isWrongPick
                         ? 'bg-error-container font-medium text-on-error-container ring-1 ring-error'
-                        : 'bg-surface-container-low text-on-surface-variant opacity-70'
+                        : 'bg-app-canvas/70 text-on-surface-variant opacity-70'
                     : active
                       ? 'bg-primary-container font-medium text-on-primary-container ring-1 ring-primary'
-                      : 'bg-surface-container-low text-on-surface hover:bg-surface-container-high',
+                      : 'bg-app-canvas text-on-surface hover:bg-surface-container-high',
                 )}
               >
                 <span
@@ -163,7 +189,7 @@ export function PracticeQuestionCard({
                         ? 'bg-error text-on-error'
                         : active
                           ? 'bg-primary text-on-primary'
-                          : 'bg-app-canvas text-on-surface-variant',
+                          : 'bg-app-card-tonal text-on-surface-variant',
                   )}
                 >
                   {letter}
@@ -223,7 +249,7 @@ export function PracticeQuestionCard({
       </div>
 
       {showCorrection && (
-        <form onSubmit={onSaveFix} className="space-y-3 rounded-[16px] bg-warning-container/45 p-4 text-xs">
+        <form onSubmit={onSaveFix} className="space-y-3 rounded-[12px] bg-warning-container/45 p-4 text-xs">
           <p className="font-semibold text-on-warning-container">原地修正参考答案（保存后即时生效）</p>
           <div className="space-y-1.5">
             <Label htmlFor={fixAnsId}>正确参考答案（多选用 ### 分隔）</Label>

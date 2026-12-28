@@ -1,18 +1,15 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
-import { ClipboardCheck, Grid2x2, History, Loader2, RefreshCw } from 'lucide-react';
+import { ClipboardCheck, Grid2x2, History, Loader2, RefreshCw, SearchCheck } from 'lucide-react';
 import {
   Button,
   EmptyState,
-  Label,
   Popover,
   PopoverContent,
   PopoverTrigger,
-  Progress,
   ResponsiveSheet,
   SegmentedButton,
   Select,
-  Switch,
 } from '../../components/ui';
 import { useIsMobileSheet, useKeyboardShortcut } from '../../hooks';
 import { cn } from '../../lib/utils';
@@ -36,18 +33,33 @@ function RouterBridge({ navRef, onRouteState }) {
   return null;
 }
 
-export function PracticePage({ isActive = true, intent, onStatsChanged, onNavigate, onAskTutor, onToast }) {
+export function PracticePage({
+  embedded = false,
+  workspaceStats,
+  onSwitchTab,
+  isActive = true,
+  intent,
+  onStatsChanged,
+  onNavigate,
+  onAskTutor,
+  onToast,
+}) {
   const inRouter = useInRouterContext();
   const navRef = useRef(null);
   const touchStartRef = useRef(null);
   const isMobileSheet = useIsMobileSheet();
   const copilotOpen = useUiStore((s) => s.copilotOpen);
   const openCopilot = useUiStore((s) => s.openCopilot);
-  const autoAdvanceId = useId();
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [matrixOpen, setMatrixOpen] = useState(false);
   const p = usePracticeState({ intent, onStatsChanged, onToast });
+
+  const switchCompanionTab = (tab, state, legacyTab) => {
+    if (onSwitchTab) onSwitchTab(tab, state);
+    else if (navRef.current) navRef.current(`/companion/${tab}`, { state });
+    else onNavigate?.(legacyTab || tab, state);
+  };
 
   const shortcutsEnabled = Boolean(
     isActive && p.current && !historyOpen && !p.showCorrection && !matrixOpen && !copilotOpen,
@@ -92,7 +104,7 @@ export function PracticePage({ isActive = true, intent, onStatsChanged, onNaviga
   const progressPct = p.queue.length > 0 ? Math.round((p.sessionScore.answered / p.queue.length) * 100) : 0;
 
   return (
-    <div className="space-y-4 pb-24 md:pb-8">
+    <div className={cn('space-y-4 pb-36 min-[600px]:pb-20', embedded ? 'md:pb-6' : 'md:pb-8')}>
       {inRouter && <RouterBridge navRef={navRef} onRouteState={p.applyRouteState} />}
 
       {p.errorMsg && (
@@ -102,28 +114,51 @@ export function PracticePage({ isActive = true, intent, onStatsChanged, onNaviga
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-app-canvas px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[16px] bg-app-card-tonal px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <SegmentedButton ariaLabel="刷题模式" size="sm" options={PRACTICE_MODES} value={p.mode} onChange={(v) => { p.setLinkedFilterIds(null); p.setMode(v); }} />
-          <Select aria-label="练习目录" value={p.folderId} onChange={(e) => { p.setLinkedFilterIds(null); p.setFolderId(e.target.value); }} className="h-8 w-36 text-xs">
+          <Select aria-label="练习目录" value={p.folderId} onChange={(e) => { p.setLinkedFilterIds(null); p.setFolderId(e.target.value); }} className="h-8 w-36 bg-app-canvas text-xs">
             <option value="-1">全部目录</option>
             {p.folders.map((f) => <option key={f.id} value={f.id}>{f.name} ({f.questionCount})</option>)}
           </Select>
-          <Select aria-label="练习题型" value={p.qType} onChange={(e) => p.setQType(e.target.value)} className="h-8 w-28 text-xs">
+          <Select aria-label="练习题型" value={p.qType} onChange={(e) => p.setQType(e.target.value)} className="h-8 w-28 bg-app-canvas text-xs">
             <option value="all">全部题型</option>
             {QUESTION_TYPE_OPTIONS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
           </Select>
-          <Button type="button" size="sm" variant="outlined" onClick={() => void p.loadQueue()} disabled={p.loading}>
+          <Button type="button" size="sm" variant="outlined" className="h-8" onClick={() => void p.loadQueue()} disabled={p.loading}>
             <RefreshCw className={cn('h-3.5 w-3.5', p.loading && 'animate-spin')} aria-hidden="true" />
             换一批
           </Button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <span className="hidden rounded-full bg-surface-container-low px-3 py-1 text-on-surface-variant tnum sm:inline-flex">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="hidden rounded-full bg-app-canvas px-2.5 py-1 text-on-surface-variant tnum xl:inline-flex">
             累计 {p.history.total} 题 · 正确率 {p.history.accuracy}%
           </span>
-          <Button type="button" size="sm" variant="tonal" onClick={() => setHistoryOpen(true)}>
+
+          {p.queue.length > 0 && (
+            isMobileSheet ? (
+              <Button type="button" size="sm" variant="tonal" className="h-8 px-2.5 text-xs" onClick={() => setMatrixOpen(true)}>
+                <Grid2x2 className="h-3.5 w-3.5" aria-hidden="true" />
+                答题卡
+              </Button>
+            ) : (
+              <Popover open={matrixOpen} onOpenChange={setMatrixOpen}>
+                <PopoverTrigger asChild>
+                  <Button type="button" size="sm" variant="tonal" className="h-8 px-2.5 text-xs">
+                    <Grid2x2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    答题卡
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-72 space-y-2.5">
+                  <p className="text-xs font-semibold text-on-surface">答题卡矩阵（点击跳题）</p>
+                  <AnswerCardMatrix queue={p.queue} records={p.records} currentIndex={p.index} onSelect={(i) => { setMatrixOpen(false); p.goToIndex(i); }} />
+                </PopoverContent>
+              </Popover>
+            )
+          )}
+
+          <Button type="button" size="sm" variant="tonal" className="h-8 px-2.5 text-xs" onClick={() => setHistoryOpen(true)}>
             <History className="h-3.5 w-3.5" aria-hidden="true" />
             练习记录
           </Button>
@@ -140,26 +175,36 @@ export function PracticePage({ isActive = true, intent, onStatsChanged, onNaviga
       )}
 
       {p.loading ? (
-        <div className="flex flex-col items-center justify-center gap-2 rounded-[24px] bg-app-canvas py-20 text-xs text-on-surface-variant">
+        <div className="flex flex-col items-center justify-center gap-2 rounded-[20px] bg-app-card-tonal py-20 text-xs text-on-surface-variant">
           <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
           <span>正在编排练习队列...</span>
         </div>
       ) : !p.current ? (
-        <div className="rounded-[24px] bg-app-canvas">
+        <div className="rounded-[20px] bg-app-card-tonal">
           <EmptyState
             icon={ClipboardCheck}
             title="当前条件下没有可练习的题目"
-            description="请先在题库管理添加或导入题目，或切换其他刷题模式与目录。"
+            description={
+              workspaceStats?.totalQuestions > 0
+                ? `题库中共有 ${workspaceStats.totalQuestions} 道题目，可切换目录、题型或刷题模式继续练习。`
+                : '请先在题库管理添加或导入题目，或切换其他刷题模式与目录。'
+            }
             action={(
-              <Button size="sm" onClick={() => (navRef.current ? navRef.current('/bank') : onNavigate?.('questions'))}>
+              <Button size="sm" onClick={() => switchCompanionTab('bank', undefined, 'questions')}>
                 前往题库管理
+              </Button>
+            )}
+            secondaryAction={(
+              <Button size="sm" variant="tonal" onClick={() => switchCompanionTab('query', undefined, 'query')}>
+                <SearchCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                去在线查题
               </Button>
             )}
           />
         </div>
       ) : (
         <div
-          className="mx-auto max-w-[760px] space-y-4"
+          className="mx-auto max-w-[780px]"
           onTouchStart={(e) => {
             const touch = e.touches?.[0];
             if (!touch || touch.clientX < 24) return;
@@ -178,47 +223,15 @@ export function PracticePage({ isActive = true, intent, onStatsChanged, onNaviga
             }
           }}
         >
-          <div className="space-y-2.5 rounded-[20px] bg-app-canvas px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2.5 tnum">
-                <span className="font-semibold text-on-surface">第 {p.index + 1} / {p.queue.length} 题</span>
-                <span className="font-medium text-tertiary">对 {p.sessionScore.correct}</span>
-                <span className="font-medium text-error">错 {p.sessionScore.wrong}</span>
-              </div>
-              <div className="flex items-center gap-3">
-                {isMobileSheet ? (
-                  <Button type="button" size="sm" variant="tonal" className="h-7 px-2.5 text-xs" onClick={() => setMatrixOpen(true)}>
-                    <Grid2x2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    答题卡
-                  </Button>
-                ) : (
-                  <Popover open={matrixOpen} onOpenChange={setMatrixOpen}>
-                    <PopoverTrigger asChild>
-                      <Button type="button" size="sm" variant="tonal" className="h-7 px-2.5 text-xs">
-                        <Grid2x2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        答题卡
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent align="end" className="w-72 space-y-2.5">
-                      <p className="text-xs font-semibold text-on-surface">答题卡矩阵（点击跳题）</p>
-                      <AnswerCardMatrix queue={p.queue} records={p.records} currentIndex={p.index} onSelect={(i) => { setMatrixOpen(false); p.goToIndex(i); }} />
-                    </PopoverContent>
-                  </Popover>
-                )}
-                <div className="hidden items-center gap-2 sm:flex">
-                  <Switch id={autoAdvanceId} size="sm" checked={p.autoAdvance} onCheckedChange={p.setAutoAdvance} />
-                  <Label htmlFor={autoAdvanceId} className="cursor-pointer text-xs font-normal text-on-surface-variant">
-                    答对自动下一题
-                  </Label>
-                </div>
-              </div>
-            </div>
-            <Progress value={progressPct} ariaLabel="本轮练习进度" size="sm" />
-          </div>
-
           <PracticeQuestionCard
             question={p.current}
             record={p.currentRec}
+            questionIndex={p.index}
+            queueLength={p.queue.length}
+            sessionScore={p.sessionScore}
+            progressPct={progressPct}
+            autoAdvance={p.autoAdvance}
+            onAutoAdvanceChange={p.setAutoAdvance}
             optionLines={p.optionLines}
             isJudgement={p.isJudgement}
             isMultiple={p.isMultiple}
@@ -265,8 +278,7 @@ export function PracticePage({ isActive = true, intent, onStatsChanged, onNaviga
             onSaveFix={p.handleSaveFix}
             onMarkPendingOnly={p.handleMarkPendingOnly}
             onOpenGraphNode={(node) => {
-              if (navRef.current) navRef.current('/graph', { state: { subjectId: node.subjectId, nodeId: node.nodeId } });
-              else onNavigate?.('study', { subjectId: node.subjectId, nodeId: node.nodeId });
+              switchCompanionTab('graph', { subjectId: node.subjectId, nodeId: node.nodeId }, 'study');
             }}
             onLinkGraphNode={p.handleLinkNode}
           />

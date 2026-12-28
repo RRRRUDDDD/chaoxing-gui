@@ -3,6 +3,7 @@ import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { BrainCircuit, Plus, Sparkles } from 'lucide-react';
 import { Button, EmptyState, ResponsiveSheet } from '../../components/ui';
 import { useIsMobileSheet } from '../../hooks';
+import { cn } from '../../lib/utils';
 import { useUiStore } from '../../stores';
 import { FsrsReviewPanel } from './FsrsReviewPanel';
 import { GraphCanvas } from './GraphCanvas';
@@ -25,7 +26,16 @@ function RouterBridge({ navRef, onRouteState }) {
   return null;
 }
 
-export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor, onToast }) {
+export function StudyGraphPage({
+  embedded = false,
+  workspaceStats,
+  onSwitchTab,
+  intent,
+  onStatsChanged,
+  onNavigate,
+  onAskTutor,
+  onToast,
+}) {
   const inRouter = useInRouterContext();
   const navRef = useRef(null);
   const isMobileSheet = useIsMobileSheet();
@@ -69,8 +79,10 @@ export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor,
   const handlePracticeLinked = (node) => {
     const qIds = (node.questions || []).map((q) => q.id);
     if (!qIds.length) return;
-    if (navRef.current) navRef.current('/practice', { state: { linkedQuestionIds: qIds, nodeName: node.name, mode: 'smart' } });
-    else onNavigate?.('practice', { linkedQuestionIds: qIds, nodeName: node.name, mode: 'smart' });
+    const state = { linkedQuestionIds: qIds, nodeName: node.name, mode: 'smart' };
+    if (onSwitchTab) onSwitchTab('practice', state);
+    else if (navRef.current) navRef.current('/companion/practice', { state });
+    else onNavigate?.('practice', state);
   };
 
   const activeSubjectLabel = g.graph?.subject?.name
@@ -112,11 +124,17 @@ export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor,
   );
 
   return (
-    <div className="space-y-4">
+    <div
+      className={cn(
+        embedded
+          ? 'flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 sm:p-4'
+          : 'space-y-4',
+      )}
+    >
       {inRouter && <RouterBridge navRef={navRef} onRouteState={g.applyRouteState} />}
 
       {g.errorMsg && (
-        <div role="alert" className="flex items-center justify-between rounded-[16px] bg-error-container px-4 py-2.5 text-xs text-on-error-container">
+        <div role="alert" className="flex shrink-0 items-center justify-between rounded-[16px] bg-error-container px-4 py-2.5 text-xs text-on-error-container">
           <span>{g.errorMsg}</span>
           <Button type="button" size="sm" variant="text" onClick={() => g.setErrorMsg('')}>关闭</Button>
         </div>
@@ -130,34 +148,55 @@ export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor,
         onOpenGenerate={() => { g.setGenTargetSubjectId(g.activeSubjectId ? 'current' : 'new'); g.setShowGenerate(true); }}
       />
 
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+      <div
+        className={cn(
+          'flex flex-col lg:flex-row',
+          embedded ? 'min-h-0 flex-1 gap-3 overflow-hidden' : 'gap-4 lg:items-start',
+        )}
+      >
         {sidebarOpen && (
-          <aside className="hidden w-[240px] shrink-0 rounded-[20px] bg-surface-container-low p-3.5 lg:block">
+          <aside
+            className={cn(
+              'hidden w-[232px] shrink-0 rounded-[16px] bg-app-card-tonal p-3 lg:block',
+              embedded && 'min-h-0 overflow-y-auto',
+            )}
+          >
             <SubjectSidebarList {...sidebarProps} />
           </aside>
         )}
 
-        <section className="min-w-0 flex-1 rounded-[24px] bg-app-canvas p-4 sm:p-5">
+        <section
+          className={cn(
+            'min-w-0 flex-1',
+            embedded ? 'flex min-h-0 flex-col gap-3 overflow-hidden' : 'space-y-3',
+          )}
+        >
           {!g.graph ? (
-            <EmptyState
-              icon={BrainCircuit}
-              title="选择或新建一个学科"
-              description="可结合本地题库目录一键让 AI 生成交互知识图谱，并按艾宾浩斯遗忘曲线科学安排复习。"
-              action={(
-                <Button size="sm" variant="filled" onClick={() => { g.setGenTargetSubjectId('new'); g.setShowGenerate(true); }}>
-                  <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  AI 一键建学科并生成图谱
-                </Button>
-              )}
-              secondaryAction={(
-                <Button size="sm" variant="tonal" onClick={() => g.setSubjectDraft({ name: '', description: '' })}>
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  手动新建学科
-                </Button>
-              )}
-            />
+            <div className={cn('rounded-[16px] bg-app-card-tonal', embedded && 'flex flex-1 items-center justify-center')}>
+              <EmptyState
+                icon={BrainCircuit}
+                title="选择或新建一个学科"
+                description={
+                  workspaceStats?.totalQuestions > 0
+                    ? `题库已有 ${workspaceStats.totalQuestions} 道题目，可一键让 AI 生成交互知识图谱，并按艾宾浩斯遗忘曲线安排复习。`
+                    : '可结合本地题库目录一键让 AI 生成交互知识图谱，并按艾宾浩斯遗忘曲线科学安排复习。'
+                }
+                action={(
+                  <Button size="sm" variant="filled" onClick={() => { g.setGenTargetSubjectId('new'); g.setShowGenerate(true); }}>
+                    <Sparkles className="h-4 w-4" aria-hidden="true" />
+                    AI 一键建学科并生成图谱
+                  </Button>
+                )}
+                secondaryAction={(
+                  <Button size="sm" variant="tonal" onClick={() => g.setSubjectDraft({ name: '', description: '' })}>
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    手动新建学科
+                  </Button>
+                )}
+              />
+            </div>
           ) : (
-            <div className="space-y-4">
+            <div className={cn(embedded ? 'flex min-h-0 flex-1 flex-col gap-3 overflow-hidden' : 'space-y-3')}>
               <StudyGraphDesktopHeader
                 subject={g.graph.subject}
                 sidebarOpen={sidebarOpen}
@@ -168,8 +207,18 @@ export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor,
                 onOpenAddNode={() => { g.setNodeDraft({ name: '', summary: '', parentId: '' }); g.setNodeSheetOpen(true); }}
               />
 
-              <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
-                <div className="min-w-0 flex-1">
+              <div
+                className={cn(
+                  'flex flex-col xl:flex-row',
+                  embedded ? 'min-h-0 flex-1 gap-3 overflow-hidden' : 'gap-4 xl:items-start',
+                )}
+              >
+                <div
+                  className={cn(
+                    'min-w-0 flex-1',
+                    embedded && (viewMode === 'graph' ? 'flex min-h-0 flex-col overflow-hidden' : 'min-h-0 overflow-y-auto pr-0.5'),
+                  )}
+                >
                   {viewMode === 'graph' ? (
                     <GraphCanvas
                       nodes={g.graph.nodes}
@@ -183,6 +232,7 @@ export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor,
                       onFitView={g.handleFitView}
                       onResetView={() => { g.setZoom(1); g.setPan({ x: 0, y: 0 }); }}
                       onSelectNode={handleSelectNode}
+                      fillHeight={embedded}
                     />
                   ) : (
                     <GraphOutlineReview
@@ -199,7 +249,14 @@ export function StudyGraphPage({ intent, onStatsChanged, onNavigate, onAskTutor,
                 </div>
 
                 {!isMobileSheet && reviewPanelElement && (
-                  <div className="w-full shrink-0 xl:w-[360px]">{reviewPanelElement}</div>
+                  <div
+                    className={cn(
+                      'w-full shrink-0 xl:w-[340px]',
+                      embedded && 'xl:min-h-0 xl:overflow-y-auto',
+                    )}
+                  >
+                    {reviewPanelElement}
+                  </div>
                 )}
               </div>
             </div>

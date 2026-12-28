@@ -43,7 +43,7 @@ export function FsrsReviewPanel({
   const linkedCount = selectedNode.questions?.length || 0;
 
   return (
-    <div className="flex flex-col space-y-3.5 rounded-[20px] bg-surface-container-low p-4">
+    <div className="flex flex-col space-y-3.5 rounded-[16px] bg-app-card-tonal p-4">
       <div className="flex items-start justify-between gap-2">
         {editingNode ? (
           <form
@@ -141,7 +141,7 @@ export function FsrsReviewPanel({
         </Button>
       )}
 
-      <div className="space-y-3 rounded-[16px] bg-app-canvas p-3.5">
+      <div className="space-y-3 rounded-[12px] bg-app-canvas p-3.5">
         <EbbinghausMiniChart
           stage={selectedNode.forgettingStage}
           retention={selectedNode.retention}

@@ -45,6 +45,7 @@ export function GraphCanvas({
   onFitView,
   onResetView,
   onSelectNode,
+  fillHeight = false,
   className,
 }) {
   const containerRef = useRef(null);
@@ -225,12 +226,15 @@ export function GraphCanvas({
   }, []);
 
   return (
-    <div className={cn('relative', className)}>
+    <div className={cn('relative', fillHeight && 'flex min-h-0 flex-1 flex-col', className)}>
       <div
         ref={containerRef}
         data-testid="study-graph-canvas"
         style={{ touchAction: 'none' }}
-        className="relative h-[460px] w-full cursor-grab select-none overflow-hidden rounded-[20px] bg-surface-container-low active:cursor-grabbing sm:h-[500px]"
+        className={cn(
+          'relative w-full cursor-grab select-none overflow-hidden rounded-[16px] border border-outline-variant/50 bg-app-canvas active:cursor-grabbing',
+          fillHeight ? 'min-h-[340px] flex-1' : 'h-[460px] sm:h-[500px]',
+        )}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}

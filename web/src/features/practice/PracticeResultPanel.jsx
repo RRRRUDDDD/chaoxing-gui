@@ -44,7 +44,7 @@ export function PracticeResultPanel({
   if (!submitted) {
     if (!aiExplain) return null;
     return (
-      <div className="rounded-[16px] bg-primary-container/35 p-4 text-on-surface">
+      <div className="rounded-[12px] bg-app-canvas p-4 text-on-surface">
         <p className="mb-1.5 text-xs font-semibold text-primary">AI 思路解析</p>
         <MarkdownContent content={aiExplain} />
       </div>
@@ -54,7 +54,7 @@ export function PracticeResultPanel({
   return (
     <div
       className={cn(
-        'space-y-3 rounded-[16px] p-4 text-sm',
+        'space-y-3 rounded-[12px] p-4 text-sm',
         submitted.isCorrect
           ? 'bg-tertiary-container/50 text-on-tertiary-container'
           : 'bg-error-container/55 text-on-error-container',

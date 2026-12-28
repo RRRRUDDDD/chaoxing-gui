@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
 import { AppProviders } from '../../app/providers';
@@ -26,9 +26,25 @@ vi.mock('../../api/aiApi', () => ({
   },
 }));
 
+function PracticeRouteEcho() {
+  const location = useLocation();
+  return <div data-testid="practice-echo">{JSON.stringify(location.state)}</div>;
+}
+
 const sampleNodes = [
   { id: 1, subjectId: 10, name: '操作系统核心概念', summary: '进程、内存与文件系统', mastery: 2, parentId: null, forgettingStage: 2, retention: 0.62, nextReviewDue: '2026-12-28T00:00:00Z', questions: [] },
-  { id: 2, subjectId: 10, name: '分页存储管理', summary: '页表与快表 TLB', mastery: 1, parentId: 1, forgettingStage: 1, retention: 0.45, nextReviewDue: '2026-12-27T00:00:00Z', questions: [] },
+  {
+    id: 2,
+    subjectId: 10,
+    name: '分页存储管理',
+    summary: '页表与快表 TLB',
+    mastery: 1,
+    parentId: 1,
+    forgettingStage: 1,
+    retention: 0.45,
+    nextReviewDue: '2026-12-27T00:00:00Z',
+    questions: [{ id: 901, question: '页表存放在哪里？', answer: '内存' }],
+  },
   { id: 3, subjectId: 10, name: '磁盘调度算法', summary: 'SCAN 与 C-SCAN', mastery: 3, parentId: null, forgettingStage: 4, retention: 0.91, nextReviewDue: '2027-01-03T00:00:00Z', questions: [] },
 ];
 
@@ -186,6 +202,79 @@ describe('GraphCanvas & StudyGraphPage', () => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStudyGraph });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiSubjects });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
+    });
+  });
+
+  it('renders compact 44px desktop toolbar without redundant h1 and supports focusDue + practice cross-tab navigation', async () => {
+    const dueSubjectNodes = [
+      { id: 21, subjectId: 20, name: 'TCP 拥塞控制', summary: '慢开始与拥塞避免', mastery: 1, parentId: null, forgettingStage: 1, retention: 0.32, nextReviewDue: '2026-12-20T00:00:00Z', questions: [{ id: 801, question: '慢开始门限怎么变？', answer: '减半' }] },
+      { id: 22, subjectId: 20, name: 'DNS 解析过程', summary: '递归与迭代查询', mastery: 3, parentId: null, forgettingStage: 4, retention: 0.92, nextReviewDue: '2027-01-10T00:00:00Z', questions: [] },
+    ];
+    aiApi.listSubjects.mockResolvedValue({
+      items: [
+        { id: 10, name: '操作系统', description: '考研核心', nodeCount: 3, edgeCount: 1, dueCount: 0 },
+        { id: 20, name: '计算机网络', description: '协议栈', nodeCount: 2, edgeCount: 0, dueCount: 1 },
+      ],
+    });
+    aiApi.getStudyGraph.mockImplementation(async (sid) => (
+      sid === 20
+        ? { subject: { id: 20, name: '计算机网络', description: '协议栈' }, nodes: dueSubjectNodes, edges: [] }
+        : { subject: { id: 10, name: '操作系统', description: '考研核心' }, nodes: sampleNodes, edges: sampleEdges }
+    ));
+
+    const onSwitchTab = vi.fn();
+    render(
+      <AppProviders queryClient={createAppQueryClient()}>
+        <MemoryRouter
+          initialEntries={[{ pathname: '/companion/graph', state: { focusDue: true } }]}
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+        >
+          <Routes>
+            <Route path="/companion/graph" element={<StudyGraphPage embedded onSwitchTab={onSwitchTab} />} />
+            <Route path="/companion/practice" element={<PracticeRouteEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    // focusDue automatically switches to subject #20 (计算机网络) and selects most urgent node (TCP 拥塞控制)
+    const toolbar = await screen.findByTestId('study-graph-desktop-toolbar');
+    expect(toolbar.className).toContain('h-11');
+    expect(toolbar.querySelector('h1')).toBeNull();
+    expect(toolbar.querySelector('h2')?.textContent).toBe('计算机网络');
+
+    const practiceBtn = await screen.findByRole('button', { name: /专练关联题（1 道）/ });
+    fireEvent.click(practiceBtn);
+    expect(onSwitchTab).toHaveBeenCalledWith('practice', {
+      linkedQuestionIds: [801],
+      nodeName: 'TCP 拥塞控制',
+      mode: 'smart',
+    });
+
+    cleanup();
+
+    // Without onSwitchTab: falls back to /companion/practice route with state
+    render(
+      <AppProviders queryClient={createAppQueryClient()}>
+        <MemoryRouter
+          initialEntries={[{ pathname: '/companion/graph', state: { focusDue: true } }]}
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+        >
+          <Routes>
+            <Route path="/companion/graph" element={<StudyGraphPage />} />
+            <Route path="/companion/practice" element={<PracticeRouteEcho />} />
+          </Routes>
+        </MemoryRouter>
+      </AppProviders>,
+    );
+
+    const fallbackPracticeBtn = await screen.findByRole('button', { name: /专练关联题（1 道）/ });
+    fireEvent.click(fallbackPracticeBtn);
+    const echo = await screen.findByTestId('practice-echo');
+    expect(JSON.parse(echo.textContent)).toEqual({
+      linkedQuestionIds: [801],
+      nodeName: 'TCP 拥塞控制',
+      mode: 'smart',
     });
   });
 });
