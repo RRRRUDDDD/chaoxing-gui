@@ -30,7 +30,7 @@ function RouterNavBridge({ navRef }) {
 
 /**
  * Highest-priority site-wide interrupt host penetrating every route (`/courses`, `/monitor`,
- * `/tutor`, `/practice`, `/graph`, `/bank`, `/ai/hub`, `/settings/*`):
+ * `/companion/*`, legacy `/tutor`, `/practice`, `/graph`, `/bank`, `/ai/hub`, `/settings/*`):
  * - `z-[60]`: 60s auto-shutdown countdown MD3 Error Banner + one-click cancel + `shutdown /a` fallback hint
  * - `z-[55]`: Real MD3 `FaceVerifyModal` (pure `#FFFFFF` QR quiet zone, `.qr-safe-img`, Blob + long-press)
  * - `z-[50]`: Real MD3 `QuizReviewSheet` (multi-blank split, per-question AI re-answer, minimize/restore)

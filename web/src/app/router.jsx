@@ -3,6 +3,7 @@ import {
   Navigate,
   createHashRouter,
   createMemoryRouter,
+  useLocation,
   useRoutes,
 } from 'react-router-dom';
 import { Skeleton, SkeletonCard } from '../components/ui/Skeleton';
@@ -12,11 +13,7 @@ import { readPreviewMode, useSessionStore } from '../stores/useSessionStore';
 const LoginPage = lazy(() => import('@/features/auth/LoginPage'));
 const CoursesPage = lazy(() => import('@/features/courses/CoursesPage'));
 const TaskMonitorPage = lazy(() => import('@/features/monitor/TaskMonitorPage'));
-const AiHubPage = lazy(() => import('@/features/ai-hub/AiHubPage'));
-const QuestionBankPage = lazy(() => import('@/features/question-bank/QuestionBankPage'));
-const PracticePage = lazy(() => import('@/features/practice/PracticePage'));
-const StudyGraphPage = lazy(() => import('@/features/study-graph/StudyGraphPage'));
-const AgentChatPage = lazy(() => import('@/features/tutor/AgentChatPage'));
+const CompanionWorkspacePage = lazy(() => import('@/features/companion/CompanionWorkspacePage'));
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'));
 
 export const APP_ROUTES = Object.freeze({
@@ -25,6 +22,13 @@ export const APP_ROUTES = Object.freeze({
   COURSES: '/courses',
   MONITOR: '/monitor',
   MONITOR_TASK: '/monitor/:taskId',
+  COMPANION: '/companion',
+  COMPANION_TAB: '/companion/:tab',
+  COMPANION_QUERY: '/companion/query',
+  COMPANION_BANK: '/companion/bank',
+  COMPANION_PRACTICE: '/companion/practice',
+  COMPANION_GRAPH: '/companion/graph',
+  COMPANION_CHAT: '/companion/chat',
   AI_HUB: '/ai/hub',
   BANK: '/bank',
   PRACTICE: '/practice',
@@ -38,6 +42,7 @@ export const APP_ROUTES = Object.freeze({
   SETTINGS_DESKTOP: '/settings/desktop',
 });
 
+export const COMPANION_TABS = Object.freeze(['query', 'bank', 'practice', 'graph', 'chat']);
 export const SETTINGS_TABS = Object.freeze(['models', 'engine', 'preferences', 'desktop']);
 
 /**
@@ -171,9 +176,21 @@ function ProtectedShellGuard({ children, search, requireAuth = false }) {
   return children;
 }
 
+function LegacyCompanionRedirect({ to }) {
+  const location = useLocation();
+  return (
+    <Navigate
+      to={{ pathname: to, search: location.search }}
+      state={location.state}
+      replace
+    />
+  );
+}
+
 /**
- * Builds the canonical MD3 × NotebookLM route tree with all 9 business domains
- * mounted via `React.lazy` + calm MD3 `Skeleton` fallbacks.
+ * Builds the canonical MD3 × NotebookLM route tree with core learning routes,
+ * unified Companion Workspace (`/companion/:tab`), legacy lossless redirects,
+ * and Settings sub-routes mounted via `React.lazy` + calm MD3 `Skeleton` fallbacks.
  */
 export function createAppRoutes(elements = {}, options = {}) {
   const {
@@ -192,11 +209,14 @@ export function createAppRoutes(elements = {}, options = {}) {
   const coursesElement = elements.courses ?? withRouteSuspense(<CoursesPage />, '正在加载课程与任务');
   const monitorElement = elements.monitor ?? withRouteSuspense(<TaskMonitorPage />, '正在加载任务进度');
   const monitorTaskElement = elements.monitorTask ?? monitorElement;
-  const aiHubElement = elements.aiHub ?? withRouteSuspense(<AiHubPage />, '正在加载在线查题与概览');
-  const bankElement = elements.bank ?? withRouteSuspense(<QuestionBankPage />, '正在加载题库管理');
-  const practiceElement = elements.practice ?? withRouteSuspense(<PracticePage />, '正在加载刷题练习');
-  const graphElement = elements.graph ?? withRouteSuspense(<StudyGraphPage />, '正在加载知识图谱');
-  const tutorElement = elements.tutor ?? withRouteSuspense(<AgentChatPage />, '正在加载 AI 对话');
+  const companionElement = elements.companion ?? withRouteSuspense(<CompanionWorkspacePage />, '正在加载伴学工具');
+  const companionIndexElement = elements.companionIndex
+    ?? (elements.companion ? companionElement : <LegacyCompanionRedirect to={APP_ROUTES.COMPANION_QUERY} />);
+  const aiHubElement = elements.aiHub ?? <LegacyCompanionRedirect to={APP_ROUTES.COMPANION_QUERY} />;
+  const bankElement = elements.bank ?? <LegacyCompanionRedirect to={APP_ROUTES.COMPANION_BANK} />;
+  const practiceElement = elements.practice ?? <LegacyCompanionRedirect to={APP_ROUTES.COMPANION_PRACTICE} />;
+  const graphElement = elements.graph ?? <LegacyCompanionRedirect to={APP_ROUTES.COMPANION_GRAPH} />;
+  const tutorElement = elements.tutor ?? <LegacyCompanionRedirect to={APP_ROUTES.COMPANION_CHAT} />;
   const settingsElement = elements.settings ?? withRouteSuspense(<SettingsPage />, '正在加载设置中心');
   const settingsIndexElement = elements.settingsIndex ?? settingsElement;
   const settingsTabElement = elements.settingsTab ?? settingsElement;
@@ -232,6 +252,14 @@ export function createAppRoutes(elements = {}, options = {}) {
         {
           path: APP_ROUTES.MONITOR_TASK,
           element: monitorTaskElement,
+        },
+        {
+          path: APP_ROUTES.COMPANION,
+          element: companionIndexElement,
+        },
+        {
+          path: APP_ROUTES.COMPANION_TAB,
+          element: companionElement,
         },
         {
           path: APP_ROUTES.AI_HUB,

@@ -102,7 +102,7 @@ afterEach(() => {
 });
 
 describe('App MD3 × NotebookLM end-to-end flow', () => {
-  it('completes login -> start task -> penetrate /tutor with face verify & 60s shutdown -> Ctrl+K to /settings/engine -> logout reset', async () => {
+  it('completes login -> start task -> penetrate /companion/chat with face verify & 60s shutdown -> Ctrl+K to /settings/engine -> logout reset', async () => {
     const shutdownAt = Math.floor(Date.now() / 1000) + 58;
     let taskPayload = {
       status: 'running',
@@ -176,13 +176,18 @@ describe('App MD3 × NotebookLM end-to-end flow', () => {
     await screen.findByText('md3-task-1');
     await screen.findByText('任务已启动');
 
-    // 4. Switch to /tutor via primary navigation drawer
-    fireEvent.click(screen.getByRole('button', { name: 'AI 对话' }));
+    // 4. Switch to unified Companion Workspace via primary navigation drawer, then switch to chat tab
+    fireEvent.click(screen.getByRole('button', { name: '伴学工具' }));
     await waitFor(() => {
-      expect(window.location.hash).toBe('#/tutor');
+      expect(window.location.hash).toBe('#/companion/query');
+    });
+    const chatTab = await screen.findByRole('tab', { name: '对话' });
+    fireEvent.click(chatTab);
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/companion/chat');
     });
 
-    // 5. Inject global Face Verification (z-[55]) & 60s Shutdown Banner (z-[60]) while on /tutor
+    // 5. Inject global Face Verification (z-[55]) & 60s Shutdown Banner (z-[60]) while on /companion/chat
     const faceChallenge = {
       verify_id: 'fv-e2e-1',
       course_name: '高等数学（上）',

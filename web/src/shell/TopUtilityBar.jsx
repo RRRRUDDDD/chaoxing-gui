@@ -26,7 +26,7 @@ import { useTheme } from '../lib/themeContext';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useUiStore } from '../stores/useUiStore';
 import { FloatingTaskPill } from './FloatingTaskPill';
-import { getRouteMeta } from './navConfig';
+import { getRouteMeta, isCompanionChatRoute } from './navConfig';
 import { cn } from '../lib/utils';
 
 const THEME_ITEMS = [
@@ -66,6 +66,7 @@ export function TopUtilityBar({
   const isLarge = sizeClass === 'large';
   const routeMeta = getRouteMeta(location.pathname);
   const resolvedTitle = pageTitle || routeMeta.title;
+  const inFullChatRoute = isCompanionChatRoute(location.pathname);
 
   const displayName = userInfo?.display_name || userInfo?.username || '学习通账号';
   const avatarChar = String(displayName).trim().slice(0, 1).toUpperCase() || 'U';
@@ -162,20 +163,32 @@ export function TopUtilityBar({
         {/* AI Copilot Toggle (Ctrl/Cmd+J) */}
         <button
           type="button"
-          onClick={() => toggleCopilot()}
-          aria-pressed={copilotOpen}
-          aria-label="切换 AI 助手"
-          title="AI 助手 (Ctrl+J)"
+          onClick={() => {
+            if (inFullChatRoute) {
+              const input = document.querySelector('[data-testid="agent-chat-input"], main textarea');
+              input?.focus?.();
+              return;
+            }
+            toggleCopilot();
+          }}
+          aria-pressed={inFullChatRoute || copilotOpen}
+          aria-label={inFullChatRoute ? '当前已在完整对话视图' : '切换 AI 助手'}
+          title={inFullChatRoute ? '当前已在完整对话视图' : 'AI 助手 (Ctrl+J)'}
+          data-copilot-suppressed={inFullChatRoute ? 'true' : 'false'}
           className={cn(
             'md-state-layer inline-flex items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition-colors duration-150 ease-md-emphasized',
             isCompact ? 'h-10 w-10' : 'h-9 px-3',
-            copilotOpen
+            (inFullChatRoute || copilotOpen)
               ? 'bg-secondary-container text-on-secondary-container'
               : 'bg-surface-container-high/80 text-on-surface-variant hover:text-on-surface',
           )}
         >
           <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-          {!isCompact && <span className="hidden lg:inline">AI 助手</span>}
+          {!isCompact && (
+            <span className="hidden lg:inline">
+              {inFullChatRoute ? '完整对话中' : 'AI 助手'}
+            </span>
+          )}
         </button>
 
         {/* Theme Menu */}

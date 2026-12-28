@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Command } from 'cmdk';
 import { toast } from 'sonner';
 import {
@@ -25,7 +25,12 @@ import { useTheme } from '../lib/themeContext';
 import { isTauriDesktop } from '../lib/desktopBridge';
 import { useUiStore } from '../stores/useUiStore';
 import { useTaskStore } from '../stores/useTaskStore';
-import { ALL_NAV_ITEMS, SETTINGS_SUB_ROUTES } from './navConfig';
+import {
+  ALL_NAV_ITEMS,
+  COMPANION_SUB_ROUTES,
+  SETTINGS_SUB_ROUTES,
+  isCompanionChatRoute,
+} from './navConfig';
 import { cn } from '../lib/utils';
 
 const ITEM_CLASS = cn(
@@ -40,8 +45,10 @@ const ITEM_CLASS = cn(
  * and `Ctrl/Cmd+B` (toggle sidebar collapse).
  */
 export function CommandPalette() {
+  const location = useLocation();
   const navigate = useNavigate();
   const { setPreference } = useTheme();
+  const inFullChatRoute = isCompanionChatRoute(location.pathname);
 
   const open = useUiStore((s) => s.commandPaletteOpen);
   const setOpen = useUiStore((s) => s.setCommandPaletteOpen);
@@ -64,6 +71,7 @@ export function CommandPalette() {
   }, { allowInInput: true });
 
   useKeyboardShortcut('mod+j', () => {
+    if (inFullChatRoute) return;
     toggleCopilot();
   }, { allowInInput: true });
 
@@ -172,7 +180,7 @@ export function CommandPalette() {
               </Command.Group>
             )}
 
-            {/* 8 Primary Routes */}
+            {/* 4 Primary Routes */}
             <Command.Group
               heading="功能页面"
               className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
@@ -189,6 +197,28 @@ export function CommandPalette() {
                     <Icon className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     <span className="hidden text-xs opacity-70 sm:inline">{item.path}</span>
+                  </Command.Item>
+                );
+              })}
+            </Command.Group>
+
+            {/* 5 Canonical Companion Workspace Sub-routes */}
+            <Command.Group
+              heading="伴学工具子页"
+              className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
+            >
+              {COMPANION_SUB_ROUTES.map((sub) => {
+                const Icon = sub.icon;
+                return (
+                  <Command.Item
+                    key={sub.id}
+                    value={`伴学 ${sub.label} ${sub.shortLabel} ${sub.description} ${sub.keywords.join(' ')} ${sub.path} ${(sub.legacyPaths || []).join(' ')}`}
+                    onSelect={() => runAction(() => navigate(sub.path))}
+                    className={ITEM_CLASS}
+                  >
+                    <Icon className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">伴学 · {sub.label}</span>
+                    <span className="hidden text-xs opacity-70 sm:inline">{sub.path}</span>
                   </Command.Item>
                 );
               })}
@@ -226,15 +256,17 @@ export function CommandPalette() {
               heading="快捷操作与外观"
               className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
             >
-              <Command.Item
-                value="切换 AI 助手 copilot assistant"
-                onSelect={() => runAction(() => toggleCopilot())}
-                className={ITEM_CLASS}
-              >
-                <MessageSquare className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
-                <span className="flex-1 truncate">切换 AI 助手面板</span>
-                <kbd className="kbd-chip">Ctrl+J</kbd>
-              </Command.Item>
+              {!inFullChatRoute && (
+                <Command.Item
+                  value="切换 AI 助手 copilot assistant"
+                  onSelect={() => runAction(() => toggleCopilot())}
+                  className={ITEM_CLASS}
+                >
+                  <MessageSquare className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                  <span className="flex-1 truncate">切换 AI 助手面板</span>
+                  <kbd className="kbd-chip">Ctrl+J</kbd>
+                </Command.Item>
+              )}
               <Command.Item
                 value="折叠 展开 侧边栏 toggle sidebar drawer rail"
                 onSelect={() => runAction(() => toggleSidebar())}

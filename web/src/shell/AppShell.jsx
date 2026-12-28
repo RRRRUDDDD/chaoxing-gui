@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState } from 'react';
+import { Fragment, Suspense, lazy, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeftClose } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/Tooltip';
@@ -17,8 +17,8 @@ import { CommandPalette } from './CommandPalette';
 import {
   ALL_NAV_ITEMS,
   NAV_GROUPS,
-  getCompactSecondaryNavGroup,
   getRouteMeta,
+  isCompanionChatRoute,
   matchesRoutePrefixes,
 } from './navConfig';
 import { cn } from '../lib/utils';
@@ -45,11 +45,15 @@ function getNavBadge(itemId, { badges, isRunning, pendingFaceVerify, pendingQuiz
     if (isRunning) return { dot: true, tone: 'primary' };
     return null;
   }
-  if (itemId === 'bank' && Number(badges.bankPending) > 0) {
-    return { count: badges.bankPending, tone: 'warning' };
-  }
-  if (itemId === 'graph' && Number(badges.graphDue) > 0) {
-    return { count: badges.graphDue, tone: 'secondary' };
+  if (itemId === 'companion') {
+    const pending = Number(badges.bankPending) || 0;
+    const due = Number(badges.graphDue) || 0;
+    const extra = Number(badges.companion) || 0;
+    const total = pending + due + extra;
+    if (total > 0) {
+      return { count: total, tone: pending > 0 ? 'warning' : 'secondary' };
+    }
+    return null;
   }
   if (itemId === 'settings' && (settingsDirtyCount > 0 || badges.settingsAlert)) {
     return { dot: true, tone: 'warning' };
@@ -178,98 +182,72 @@ function NavigationRail({
       )}
     >
       <nav aria-label="快捷导航" className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto overscroll-contain px-1">
-        {ALL_NAV_ITEMS.map((item) => {
+        {ALL_NAV_ITEMS.map((item, idx) => {
           const Icon = item.icon;
           const active = matchesRoutePrefixes(pathname, item.matchPrefixes);
           const badge = getNavBadge(item.id, badgeState);
+          const showGroupDivider = idx > 0 && ALL_NAV_ITEMS[idx - 1].groupId !== item.groupId;
           return (
-            <Tooltip key={item.id}>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => onNavigate(item.path)}
-                  aria-current={active ? 'page' : undefined}
-                  aria-label={item.label}
-                  className="group flex min-h-[56px] w-full flex-col items-center justify-center gap-1 rounded-[12px] py-1 focus-visible:outline-none"
-                >
-                  <span
-                    data-active={active ? 'true' : 'false'}
-                    className={cn(
-                      'md-state-layer relative inline-flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-150 ease-md-emphasized',
-                      'group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-primary',
-                      active
-                        ? 'bg-secondary-container text-on-secondary-container'
-                        : 'bg-transparent text-on-surface-variant group-hover:text-on-surface',
-                    )}
+            <Fragment key={item.id}>
+              {showGroupDivider && (
+                <div
+                  role="separator"
+                  aria-hidden="true"
+                  className="my-1 h-px w-8 shrink-0 bg-outline-variant/50"
+                />
+              )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(item.path)}
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={item.label}
+                    className="group flex min-h-[56px] w-full flex-col items-center justify-center gap-1 rounded-[12px] py-1 focus-visible:outline-none"
                   >
-                    <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
-                    {badge && (
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          'absolute right-2.5 top-1 h-2 w-2 rounded-full',
-                          badge.tone === 'error' && 'bg-error',
-                          badge.tone === 'warning' && 'bg-[var(--md-sys-color-warning)]',
-                          badge.tone === 'primary' && 'bg-primary',
-                          badge.tone === 'secondary' && 'bg-primary',
-                        )}
-                      />
-                    )}
-                  </span>
-                  <span
-                    className={cn(
-                      'max-w-full truncate text-[12px] leading-none tracking-[0.015em]',
-                      active ? 'font-semibold text-on-surface' : 'font-medium text-on-surface-variant',
-                    )}
-                  >
-                    {item.railLabel}
-                  </span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">
-                {item.label}
-              </TooltipContent>
-            </Tooltip>
+                    <span
+                      data-active={active ? 'true' : 'false'}
+                      className={cn(
+                        'md-state-layer relative inline-flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-150 ease-md-emphasized',
+                        'group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-primary',
+                        active
+                          ? 'bg-secondary-container text-on-secondary-container'
+                          : 'bg-transparent text-on-surface-variant group-hover:text-on-surface',
+                      )}
+                    >
+                      <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+                      {badge && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'absolute right-2.5 top-1 h-2 w-2 rounded-full',
+                            badge.tone === 'error' && 'bg-error',
+                            badge.tone === 'warning' && 'bg-[var(--md-sys-color-warning)]',
+                            badge.tone === 'primary' && 'bg-primary',
+                            badge.tone === 'secondary' && 'bg-primary',
+                          )}
+                        />
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        'max-w-full truncate text-[12px] leading-none tracking-[0.015em]',
+                        active ? 'font-semibold text-on-surface' : 'font-medium text-on-surface-variant',
+                      )}
+                    >
+                      {item.railLabel}
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">
+                  {item.label}
+                </TooltipContent>
+              </Tooltip>
+            </Fragment>
           );
         })}
       </nav>
     </aside>
-  );
-}
-
-function CompactSecondaryNav({ group, pathname, onNavigate, badgeState }) {
-  if (!group) return null;
-  return (
-    <nav
-      data-testid="compact-secondary-nav"
-      data-nav-group={group.id}
-      aria-label={group.label}
-      className="shrink-0 bg-surface-container px-3 pb-2 pt-0.5"
-    >
-      <div className="inline-flex w-full items-center gap-1 rounded-full bg-surface-container-high p-1">
-        {group.items.map((item) => {
-          const active = matchesRoutePrefixes(pathname, item.matchPrefixes);
-          const badge = getNavBadge(item.id, badgeState);
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onNavigate(item.path)}
-              aria-current={active ? 'page' : undefined}
-              className={cn(
-                'md-state-layer flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] transition-colors duration-150 ease-md-emphasized',
-                active
-                  ? 'bg-secondary-container font-semibold text-on-secondary-container'
-                  : 'font-medium text-on-surface-variant hover:text-on-surface',
-              )}
-            >
-              <span className="truncate">{item.label}</span>
-              <NavBadgeIndicator badge={badge} />
-            </button>
-          );
-        })}
-      </div>
-    </nav>
   );
 }
 
@@ -278,9 +256,9 @@ function CompactSecondaryNav({ group, pathname, onNavigate, badgeState }) {
  * - `large (>= 1280px)`: `256px` Expanded Navigation Drawer (`Ctrl/Cmd+B` collapses to `80px` Rail;
  *   `1280~1439px` auto-collapses to Rail when docked AI Copilot split pane is open).
  * - `expanded (840~1279px)` & `medium (600~839px)`: `80px` MD3 Navigation Rail (`56×32px` active pill + `12px` label).
- * - `compact (< 600px)`: `56px + pt-safe` TopUtilityBar + `76px + pb-safe` MobileBottomNav;
+ * - `compact (< 600px)`: `56px + pt-safe` TopUtilityBar + `76px + pb-safe` 4-slot MobileBottomNav;
  *   regular list routes keep natural scrolling (never locking `h-dvh overflow-hidden`);
- *   only `>= 840px` and mobile full-height `/tutor` & `/graph` lock viewport height.
+ *   only `>= 840px` and mobile full-height `/companion/chat` & `/companion/graph` lock viewport height.
  */
 export function AppShell({
   children,
@@ -315,7 +293,7 @@ export function AppShell({
 
   const pathname = location.pathname || '/courses';
   const routeMeta = getRouteMeta(pathname);
-  const compactSecondaryGroup = getCompactSecondaryNavGroup(pathname);
+  const suppressCopilot = isCompanionChatRoute(pathname);
 
   const isCompact = sizeClass === 'compact';
   const isLarge = sizeClass === 'large';
@@ -333,8 +311,8 @@ export function AppShell({
     )
     : copilotSlot;
 
-  const showDockedCopilot = isLarge && copilotOpen && copilotDocked && Boolean(resolvedCopilotSlot);
-  const showOverlayCopilot = copilotOpen && Boolean(resolvedCopilotSlot) && !showDockedCopilot;
+  const showDockedCopilot = !suppressCopilot && isLarge && copilotOpen && copilotDocked && Boolean(resolvedCopilotSlot);
+  const showOverlayCopilot = !suppressCopilot && copilotOpen && Boolean(resolvedCopilotSlot) && !showDockedCopilot;
 
   // On 1280~1439px, automatically collapse the 256px drawer into an 80px Rail when docked Copilot is open.
   const autoCollapseForCopilot = showDockedCopilot && !isXlDesktop;
@@ -383,15 +361,6 @@ export function AppShell({
         onLogout={onLogout}
       />
 
-      {isCompact && compactSecondaryGroup && (
-        <CompactSecondaryNav
-          group={compactSecondaryGroup}
-          pathname={pathname}
-          onNavigate={handleNavigate}
-          badgeState={badgeState}
-        />
-      )}
-
       <div
         className={cn(
           'flex flex-1',
@@ -432,7 +401,7 @@ export function AppShell({
           <main
             data-testid="app-main-canvas"
             className={cn(
-              'flex-1 bg-[var(--app-canvas-main)] text-on-surface',
+              'min-w-0 flex-1 bg-[var(--app-canvas-main)] text-on-surface',
               !isCompact && 'rounded-[24px]',
               isCompact && !isFullHeightMobile && 'rounded-t-[24px]',
               shouldLockHeight

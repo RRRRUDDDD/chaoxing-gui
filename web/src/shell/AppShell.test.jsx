@@ -79,6 +79,8 @@ function renderShell(route = '/courses', shellProps = {}) {
             <Route path="/courses" element={<><LocationProbe /><div>课程列表内容</div></>} />
             <Route path="/monitor" element={<><LocationProbe /><div>监控内容</div></>} />
             <Route path="/monitor/:taskId" element={<><LocationProbe /><div>任务详情</div></>} />
+            <Route path="/companion" element={<><LocationProbe /><div>伴学工具</div></>} />
+            <Route path="/companion/:tab" element={<><LocationProbe /><div>伴学子视图</div></>} />
             <Route path="/ai/hub" element={<><LocationProbe /><div>在线查题</div></>} />
             <Route path="/bank" element={<><LocationProbe /><div>题库管理</div></>} />
             <Route path="/practice" element={<><LocationProbe /><div>刷题练习</div></>} />
@@ -109,7 +111,7 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
     vi.restoreAllMocks();
   });
 
-  it('renders Compact (<600px) 5-Tab BottomNav and keeps list pages naturally scrollable while locking /tutor', () => {
+  it('renders Compact (<600px) 4-Tab BottomNav, keeps list pages naturally scrollable, and locks /companion/chat & /companion/graph', () => {
     mockViewportWidth(390);
     renderShell('/courses');
 
@@ -123,42 +125,67 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
 
     const bottomNav = screen.getByTestId('mobile-bottom-nav');
     expect(bottomNav).toBeTruthy();
-    for (const label of ['课程', '进度', '知识', 'AI', '设置']) {
+    for (const label of ['课程', '进度', '伴学', '设置']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
+    expect(screen.queryByRole('button', { name: '知识' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'AI' })).toBeNull();
+    expect(screen.queryByTestId('compact-secondary-nav')).toBeNull();
     expect(screen.queryByTestId('nav-drawer')).toBeNull();
     expect(screen.queryByTestId('nav-rail')).toBeNull();
 
-    // Navigate to /tutor -> full-screen chat locks height for virtual keyboard
-    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
-    expect(screen.getByTestId('current-path').textContent).toBe('/tutor');
+    // Navigate to 伴学 -> lands on /companion/query (naturally scrollable)
+    fireEvent.click(screen.getByRole('button', { name: '伴学' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/companion/query');
+    expect(screen.getByTestId('app-shell').getAttribute('data-height-locked')).toBe('false');
+    expect(screen.queryByTestId('compact-secondary-nav')).toBeNull();
+
+    // /companion/chat locks height for virtual keyboard
+    cleanup();
+    renderShell('/companion/chat');
+    expect(screen.getByTestId('app-shell').getAttribute('data-height-locked')).toBe('true');
+
+    // Switching away and back to 伴学 remembers the last /companion/* sub-route
+    fireEvent.click(screen.getByRole('button', { name: '课程' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/courses');
+    fireEvent.click(screen.getByRole('button', { name: '伴学' }));
+    expect(screen.getByTestId('current-path').textContent).toBe('/companion/chat');
+
+    // /companion/graph also locks viewport height on compact mobile
+    cleanup();
+    renderShell('/companion/graph');
     expect(screen.getByTestId('app-shell').getAttribute('data-height-locked')).toBe('true');
   });
 
-  it('renders Expanded (840~1279px) 80px MD3 Navigation Rail for Tauri 900x600 / 1200x800 windows', () => {
+  it('renders Expanded (840~1279px) 80px MD3 Navigation Rail with 4 items and group separator', () => {
     mockViewportWidth(1024);
     renderShell('/courses');
 
     const shell = screen.getByTestId('app-shell');
     expect(shell.getAttribute('data-size-class')).toBe('expanded');
     expect(shell.getAttribute('data-height-locked')).toBe('true');
-    expect(screen.getByTestId('nav-rail')).toBeTruthy();
+    const rail = screen.getByTestId('nav-rail');
+    expect(rail).toBeTruthy();
+    expect(rail.querySelector('[role="separator"]')).toBeTruthy();
     expect(screen.queryByTestId('nav-drawer')).toBeNull();
     expect(screen.queryByTestId('mobile-bottom-nav')).toBeNull();
   });
 
-  it('renders Large (>=1280px) 256px Drawer, folds with Ctrl+B, and auto-collapses to Rail on 1280~1439px when Copilot is docked', () => {
+  it('renders Large (>=1280px) 256px Drawer (2 groups, 4 items), folds with Ctrl+B, and auto-collapses on 1280~1439px with docked Copilot', () => {
     mockViewportWidth(1440);
     renderShell('/courses', {
+      badges: { bankPending: 3, graphDue: 2 },
       copilotSlot: <div data-testid="copilot-content">AI 伴学面板</div>,
     });
 
     expect(screen.getByTestId('app-shell').getAttribute('data-size-class')).toBe('large');
     const drawer = screen.getByTestId('nav-drawer');
     expect(drawer).toBeTruthy();
-    expect(drawer.textContent).toContain('学习与任务');
-    expect(drawer.textContent).toContain('AI 伴学与知识');
-    expect(drawer.textContent).toContain('系统');
+    expect(drawer.textContent).toContain('刷课与任务');
+    expect(drawer.textContent).toContain('辅助与设置');
+    expect(drawer.textContent).toContain('伴学工具');
+    expect(drawer.textContent).toContain('5');
+    expect(drawer.textContent).not.toContain('AI 伴学与知识');
 
     // Ctrl+B folds 256px drawer into 80px Rail
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
@@ -183,7 +210,32 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
     expect(screen.queryByTestId('nav-drawer')).toBeNull();
   });
 
-  it('opens CommandPalette via Ctrl+K and navigates to canonical routes & settings sub-routes', async () => {
+  it('suppresses docked/overlay Copilot and Ctrl+J on /companion/chat to avoid duplicate chat panels', () => {
+    mockViewportWidth(1440);
+    act(() => {
+      useUiStore.getState().openCopilot({ docked: true });
+    });
+    renderShell('/companion/chat', {
+      copilotSlot: <div data-testid="copilot-content">重复抽屉</div>,
+    });
+
+    expect(screen.queryByTestId('copilot-docked-slot')).toBeNull();
+    expect(screen.queryByTestId('copilot-overlay-slot')).toBeNull();
+
+    const aiBtn = screen.getByRole('button', { name: '当前已在完整对话视图' });
+    expect(aiBtn.getAttribute('data-copilot-suppressed')).toBe('true');
+
+    // Clicking TopUtilityBar button or pressing Ctrl+J does not toggle or mount duplicate drawer
+    act(() => {
+      useUiStore.getState().closeCopilot();
+    });
+    fireEvent.click(aiBtn);
+    expect(useUiStore.getState().copilotOpen).toBe(false);
+    fireEvent.keyDown(window, { key: 'j', ctrlKey: true });
+    expect(useUiStore.getState().copilotOpen).toBe(false);
+  });
+
+  it('opens CommandPalette via Ctrl+K and navigates to companion sub-routes & settings sub-routes', async () => {
     mockViewportWidth(1440);
     renderShell('/courses');
 
@@ -192,10 +244,20 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
     expect(palette.className).toContain('z-[65]');
 
     const input = screen.getByPlaceholderText('搜索页面、设置或快捷操作…');
-    fireEvent.change(input, { target: { value: '引擎与题库' } });
+    fireEvent.change(input, { target: { value: '知识图谱' } });
+    fireEvent.click(await screen.findByText(/伴学 · 知识图谱/));
 
-    const option = await screen.findByText(/设置 · 引擎与题库/);
-    fireEvent.click(option);
+    await waitFor(() => {
+      expect(screen.getByTestId('current-path').textContent).toBe(APP_ROUTES.COMPANION_GRAPH);
+      expect(screen.queryByTestId('command-palette')).toBeNull();
+    });
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByTestId('command-palette');
+    fireEvent.change(screen.getByPlaceholderText('搜索页面、设置或快捷操作…'), {
+      target: { value: '引擎与题库' },
+    });
+    fireEvent.click(await screen.findByText(/设置 · 引擎与题库/));
 
     await waitFor(() => {
       expect(screen.getByTestId('current-path').textContent).toBe(APP_ROUTES.SETTINGS_ENGINE);
@@ -203,7 +265,7 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
     });
   });
 
-  it('hides FloatingTaskPill on mobile /courses while task is running, and shows it on mobile /bank', () => {
+  it('hides FloatingTaskPill on mobile /courses while task is running, and shows it on mobile /companion/bank', () => {
     mockViewportWidth(390);
     act(() => {
       useTaskStore.setState({
@@ -223,9 +285,9 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
     renderShell('/courses');
     expect(screen.queryByTestId('floating-task-pill')).toBeNull();
 
-    // On mobile /bank while running -> FloatingTaskPill displays cleanly above BottomNav
+    // On mobile /companion/bank while running -> FloatingTaskPill displays cleanly above BottomNav
     cleanup();
-    renderShell('/bank');
+    renderShell('/companion/bank');
     const pill = screen.getByTestId('floating-task-pill');
     expect(pill).toBeTruthy();
     expect(pill.textContent).toContain('大学英语 IV');
@@ -278,27 +340,16 @@ describe('AppShell MD3 adaptive breakpoints, CommandPalette & mobile anti-stacki
     expect(trayBtn.className).toContain('bg-primary');
   });
 
-  it('renders compact (<600px) secondary switcher bar for Knowledge and AI groups so all sub-routes are reachable', () => {
+  it('renders aggregated companion badge count on MobileBottomNav without rendering CompactSecondaryNav', () => {
     mockViewportWidth(390);
-    renderShell('/practice');
+    renderShell('/companion/bank', {
+      badges: { bankPending: 4, graphDue: 3 },
+    });
 
-    const knowledgeNav = screen.getByTestId('compact-secondary-nav');
-    expect(knowledgeNav.getAttribute('data-nav-group')).toBe('knowledge');
-    fireEvent.click(screen.getByRole('button', { name: '题库管理' }));
-    expect(screen.getByTestId('current-path').textContent).toBe('/bank');
-
-    fireEvent.click(screen.getByRole('button', { name: '知识图谱' }));
-    expect(screen.getByTestId('current-path').textContent).toBe('/graph');
-
-    fireEvent.click(screen.getByRole('button', { name: 'AI' }));
-    expect(screen.getByTestId('current-path').textContent).toBe('/tutor');
-    const aiNav = screen.getByTestId('compact-secondary-nav');
-    expect(aiNav.getAttribute('data-nav-group')).toBe('ai');
-    fireEvent.click(screen.getByRole('button', { name: '在线查题' }));
-    expect(screen.getByTestId('current-path').textContent).toBe('/ai/hub');
-
-    fireEvent.click(screen.getByRole('button', { name: '课程' }));
     expect(screen.queryByTestId('compact-secondary-nav')).toBeNull();
+    const bottomNav = screen.getByTestId('mobile-bottom-nav');
+    expect(bottomNav.textContent).toContain('7');
+    expect(screen.getByRole('button', { name: /伴学/ }).getAttribute('aria-current')).toBe('page');
   });
 
   it('isolates route render errors inside AppShell ErrorBoundary without destroying TaskInterruptHost and resets on navigation', () => {

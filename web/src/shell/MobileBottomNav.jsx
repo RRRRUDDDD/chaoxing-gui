@@ -12,7 +12,7 @@ function formatBadgeCount(count) {
 
 /**
  * Pure MD3 Mobile Bottom Navigation Bar (`< 600px`):
- * - 5 items: 课程 / 进度 / 知识 / AI / 设置
+ * - 4 items: 课程 / 进度 / 伴学 / 设置
  * - Iconic `64×32px` full-rounded `secondary-container` active pill indicator
  * - Touch target height >= 48px, `76px + pb-safe` container
  */
@@ -29,18 +29,19 @@ export function MobileBottomNav({
   const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
   const settingsDirtyCount = useUiStore((s) => s.settingsDirtyCount);
 
-  const lastSubRouteRef = useRef({
-    knowledge: '/practice',
-    ai: '/tutor',
-  });
+  const lastCompanionRouteRef = useRef('/companion/query');
 
   const pathname = location.pathname || '/courses';
 
   useEffect(() => {
-    if (matchesRoutePrefixes(pathname, ['/practice', '/bank', '/graph'])) {
-      lastSubRouteRef.current.knowledge = pathname;
-    } else if (matchesRoutePrefixes(pathname, ['/tutor', '/ai/hub'])) {
-      lastSubRouteRef.current.ai = pathname;
+    if (matchesRoutePrefixes(pathname, [
+      '/companion/query',
+      '/companion/bank',
+      '/companion/practice',
+      '/companion/graph',
+      '/companion/chat',
+    ])) {
+      lastCompanionRouteRef.current = pathname;
     }
   }, [pathname]);
 
@@ -52,7 +53,11 @@ export function MobileBottomNav({
         ? 'bg-primary'
         : '';
 
-  const knowledgeCount = (Number(badges.bankPending) || 0) + (Number(badges.graphDue) || 0) + (Number(badges.knowledge) || 0);
+  const bankPending = Number(badges.bankPending) || 0;
+  const companionCount = bankPending
+    + (Number(badges.graphDue) || 0)
+    + (Number(badges.companion) || 0)
+    + (Number(badges.knowledge) || 0);
   const settingsAlert = settingsDirtyCount > 0 || Boolean(badges.settingsAlert);
 
   return (
@@ -64,11 +69,11 @@ export function MobileBottomNav({
         className,
       )}
     >
-      <div className="grid h-[76px] grid-cols-5 items-stretch px-1">
+      <div className="grid h-[76px] grid-cols-4 items-stretch px-1">
         {MOBILE_NAV_TABS.map((tab) => {
           const Icon = tab.icon;
           const active = matchesRoutePrefixes(pathname, tab.matchPrefixes);
-          const countText = tab.id === 'knowledge' ? formatBadgeCount(knowledgeCount) : '';
+          const countText = tab.id === 'companion' ? formatBadgeCount(companionCount) : '';
           const showDot = (tab.id === 'monitor' && Boolean(monitorDotTone))
             || (tab.id === 'settings' && settingsAlert);
           const dotColor = tab.id === 'monitor'
@@ -76,12 +81,8 @@ export function MobileBottomNav({
             : 'bg-[var(--md-sys-color-warning)]';
 
           const handleSelect = () => {
-            if (tab.id === 'knowledge') {
-              navigate(lastSubRouteRef.current.knowledge || tab.path);
-              return;
-            }
-            if (tab.id === 'ai') {
-              navigate(lastSubRouteRef.current.ai || tab.path);
+            if (tab.id === 'companion') {
+              navigate(lastCompanionRouteRef.current || tab.path);
               return;
             }
             navigate(tab.path);
@@ -109,7 +110,12 @@ export function MobileBottomNav({
                 {countText && (
                   <span
                     aria-label={`${countText} 项待处理`}
-                    className="absolute right-2 top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-error px-1 text-[10px] font-semibold leading-none text-on-error tnum"
+                    className={cn(
+                      'absolute right-2 top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none tnum',
+                      bankPending > 0
+                        ? 'bg-warning-container text-on-warning-container'
+                        : 'bg-primary text-on-primary',
+                    )}
                   >
                     {countText}
                   </span>

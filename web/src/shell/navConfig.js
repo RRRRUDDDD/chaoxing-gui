@@ -17,7 +17,7 @@ import {
 export const NAV_GROUPS = Object.freeze([
   {
     id: 'learning',
-    label: '学习与任务',
+    label: '刷课与任务',
     items: [
       {
         id: 'courses',
@@ -42,65 +42,19 @@ export const NAV_GROUPS = Object.freeze([
     ],
   },
   {
-    id: 'ai',
-    label: 'AI 伴学与知识',
+    id: 'auxiliary',
+    label: '辅助与设置',
     items: [
       {
-        id: 'ai-hub',
-        path: '/ai/hub',
-        matchPrefixes: ['/ai/hub'],
-        label: '在线查题',
-        railLabel: '查题',
-        description: '查题测试、状态概览与查题日志',
-        icon: SearchCheck,
-        keywords: ['hub', '查题', '概览', 'ai'],
+        id: 'companion',
+        path: '/companion/query',
+        matchPrefixes: ['/companion', '/ai/hub', '/bank', '/practice', '/graph', '/tutor'],
+        label: '伴学工具',
+        railLabel: '伴学',
+        description: '查题、题库、刷题、图谱与 AI 对话',
+        icon: Layers,
+        keywords: ['companion', 'ai', '伴学', '工具', '查题', '题库', '刷题', '图谱', '对话'],
       },
-      {
-        id: 'bank',
-        path: '/bank',
-        matchPrefixes: ['/bank'],
-        label: '题库管理',
-        railLabel: '题库',
-        description: '管理目录树、本地题目与待修正核对',
-        icon: Database,
-        keywords: ['bank', 'questions', '题库', '目录', '纠错'],
-      },
-      {
-        id: 'practice',
-        path: '/practice',
-        matchPrefixes: ['/practice'],
-        label: '刷题练习',
-        railLabel: '刷题',
-        description: '按薄弱项、错题或随机模式专项练习',
-        icon: ClipboardList,
-        keywords: ['practice', 'quiz', '刷题', '练习', '错题'],
-      },
-      {
-        id: 'graph',
-        path: '/graph',
-        matchPrefixes: ['/graph'],
-        label: '知识图谱',
-        railLabel: '图谱',
-        description: '知识网络画布与艾宾浩斯遗忘曲线复习',
-        icon: Network,
-        keywords: ['graph', 'fsrs', '图谱', '知识', '记忆', '复习'],
-      },
-      {
-        id: 'tutor',
-        path: '/tutor',
-        matchPrefixes: ['/tutor'],
-        label: 'AI 对话',
-        railLabel: '对话',
-        description: '多会话伴学对话与 Agent 工具调用',
-        icon: MessageSquare,
-        keywords: ['tutor', 'chat', 'agent', '对话', '助手'],
-      },
-    ],
-  },
-  {
-    id: 'system',
-    label: '系统',
-    items: [
       {
         id: 'settings',
         path: '/settings/models',
@@ -118,6 +72,69 @@ export const NAV_GROUPS = Object.freeze([
 export const ALL_NAV_ITEMS = Object.freeze(
   NAV_GROUPS.flatMap((group) => group.items.map((item) => ({ ...item, groupId: group.id, groupLabel: group.label }))),
 );
+
+export const COMPANION_SUB_ROUTES = Object.freeze([
+  {
+    id: 'companion-query',
+    tab: 'query',
+    path: '/companion/query',
+    legacyPaths: ['/ai/hub'],
+    label: '在线查题',
+    shortLabel: '查题',
+    description: '查题测试、状态概览与查题日志',
+    icon: SearchCheck,
+    fullHeightMobile: false,
+    keywords: ['hub', 'query', '查题', '概览', 'ai', '日志'],
+  },
+  {
+    id: 'companion-bank',
+    tab: 'bank',
+    path: '/companion/bank',
+    legacyPaths: ['/bank'],
+    label: '题库管理',
+    shortLabel: '题库',
+    description: '管理目录树、本地题目与待修正核对',
+    icon: Database,
+    fullHeightMobile: false,
+    keywords: ['bank', 'questions', '题库', '目录', '纠错'],
+  },
+  {
+    id: 'companion-practice',
+    tab: 'practice',
+    path: '/companion/practice',
+    legacyPaths: ['/practice'],
+    label: '刷题练习',
+    shortLabel: '刷题',
+    description: '按薄弱项、错题或随机模式专项练习',
+    icon: ClipboardList,
+    fullHeightMobile: false,
+    keywords: ['practice', 'quiz', '刷题', '练习', '错题'],
+  },
+  {
+    id: 'companion-graph',
+    tab: 'graph',
+    path: '/companion/graph',
+    legacyPaths: ['/graph'],
+    label: '知识图谱',
+    shortLabel: '图谱',
+    description: '知识网络画布与艾宾浩斯遗忘曲线复习',
+    icon: Network,
+    fullHeightMobile: true,
+    keywords: ['graph', 'fsrs', '图谱', '知识', '记忆', '复习'],
+  },
+  {
+    id: 'companion-chat',
+    tab: 'chat',
+    path: '/companion/chat',
+    legacyPaths: ['/tutor'],
+    label: 'AI 对话',
+    shortLabel: '对话',
+    description: '多会话伴学对话与 Agent 工具调用',
+    icon: MessageSquare,
+    fullHeightMobile: true,
+    keywords: ['tutor', 'chat', 'agent', '对话', '助手'],
+  },
+]);
 
 export const SETTINGS_SUB_ROUTES = Object.freeze([
   {
@@ -175,18 +192,11 @@ export const MOBILE_NAV_TABS = Object.freeze([
     icon: Activity,
   },
   {
-    id: 'knowledge',
-    label: '知识',
-    path: '/practice',
-    matchPrefixes: ['/practice', '/bank', '/graph'],
+    id: 'companion',
+    label: '伴学',
+    path: '/companion/query',
+    matchPrefixes: ['/companion', '/ai/hub', '/bank', '/practice', '/graph', '/tutor'],
     icon: Layers,
-  },
-  {
-    id: 'ai',
-    label: 'AI',
-    path: '/tutor',
-    matchPrefixes: ['/tutor', '/ai/hub'],
-    icon: MessageSquare,
   },
   {
     id: 'settings',
@@ -197,35 +207,13 @@ export const MOBILE_NAV_TABS = Object.freeze([
   },
 ]);
 
-export const COMPACT_SECONDARY_NAV_GROUPS = Object.freeze([
-  {
-    id: 'knowledge',
-    label: '知识模块切换',
-    matchPrefixes: ['/practice', '/bank', '/graph'],
-    items: [
-      { id: 'practice', path: '/practice', label: '刷题练习', matchPrefixes: ['/practice'] },
-      { id: 'bank', path: '/bank', label: '题库管理', matchPrefixes: ['/bank'] },
-      { id: 'graph', path: '/graph', label: '知识图谱', matchPrefixes: ['/graph'] },
-    ],
-  },
-  {
-    id: 'ai',
-    label: 'AI 模块切换',
-    matchPrefixes: ['/tutor', '/ai/hub'],
-    items: [
-      { id: 'tutor', path: '/tutor', label: 'AI 对话', matchPrefixes: ['/tutor'] },
-      { id: 'ai-hub', path: '/ai/hub', label: '在线查题', matchPrefixes: ['/ai/hub'] },
-    ],
-  },
-]);
-
-export function getCompactSecondaryNavGroup(pathname = '') {
-  return COMPACT_SECONDARY_NAV_GROUPS.find((group) => matchesRoutePrefixes(pathname, group.matchPrefixes)) || null;
-}
-
 export function matchesRoutePrefixes(pathname, prefixes = []) {
   if (!pathname) return false;
   return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+export function isCompanionChatRoute(pathname = '') {
+  return matchesRoutePrefixes(pathname, ['/companion/chat', '/tutor']);
 }
 
 export function getRouteMeta(pathname = '/courses') {
@@ -241,13 +229,37 @@ export function getRouteMeta(pathname = '/courses') {
     };
   }
 
+  const companionMatch = COMPANION_SUB_ROUTES.find(
+    (sub) => matchesRoutePrefixes(pathname, [sub.path, ...(sub.legacyPaths || [])]),
+  );
+  if (companionMatch) {
+    return {
+      id: companionMatch.id,
+      tab: companionMatch.tab,
+      title: `伴学工具 · ${companionMatch.label}`,
+      shortTitle: '伴学',
+      fullHeightMobile: Boolean(companionMatch.fullHeightMobile),
+    };
+  }
+
+  if (pathname === '/companion' || pathname === '/companion/') {
+    const defaultSub = COMPANION_SUB_ROUTES[0];
+    return {
+      id: defaultSub.id,
+      tab: defaultSub.tab,
+      title: `伴学工具 · ${defaultSub.label}`,
+      shortTitle: '伴学',
+      fullHeightMobile: Boolean(defaultSub.fullHeightMobile),
+    };
+  }
+
   const navMatch = ALL_NAV_ITEMS.find((item) => matchesRoutePrefixes(pathname, item.matchPrefixes));
   if (navMatch) {
     return {
       id: navMatch.id,
       title: navMatch.label,
       shortTitle: navMatch.railLabel,
-      fullHeightMobile: navMatch.id === 'tutor' || navMatch.id === 'graph',
+      fullHeightMobile: false,
     };
   }
 

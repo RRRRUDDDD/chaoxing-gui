@@ -49,9 +49,9 @@ function renderShellAt(route) {
           <Route path="/courses" element={<div data-testid="page-courses">课程页</div>} />
           <Route path="/monitor" element={<div data-testid="page-monitor">进度页</div>} />
           <Route path="/monitor/:taskId" element={<div data-testid="page-monitor">进度详情页</div>} />
-          <Route path="/tutor" element={<div data-testid="page-tutor">AI 对话页</div>} />
-          <Route path="/practice" element={<div data-testid="page-practice">刷题练习页</div>} />
-          <Route path="/graph" element={<div data-testid="page-graph">知识图谱页</div>} />
+          <Route path="/companion/chat" element={<div data-testid="page-tutor">AI 对话页</div>} />
+          <Route path="/companion/practice" element={<div data-testid="page-practice">刷题练习页</div>} />
+          <Route path="/companion/graph" element={<div data-testid="page-graph">知识图谱页</div>} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -73,12 +73,12 @@ describe('TaskInterruptHost site-wide penetration', () => {
     cleanup();
   });
 
-  it('penetrates /tutor with Face Verification (z-[55]), white QR quiet zone, minimize/restore and skip', async () => {
+  it('penetrates /companion/chat with Face Verification (z-[55]), white QR quiet zone, minimize/restore and skip', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       data: { status: true, data: { state: 'skipped' } },
     });
 
-    renderShellAt('/tutor');
+    renderShellAt('/companion/chat');
     expect(screen.getByTestId('page-tutor')).toBeTruthy();
 
     act(() => {
@@ -152,12 +152,12 @@ describe('TaskInterruptHost site-wide penetration', () => {
     await waitFor(() => expect(screen.queryByTestId('global-face-verify-host')).toBeNull());
   });
 
-  it('penetrates /practice with Quiz Review (z-[50]), multi-blank inputs, minimize/restore and submit', async () => {
+  it('penetrates /companion/practice with Quiz Review (z-[50]), multi-blank inputs, minimize/restore and submit', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       data: { status: true, data: { state: 'submitted' } },
     });
 
-    renderShellAt('/practice');
+    renderShellAt('/companion/practice');
     expect(screen.getByTestId('page-practice')).toBeTruthy();
 
     const reviewPayload = {
@@ -250,12 +250,12 @@ describe('TaskInterruptHost site-wide penetration', () => {
     await waitFor(() => expect(screen.queryByTestId('global-quiz-review-host')).toBeNull());
   });
 
-  it('penetrates /graph with 60s Shutdown Banner (z-[60]), supports cancel and displays shutdown /a hint on failure', async () => {
+  it('penetrates /companion/graph with 60s Shutdown Banner (z-[60]), supports cancel and displays shutdown /a hint on failure', async () => {
     const postSpy = vi.spyOn(api, 'post')
       .mockRejectedValueOnce(new Error('权限不足'))
       .mockResolvedValueOnce({ data: { status: true, data: { state: 'cancelled' } } });
 
-    renderShellAt('/graph');
+    renderShellAt('/companion/graph');
     expect(screen.getByTestId('page-graph')).toBeTruthy();
 
     const shutdownAt = Math.floor(Date.now() / 1000) + 55;
