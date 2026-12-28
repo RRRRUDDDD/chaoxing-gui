@@ -1,24 +1,26 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Bell, FolderOpen, LogOut, Palette, Power, UserCircle2,
+  Bell, FolderOpen, LogOut, Palette, UserCircle2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  Badge, Button, Card, ConfirmDialog, Input, Label, SegmentedButton, Select, Switch,
+  Badge, Button, Card, ConfirmDialog, Input, Label, SegmentedButton, Select,
 } from '../../components/ui';
 import { desktopBridge, isTauriDesktop } from '../../lib/desktopBridge';
 import { loadDownloadDir, saveDownloadDir } from '../../lib/downloadDir';
 import { useTheme } from '../../lib/themeContext';
 import { useSessionStore } from '../../stores';
+import {
+  SettingCardFooter, SettingCardHeader, SettingToggleRow,
+} from './components';
 import { NOTIFICATION_PROVIDERS } from './settingsHelpers';
 
 /**
- * `/settings/preferences`:
- * - 5 notification services (+ none) dynamic form (including Telegram tg_chat_id)
- * - Auto-shutdown default toggle (with 3-second read-lock ConfirmDialog)
- * - Local download directory preference (with Tauri native folder picker)
- * - 3-state appearance theme switcher & current account / logout card
+ * `/settings/preferences` — Uniform 3-card tonal layout:
+ * 1. `notifications-card`: Task notification channel + auto-shutdown default (`shutdown-card`)
+ * 2. `download-dir-card`: Immediate-effect appearance theme + local download directory
+ * 3. `theme-and-account-card`: Current account session info + logout confirmation
  */
 export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
   const navigate = useNavigate();
@@ -92,22 +94,21 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
   };
 
   return (
-    <div className="space-y-4">
-      {/* 1. Notifications */}
-      <Card variant="tonal" padding="md" className="space-y-4" data-testid="notifications-card">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-            <Bell className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-on-surface">任务通知服务</h3>
-            <p className="mt-0.5 text-xs text-on-surface-variant">
-              学习任务完成、异常中断或需要处理时的提醒推送方式。
-            </p>
-          </div>
-        </div>
+    <div className="space-y-5">
+      {/* Card 1: Notifications & Post-Task Behavior */}
+      <Card
+        variant="tonal"
+        className="space-y-5 rounded-[20px] p-5 sm:p-6"
+        data-testid="notifications-card"
+      >
+        <SettingCardHeader
+          icon={Bell}
+          tone="primary"
+          title="任务通知与完成后行为"
+          description="学习任务完成、异常中断或需要处理时的推送方式与自动关机策略"
+        />
 
-        <div className="space-y-3.5">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="pref-notify-provider">通知渠道</Label>
             <Select
@@ -123,8 +124,29 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
             </Select>
           </div>
 
-          {needsUrl && (
+          {provider === 'Telegram' ? (
             <div className="space-y-1">
+              <Label htmlFor="pref-notify-tg-chat-id">Telegram Chat ID</Label>
+              <Input
+                id="pref-notify-tg-chat-id"
+                value={notification.tg_chat_id || ''}
+                onChange={(e) => updateNotification('tg_chat_id', e.target.value)}
+                placeholder="例如：123456789"
+                className="font-mono text-xs"
+              />
+            </div>
+          ) : (
+            <div className="flex flex-col justify-center rounded-[12px] border border-outline-variant/40 bg-surface-container px-3.5 py-2.5 text-xs leading-relaxed text-on-surface-variant">
+              {provider === 'Windows'
+                ? '直接推送 Windows 系统桌面通知，无需额外配置 Webhook 地址。'
+                : !provider
+                  ? '当前未开启任务通知，可按需选择系统通知或外部 Webhook 推送渠道。'
+                  : `已选择 ${providerMeta.label}，请在下方填写对应的推送 URL。`}
+            </div>
+          )}
+
+          {needsUrl && (
+            <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="pref-notify-url">通知推送 URL</Label>
               <Input
                 id="pref-notify-url"
@@ -140,104 +162,42 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
               )}
             </div>
           )}
-
-          {provider === 'Telegram' && (
-            <div className="space-y-1">
-              <Label htmlFor="pref-notify-tg-chat-id">Telegram Chat ID</Label>
-              <Input
-                id="pref-notify-tg-chat-id"
-                value={notification.tg_chat_id || ''}
-                onChange={(e) => updateNotification('tg_chat_id', e.target.value)}
-                placeholder="例如：123456789"
-                className="font-mono text-xs"
-              />
-            </div>
-          )}
         </div>
-      </Card>
 
-      {/* 2. Auto shutdown */}
-      <Card variant="tonal" padding="md" className="space-y-3" data-testid="shutdown-card">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-              <Power className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div>
-              <Label htmlFor="pref-shutdown-complete" className="cursor-pointer text-sm font-semibold text-on-surface">
-                完成后自动关机默认开关
-              </Label>
-              <p className="mt-0.5 text-xs leading-relaxed text-on-surface-variant">
-                {shutdownEnabled
-                  ? '刷取任务正常完成或部分完成后，将启动 60 秒关机倒计时，期间可随时取消。'
-                  : '适用于自动学习、学习次数、视频时长、阅读时长与资源下载；手动停止或异常不会关机。'}
-              </p>
-            </div>
-          </div>
-          <Switch
+        <div
+          className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1"
+          data-testid="shutdown-card"
+        >
+          <SettingToggleRow
             id="pref-shutdown-complete"
+            title="完成后自动关机默认开关"
+            description={
+              shutdownEnabled
+                ? '刷取任务正常完成或部分完成后，将启动 60 秒关机倒计时，期间可随时取消。'
+                : '适用于自动学习、学习次数、视频时长、阅读时长与资源下载；手动停止或异常不会关机。'
+            }
             checked={shutdownEnabled}
             onCheckedChange={(checked) => handleShutdownToggle(Boolean(checked))}
           />
         </div>
       </Card>
 
-      {/* 3. Local download directory */}
-      <Card variant="tonal" padding="md" className="space-y-3" data-testid="download-dir-card">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-            <FolderOpen className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-on-surface">本机下载目录偏好</h3>
-            <p className="mt-0.5 text-xs text-on-surface-variant">
-              仅保存在本机浏览器/客户端，用于课程资源下载任务的默认保存路径。
-            </p>
-          </div>
-        </div>
+      {/* Card 2: Appearance Theme & Local Download Directory */}
+      <Card
+        variant="tonal"
+        className="space-y-5 rounded-[20px] p-5 sm:p-6"
+        data-testid="download-dir-card"
+      >
+        <SettingCardHeader
+          icon={Palette}
+          tone="secondary"
+          title="外观主题与本机下载目录"
+          badge={<Badge variant="outlined" size="sm">即时生效</Badge>}
+          description="仅保存在本机客户端/浏览器，修改后立即生效"
+        />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="min-w-[220px] flex-1">
-            <Label htmlFor="pref-download-dir" className="sr-only">下载目录路径</Label>
-            <Input
-              id="pref-download-dir"
-              value={downloadDir}
-              onChange={(e) => setDownloadDir(e.target.value)}
-              onBlur={handleDownloadDirBlur}
-              placeholder="例如：D:\Download"
-              className="font-mono text-xs"
-            />
-          </div>
-          {desktop && (
-            <Button
-              type="button"
-              variant="tonal"
-              size="sm"
-              loading={pickingDir}
-              onClick={() => void handlePickDownloadDir()}
-            >
-              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>选择文件夹</span>
-            </Button>
-          )}
-        </div>
-      </Card>
-
-      {/* 4. Theme & Account */}
-      <Card variant="tonal" padding="md" className="space-y-5" data-testid="theme-and-account-card">
-        <div className="space-y-3">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-              <Palette className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div>
-              <h3 className="text-sm font-semibold text-on-surface">外观主题</h3>
-              <p className="mt-0.5 text-xs text-on-surface-variant">
-                立即切换界面明暗色调，无需等待保存。
-              </p>
-            </div>
-          </div>
-
+        <div className="space-y-2">
+          <span className="block text-[13px] font-medium text-on-surface">外观主题</span>
           <SegmentedButton
             ariaLabel="外观主题"
             fullWidth
@@ -251,39 +211,87 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
           />
         </div>
 
-        <div className="border-t border-outline-variant/60 pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2 border-t border-outline-variant/50 pt-4">
+          <Label htmlFor="pref-download-dir">本机下载目录偏好</Label>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-[220px] flex-1">
+              <Input
+                id="pref-download-dir"
+                value={downloadDir}
+                onChange={(e) => setDownloadDir(e.target.value)}
+                onBlur={handleDownloadDirBlur}
+                placeholder="例如：D:\Download"
+                className="font-mono text-xs"
+              />
+            </div>
+            {desktop && (
+              <Button
+                type="button"
+                variant="tonal"
+                size="sm"
+                loading={pickingDir}
+                onClick={() => void handlePickDownloadDir()}
+              >
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>选择文件夹</span>
+              </Button>
+            )}
+          </div>
+          <p className="text-xs text-on-surface-variant">
+            用于课程资源下载任务的默认保存路径，失焦或选择文件夹后自动保存至本机。
+          </p>
+        </div>
+      </Card>
+
+      {/* Card 3: Current Account & Session */}
+      <Card
+        variant="tonal"
+        className="space-y-4 rounded-[20px] p-5 sm:p-6"
+        data-testid="theme-and-account-card"
+      >
+        <SettingCardHeader
+          icon={UserCircle2}
+          tone="secondary"
+          title="当前账号与登录会话"
+          description="查看当前已认证的学习通账号信息或安全退出"
+        />
+
+        <SettingCardFooter
+          meta={(
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary-container text-on-primary-container">
                 <UserCircle2 className="h-5 w-5" aria-hidden="true" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-sm font-semibold text-on-surface">
+                  <p className="truncate text-sm font-semibold text-on-surface">
                     {userInfo?.display_name || userInfo?.username || '未登录账号'}
                   </p>
-                  {userInfo?.use_cookies && <Badge size="sm" variant="neutral">Cookie 会话</Badge>}
+                  {userInfo?.use_cookies && (
+                    <Badge size="sm" variant="neutral" className="bg-surface-container">
+                      Cookie 会话
+                    </Badge>
+                  )}
                 </div>
                 {userInfo?.username && (
                   <p className="text-xs text-on-surface-variant tnum">账号：{userInfo.username}</p>
                 )}
               </div>
             </div>
-
-            {userInfo && (
-              <Button
-                type="button"
-                variant="error-tonal"
-                size="sm"
-                loading={isLoggingOut}
-                onClick={() => setConfirmLogoutOpen(true)}
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>退出登录</span>
-              </Button>
-            )}
-          </div>
-        </div>
+          )}
+          actions={userInfo ? (
+            <Button
+              type="button"
+              variant="error-tonal"
+              size="sm"
+              loading={isLoggingOut}
+              onClick={() => setConfirmLogoutOpen(true)}
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>退出登录</span>
+            </Button>
+          ) : null}
+        />
       </Card>
 
       <ConfirmDialog

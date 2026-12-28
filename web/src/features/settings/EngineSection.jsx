@@ -1,13 +1,37 @@
-import { SlidersHorizontal } from 'lucide-react';
-import { Card, Input, Label, Select, Switch } from '../../components/ui';
-import { ExternalOcsSubmitCard } from './ExternalOcsSubmitCard';
+import { useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  BookOpen, Database, Globe, Link2, SlidersHorizontal, Sparkles,
+} from 'lucide-react';
+import { Button, Card, Input, Label, Select, Switch } from '../../components/ui';
+import {
+  PipelineFlowBar, SettingCardFooter, SettingCardHeader, SettingToggleRow,
+} from './components';
+import { CourseSubmitPolicyCard } from './CourseSubmitPolicyCard';
+import { ExternalOcsAccordion } from './ExternalOcsSubmitCard';
 import { LocalOcsServerCard } from './LocalOcsServerCard';
 import { WebSearchCard } from './WebSearchCard';
-import { PRIORITY_OPTIONS } from './settingsHelpers';
+import {
+  DEFAULT_SEARCH_PROVIDERS, PRIORITY_OPTIONS, validateOcsConfigInput,
+} from './settingsHelpers';
+
+function countOcsRules(rawText, validation) {
+  if (validation.status !== 'valid') return null;
+  try {
+    const parsed = JSON.parse(String(rawText || '').trim());
+    if (Array.isArray(parsed)) return parsed.length;
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 /**
- * `/settings/engine` — Single source of truth for dual-bank cooperation,
- * external OCS rules, answer submission policies, web search, and local OCS HTTP server.
+ * `/settings/engine` — Lifecycle-driven 3-card layout:
+ * 1. `dual-bank-card` — Lookup pipeline (PipelineFlowBar, priority, core params, toggles,
+ *    External OCS accordion, Web Search accordion, quick links footer)
+ * 2. `ocs-and-submit-card` — Course answer submission & retry policy
+ * 3. `local-ocs-server-card` — Local OCS HTTP server
  */
 export function EngineSection({
   chaoxingDraft,
@@ -21,40 +45,115 @@ export function EngineSection({
   onSyncCooperation,
   onFieldValidity,
 }) {
+  const navigate = useNavigate();
+
+  const tiku = chaoxingDraft?.tiku_config || {};
+  const engine = aiDraft?.engine || {};
+  const search = aiDraft?.search || {};
+  const aiEnabled = engine.enabled === true
+    || tiku.ai_enabled === true
+    || String(tiku.ai_enabled) === 'true';
+  const priority = engine.priority || tiku.ai_priority || 'local_ocs_ai';
+  const textModelCount = (aiDraft?.selectedTextModels || []).length;
+
+  const ocsValidation = useMemo(
+    () => validateOcsConfigInput(tiku.config || ''),
+    [tiku.config],
+  );
+
+  const providers = searchProviders.length > 0 ? searchProviders : DEFAULT_SEARCH_PROVIDERS;
+  const activeSearchProvider = providers.find((p) => p.id === search.provider) || providers[0];
+
+  const pipelineSteps = useMemo(() => {
+    const ruleCount = countOcsRules(tiku.config, ocsValidation);
+    const ocsMeta = ocsValidation.status === 'error'
+      ? { detail: '格式错误', tone: 'error' }
+      : ocsValidation.status === 'url'
+        ? { detail: '订阅链接', tone: 'primary' }
+        : ocsValidation.status === 'valid'
+          ? { detail: ruleCount !== null ? `已配置 ${ruleCount} 条` : '已配置', tone: 'primary' }
+          : { detail: '未配置', tone: 'muted' };
+
+    const aiMeta = !aiEnabled
+      ? { detail: '未启用', tone: 'muted' }
+      : textModelCount > 0
+        ? { detail: `${textModelCount} 模型就绪`, tone: 'primary' }
+        : { detail: '未配模型', tone: 'warning' };
+
+    const searchPill = aiEnabled && search.enabled
+      ? {
+          id: 'search',
+          label: '联网搜题',
+          detail: activeSearchProvider?.name || '已启用',
+          icon: Globe,
+          tone: 'primary',
+        }
+      : null;
+
+    if (priority === 'local_ai_ocs') {
+      return [
+        { id: 'local', label: 'L1 本地题库', detail: '优先命中', icon: Database, tone: 'tertiary' },
+        { id: 'ai', label: 'L2 内置 AI', detail: aiMeta.detail, icon: Sparkles, tone: aiMeta.tone },
+        ...(searchPill ? [searchPill] : []),
+        { id: 'ocs', label: 'L3 外部 OCS', detail: ocsMeta.detail, icon: Link2, tone: ocsMeta.tone },
+      ];
+    }
+
+    if (priority === 'local_ai_only') {
+      return [
+        { id: 'local', label: 'L1 本地题库', detail: '优先命中', icon: Database, tone: 'tertiary' },
+        { id: 'ai', label: 'L2 内置 AI', detail: aiMeta.detail, icon: Sparkles, tone: aiMeta.tone },
+        ...(searchPill ? [searchPill] : []),
+        { id: 'ocs-skipped', label: '外部 OCS', detail: '已跳过', icon: Link2, tone: 'muted' },
+      ];
+    }
+
+    if (priority === 'ocs_only') {
+      return [
+        { id: 'ocs', label: 'L1 外部 OCS', detail: ocsMeta.detail, icon: Link2, tone: ocsMeta.tone },
+        { id: 'local-save', label: 'L2 沉淀本地题库', detail: '自动入库', icon: Database, tone: 'tertiary' },
+        { id: 'ai-skipped', label: '内置 AI', detail: '不调用', icon: Sparkles, tone: 'muted' },
+      ];
+    }
+
+    return [
+      { id: 'local', label: 'L1 本地题库', detail: '优先命中', icon: Database, tone: 'tertiary' },
+      { id: 'ocs', label: 'L2 外部 OCS', detail: ocsMeta.detail, icon: Link2, tone: ocsMeta.tone },
+      { id: 'ai', label: 'L3 内置 AI', detail: aiMeta.detail, icon: Sparkles, tone: aiMeta.tone },
+      ...(searchPill ? [searchPill] : []),
+    ];
+  }, [priority, aiEnabled, textModelCount, tiku.config, ocsValidation, search.enabled, activeSearchProvider]);
+
   if (!chaoxingDraft || !aiDraft) return null;
 
-  const tiku = chaoxingDraft.tiku_config || {};
-  const engine = aiDraft.engine || {};
-  const aiEnabled = engine.enabled === true || tiku.ai_enabled === true || String(tiku.ai_enabled) === 'true';
-  const priority = engine.priority || tiku.ai_priority || 'local_ocs_ai';
-
   return (
-    <div className="space-y-4">
-      <Card variant="tonal" padding="md" className="space-y-4" data-testid="dual-bank-card">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+    <div className="space-y-5">
+      {/* Card 1: Smart Lookup Pipeline */}
+      <Card
+        variant="tonal"
+        className="space-y-5 rounded-[20px] p-5 sm:p-6"
+        data-testid="dual-bank-card"
+      >
+        <SettingCardHeader
+          icon={SlidersHorizontal}
+          tone="primary"
+          title="智能查题链路"
+          description="控制本地 SQLite、外部 OCS 与内置 AI 的协同查题顺序及沉淀策略"
+          action={(
+            <div className="flex items-center gap-2 pt-1">
+              <Switch
+                id="engine-ai-enabled"
+                checked={aiEnabled}
+                onCheckedChange={(checked) => onSyncCooperation({ enabled: Boolean(checked) })}
+              />
+              <Label htmlFor="engine-ai-enabled" className="cursor-pointer text-xs">
+                启用 AI 题库协同
+              </Label>
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-on-surface">双题库协同策略</h3>
-              <p className="mt-0.5 text-xs text-on-surface-variant">
-                统一控制自动学习与独立作业时的查题顺序、超时重试与本地题库沉淀规则。
-              </p>
-            </div>
-          </div>
+          )}
+        />
 
-          <div className="flex items-center gap-2">
-            <Switch
-              id="engine-ai-enabled"
-              checked={aiEnabled}
-              onCheckedChange={(checked) => onSyncCooperation({ enabled: Boolean(checked) })}
-            />
-            <Label htmlFor="engine-ai-enabled" className="cursor-pointer text-xs">
-              启用 AI 题库协同
-            </Label>
-          </div>
-        </div>
+        <PipelineFlowBar steps={pipelineSteps} ariaLabel="当前查题链路" />
 
         <div className="space-y-2">
           <span className="block text-[13px] font-medium text-on-surface">查题优先级策略</span>
@@ -70,8 +169,8 @@ export function EngineSection({
                   onClick={() => onSyncCooperation({ priority: opt.id })}
                   className={`md-state-layer rounded-[14px] border p-3.5 text-left transition-colors ${
                     active
-                      ? 'border-primary bg-secondary-container text-on-secondary-container'
-                      : 'border-outline-variant bg-app-canvas text-on-surface hover:border-outline'
+                      ? 'border-primary bg-secondary-container/80 text-on-secondary-container'
+                      : 'border-outline-variant/60 bg-app-canvas text-on-surface hover:border-outline'
                   }`}
                 >
                   <p className="text-xs font-semibold">{opt.title}</p>
@@ -82,7 +181,7 @@ export function EngineSection({
           </div>
         </div>
 
-        <div className="grid gap-3.5 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="engine-default-folder">新答案默认入库文件夹</Label>
             <Select
@@ -99,91 +198,121 @@ export function EngineSection({
             </Select>
           </div>
 
-          <div className="space-y-1">
-            <Label htmlFor="engine-model-timeout">模型超时（秒）</Label>
-            <Input
-              id="engine-model-timeout"
-              type="number"
-              min={5}
-              max={300}
-              value={engine.modelTimeout ?? 45}
-              onChange={(e) => onUpdateAi((prev) => ({
-                ...prev,
-                engine: { ...(prev.engine || {}), modelTimeout: Number(e.target.value) || 45 },
-              }))}
-              className="tnum"
-            />
-          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="engine-model-timeout">模型超时（秒）</Label>
+              <Input
+                id="engine-model-timeout"
+                type="number"
+                min={5}
+                max={300}
+                value={engine.modelTimeout ?? 45}
+                onChange={(e) => onUpdateAi((prev) => ({
+                  ...prev,
+                  engine: { ...(prev.engine || {}), modelTimeout: Number(e.target.value) || 45 },
+                }))}
+                className="tnum"
+              />
+            </div>
 
-          <div className="space-y-1">
-            <Label htmlFor="engine-model-retry">模型重试次数</Label>
-            <Input
-              id="engine-model-retry"
-              type="number"
-              min={0}
-              max={5}
-              value={engine.modelRetryCount ?? 2}
-              onChange={(e) => onUpdateAi((prev) => ({
-                ...prev,
-                engine: { ...(prev.engine || {}), modelRetryCount: Math.max(0, Number(e.target.value) || 0) },
-              }))}
-              className="tnum"
-            />
+            <div className="space-y-1">
+              <Label htmlFor="engine-model-retry">模型重试次数</Label>
+              <Input
+                id="engine-model-retry"
+                type="number"
+                min={0}
+                max={5}
+                value={engine.modelRetryCount ?? 2}
+                onChange={(e) => onUpdateAi((prev) => ({
+                  ...prev,
+                  engine: { ...(prev.engine || {}), modelRetryCount: Math.max(0, Number(e.target.value) || 0) },
+                }))}
+                className="tnum"
+              />
+            </div>
           </div>
         </div>
 
-        <div className="grid gap-3 rounded-[14px] bg-app-canvas p-3.5 sm:grid-cols-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <Label htmlFor="engine-auto-save" className="cursor-pointer text-xs">新答案自动入库</Label>
-              <p className="mt-0.5 text-[11px] text-on-surface-variant">查到的新题自动沉淀本地</p>
-            </div>
-            <Switch
-              id="engine-auto-save"
-              size="sm"
-              checked={engine.autoSaveToBank !== false}
-              onCheckedChange={(checked) => onUpdateAi((prev) => ({
-                ...prev,
-                engine: { ...(prev.engine || {}), autoSaveToBank: Boolean(checked) },
-              }))}
-            />
-          </div>
-
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <Label htmlFor="engine-same-check" className="cursor-pointer text-xs">AI 同题判重</Label>
-              <p className="mt-0.5 text-[11px] text-on-surface-variant">识别微调变体复用答案</p>
-            </div>
-            <Switch
-              id="engine-same-check"
-              size="sm"
-              checked={engine.enableSameQuestionCheck !== false}
-              onCheckedChange={(checked) => onUpdateAi((prev) => ({
-                ...prev,
-                engine: { ...(prev.engine || {}), enableSameQuestionCheck: Boolean(checked) },
-              }))}
-            />
-          </div>
-
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <Label htmlFor="engine-vision-direct" className="cursor-pointer text-xs">视觉直答图片题</Label>
-              <p className="mt-0.5 text-[11px] text-on-surface-variant">含图题目直连视觉模型</p>
-            </div>
-            <Switch
-              id="engine-vision-direct"
-              size="sm"
-              checked={engine.enableVisionForImages !== false}
-              onCheckedChange={(checked) => onUpdateAi((prev) => ({
-                ...prev,
-                engine: { ...(prev.engine || {}), enableVisionForImages: Boolean(checked) },
-              }))}
-            />
-          </div>
+        <div className="divide-y divide-outline-variant/40 rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4">
+          <SettingToggleRow
+            id="engine-auto-save"
+            size="sm"
+            title="新答案自动入库"
+            description="查到的新题自动沉淀到本地 SQLite 题库"
+            checked={engine.autoSaveToBank !== false}
+            onCheckedChange={(checked) => onUpdateAi((prev) => ({
+              ...prev,
+              engine: { ...(prev.engine || {}), autoSaveToBank: Boolean(checked) },
+            }))}
+          />
+          <SettingToggleRow
+            id="engine-same-check"
+            size="sm"
+            title="AI 同题判重"
+            description="识别微调变体题目并直接复用已有答案"
+            checked={engine.enableSameQuestionCheck !== false}
+            onCheckedChange={(checked) => onUpdateAi((prev) => ({
+              ...prev,
+              engine: { ...(prev.engine || {}), enableSameQuestionCheck: Boolean(checked) },
+            }))}
+          />
+          <SettingToggleRow
+            id="engine-vision-direct"
+            size="sm"
+            title="视觉直答图片题"
+            description="含图题目直连已配置的视觉多模态模型"
+            checked={engine.enableVisionForImages !== false}
+            onCheckedChange={(checked) => onUpdateAi((prev) => ({
+              ...prev,
+              engine: { ...(prev.engine || {}), enableVisionForImages: Boolean(checked) },
+            }))}
+          />
         </div>
+
+        <div className="space-y-3">
+          <ExternalOcsAccordion
+            tiku={tiku}
+            priority={priority}
+            ocsValidation={ocsValidation}
+            onUpdateTiku={onUpdateTiku}
+          />
+
+          <WebSearchCard
+            aiDraft={aiDraft}
+            searchProviders={searchProviders}
+            onUpdateAi={onUpdateAi}
+          />
+        </div>
+
+        <SettingCardFooter
+          meta="本地题库沉淀于本地 SQLite，可在题库管理页批量导入、导出或核对错题"
+          actions={(
+            <>
+              <Button
+                type="button"
+                variant="tonal"
+                size="sm"
+                onClick={() => navigate('/bank')}
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>题库管理</span>
+              </Button>
+              <Button
+                type="button"
+                variant="text"
+                size="sm"
+                onClick={() => navigate('/ai/hub')}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>在线查题测试</span>
+              </Button>
+            </>
+          )}
+        />
       </Card>
 
-      <ExternalOcsSubmitCard
+      {/* Card 2: Course Answer Submission & Retry Policy */}
+      <CourseSubmitPolicyCard
         tiku={tiku}
         engine={engine}
         onUpdateTiku={onUpdateTiku}
@@ -191,8 +320,7 @@ export function EngineSection({
         onFieldValidity={onFieldValidity}
       />
 
-      <WebSearchCard aiDraft={aiDraft} searchProviders={searchProviders} onUpdateAi={onUpdateAi} />
-
+      {/* Card 3: Local OCS HTTP Server */}
       <LocalOcsServerCard
         aiDraft={aiDraft}
         isCompact={isCompact}

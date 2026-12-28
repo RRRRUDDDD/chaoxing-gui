@@ -3,14 +3,15 @@ import {
   CheckCircle2, ExternalLink as ExternalIcon, Eye, EyeOff, Globe, XCircle,
 } from 'lucide-react';
 import { aiApi } from '../../api/aiApi';
-import { Button, Card, Input, Label, Switch } from '../../components/ui';
+import { Button, Input, Label } from '../../components/ui';
+import { CollapsibleRow, SettingToggleRow } from './components';
 import { DEFAULT_SEARCH_PROVIDERS } from './settingsHelpers';
 
 /**
- * Web Search Enhancement Card inside `/settings/engine`:
- * - Enable switch
- * - 6 search providers radio cards
- * - Provider API key with show/hide + official website link
+ * Web Search Enhancement CollapsibleRow embedded inside Card 1 (`dual-bank-card`)
+ * on `/settings/engine`:
+ * - Collapsed by default when disabled, showing live summary (`未启用` / `已启用 · <provider>`)
+ * - Enable switch, 6 search providers radio grid, masked API key + official link
  * - Live connectivity test with top 3 results preview
  */
 export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
@@ -20,6 +21,7 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
 
   const providers = searchProviders.length > 0 ? searchProviders : DEFAULT_SEARCH_PROVIDERS;
   const search = aiDraft?.search || {};
+  const enabled = Boolean(search.enabled);
   const activeProvider = providers.find((p) => p.id === search.provider) || providers[0];
 
   const updateSearch = (patch) => {
@@ -43,30 +45,22 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
   };
 
   return (
-    <Card variant="tonal" padding="md" className="space-y-4" data-testid="web-search-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-            <Globe className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-on-surface">联网搜题增强</h3>
-            <p className="mt-0.5 text-xs text-on-surface-variant">
-              AI 答题前先实时检索网络资料，提升冷门知识与时政题准确率。
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Switch
-            id="web-search-enabled"
-            checked={Boolean(search.enabled)}
-            onCheckedChange={(checked) => updateSearch({ enabled: Boolean(checked) })}
-          />
-          <Label htmlFor="web-search-enabled" className="cursor-pointer text-xs">
-            启用联网检索
-          </Label>
-        </div>
+    <CollapsibleRow
+      title="联网搜题增强 (可选)"
+      summary={enabled ? `已启用 · ${activeProvider.name}` : '未启用'}
+      summaryTone={enabled ? 'primary' : 'neutral'}
+      defaultOpen={enabled}
+      testId="web-search-card"
+    >
+      <div className="rounded-[12px] border border-outline-variant/50 bg-app-canvas px-3.5 py-0.5">
+        <SettingToggleRow
+          id="web-search-enabled"
+          size="sm"
+          title="启用联网检索"
+          description="AI 答题前先实时检索网络资料，提升冷门与时政题准确率"
+          checked={enabled}
+          onCheckedChange={(checked) => updateSearch({ enabled: Boolean(checked) })}
+        />
       </div>
 
       <div className="space-y-2">
@@ -88,7 +82,7 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
                 className={`md-state-layer rounded-[12px] border px-3 py-2.5 text-left text-xs font-medium transition-colors ${
                   selected
                     ? 'border-primary bg-secondary-container text-on-secondary-container'
-                    : 'border-outline-variant bg-app-canvas text-on-surface hover:border-outline'
+                    : 'border-outline-variant/60 bg-app-canvas text-on-surface hover:border-outline'
                 }`}
               >
                 {provider.name}
@@ -121,7 +115,7 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
               value={search[activeProvider.keyField] || ''}
               onChange={(e) => updateSearch({ [activeProvider.keyField]: e.target.value })}
               placeholder={`输入 ${activeProvider.name} API Key`}
-              className="pr-10 font-mono text-xs"
+              className="bg-app-canvas pr-10 font-mono text-xs"
             />
             <button
               type="button"
@@ -139,7 +133,7 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
         <Button
           type="button"
           size="sm"
-          variant="outlined"
+          variant="tonal"
           loading={testing}
           onClick={() => void handleTestSearch()}
         >
@@ -167,7 +161,7 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
       </div>
 
       {testResult?.results?.length > 0 && (
-        <div className="space-y-1.5 rounded-[12px] bg-app-canvas p-3 text-xs">
+        <div className="space-y-1.5 rounded-[12px] border border-outline-variant/60 bg-app-canvas p-3 text-xs">
           <p className="font-semibold text-on-surface">返回结果预览</p>
           {testResult.results.slice(0, 3).map((item, idx) => (
             <div key={idx} className="border-t border-outline-variant/60 pt-1.5">
@@ -177,7 +171,7 @@ export function WebSearchCard({ aiDraft, searchProviders = [], onUpdateAi }) {
           ))}
         </div>
       )}
-    </Card>
+    </CollapsibleRow>
   );
 }
 
