@@ -15,6 +15,10 @@ _CODE_PATTERN = re.compile(r'\b(?:return|def|class|function|printf|import)\b|[{}
 _STRONG_SPLIT_PATTERN = re.compile(r'###|===|---|#|\r?\n')
 _WEAK_SEMI_PATTERN = re.compile(r'[;；]')
 _WEAK_COMMA_PATTERN = re.compile(r'[|,，]')
+_STRONG_COMPLETION_RE = re.compile(r'###|===|---')
+_BLANK_GAP_RE = re.compile(r'\s{2,}')
+_BLANK_MIXED_RE = re.compile(r'[;；,，\n|]+|\s{2,}')
+_BLANK_EDGE_CHARS = ';；,，| \t\r\n\u3000'
 
 # Built-in judgement vocabulary (normalized lowercase) used when custom lists are empty
 # or for case-insensitive judgement evaluation.
@@ -173,13 +177,182 @@ class AnswerMatch:
     fields: dict[str, str] = field(default_factory=dict)
 
 
-def split_answers(answer, kind='multiple', expected=None):
+def _split_completion_parts(answer, expected=None) -> list[str]:
+    """Split a completion answer using the separator strength hierarchy without padding or truncation.
+
+    Priority (strong -> weak): ``###/===/---`` > ``\\n`` > ``;；`` > ``|`` > ``\\s{2,}``
+    > ``,，`` > ``#`` (unless word-attached like ``C#, F#``) > ``、`` > CJK single-space.
+    """
     if isinstance(answer, list):
         return [str(item).strip() for item in answer if item is not None and str(item).strip()]
     text = str(answer or '').strip()
     if not text:
         return []
-    if kind not in ('multiple', 'completion'):
+    if text.startswith('[') and text.endswith(']'):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list) and all(isinstance(v, (str, int, float)) for v in parsed):
+                items = [str(v).strip() for v in parsed if str(v).strip()]
+                if items:
+                    return items
+        except (ValueError, TypeError):
+            pass
+    if expected == 1:
+        return [text]
+    if _CODE_PATTERN.search(text):
+        return [text]
+
+    def _clean_parts(raw_parts: list[str]) -> list[str]:
+        cleaned_list: list[str] = []
+        for item in raw_parts:
+            cleaned = item.strip(_BLANK_EDGE_CHARS)
+            if cleaned:
+                cleaned_list.append(cleaned)
+        return cleaned_list
+
+    def _by_chars(seps: str) -> list[str]:
+        pattern = '[' + re.escape(seps) + ']'
+        return _clean_parts(re.split(pattern, text))
+
+    strong_candidates = [
+        _clean_parts(_STRONG_COMPLETION_RE.split(text)),
+        _by_chars('\r\n'),
+        _by_chars(';；'),
+        _by_chars('|'),
+        _clean_parts(_BLANK_GAP_RE.split(text)),
+    ]
+    strong = next((parts for parts in strong_candidates if len(parts) > 1), None)
+    weak = strong is None
+
+    commas = _by_chars(',，')
+    mixed = _clean_parts(_BLANK_MIXED_RE.split(text))
+
+    # "C#, F#" / "C#，F#": '#' is part of the token itself, not a delimiter.
+    raw_hash = [p for p in text.split('#') if p.strip()]
+    hash_is_word = (
+        text.startswith('#')
+        or text.endswith('#')
+        or any(p[0] in ('，', ',', '、', ' ') for p in raw_hash)
+    )
+    hash_parts = _clean_parts(raw_hash) if (weak and not hash_is_word) else []
+
+    stops = _by_chars('、') if (weak and (expected is None or len(mixed) < expected)) else []
+
+    raw_words = _by_chars(' \u3000\t')
+    words = (
+        raw_words
+        if len(mixed) < 2 and raw_words and all(any('\u4e00' <= ch <= '\u9fff' for ch in w) for w in raw_words)
+        else []
+    )
+
+    if expected is None or expected < 2:
+        for candidate in (strong or [], commas, mixed, hash_parts, stops, words):
+            if len(candidate) > 1:
+                return list(candidate)
+        return [text]
+
+    n = int(expected)
+    more = [strong or [], commas]
+    exact = [more[0], more[1], mixed, hash_parts, stops, words]
+    first_candidate = next((p for p in more if len(p) > 1), None)
+    first_over = first_candidate if (first_candidate is not None and len(first_candidate) > n) else None
+
+    found = None
+    if first_over is not None and not weak:
+        found = first_over
+    if found is None:
+        for idx, parts in enumerate(exact):
+            if len(parts) == n and (weak or idx != 1):
+                found = parts
+                break
+    if found is None and first_over is not None:
+        found = first_over
+    if found is None:
+        found = next((p for p in (mixed, hash_parts, stops, words) if len(p) > 1), None)
+    if found is None:
+        found = [text]
+    return list(found)
+
+
+def split_blanks(answer, n: int) -> list[str]:
+    """按分隔符强度层级拆分多空填空题答案，返回固定长度为 ``n`` 的列表（不足补空串）。"""
+    if n <= 1:
+        if isinstance(answer, list):
+            items = [str(item).strip() for item in answer if item is not None and str(item).strip()]
+            return [items[0] if items else '']
+        return [str(answer or '').strip()]
+
+    found = _split_completion_parts(answer, n)
+    result = list(found[:n])
+    if len(result) < n:
+        result.extend([''] * (n - len(result)))
+    return result
+
+
+def completion_blank_keys(question: dict) -> list[str]:
+    """Return ordered per-blank form field keys for a completion question.
+
+    Inspects ``blankFields``, ``answerEditor<qid>N``, ``answer<qid>_N``, and ``blankCount``.
+    """
+    blank_fields = question.get('blankFields')
+    if isinstance(blank_fields, list) and blank_fields:
+        keys = [str(k) for k in blank_fields if str(k)]
+        if keys:
+            return keys
+
+    qid = str(question.get('id', '') or '').strip()
+    answer_field = question.get('answerField') if isinstance(question.get('answerField'), dict) else {}
+    if qid and answer_field:
+        editor_prefix = f'answerEditor{qid}'
+        editor_keys = [
+            k for k in answer_field
+            if isinstance(k, str) and k.startswith(editor_prefix) and k[len(editor_prefix):].isdigit()
+        ]
+        if editor_keys:
+            editor_keys.sort(key=lambda k: int(k[len(editor_prefix):]))
+            return editor_keys
+
+        underscore_prefix = f'answer{qid}_'
+        underscore_keys = [
+            k for k in answer_field
+            if isinstance(k, str) and k.startswith(underscore_prefix) and k[len(underscore_prefix):].isdigit()
+        ]
+        if underscore_keys:
+            underscore_keys.sort(key=lambda k: int(k[len(underscore_prefix):]))
+            return underscore_keys
+
+    raw_count = question.get('blankCount')
+    try:
+        count = int(raw_count) if raw_count is not None and not isinstance(raw_count, bool) else 0
+    except (TypeError, ValueError):
+        count = 0
+    if count > 0 and qid:
+        return [f'answerEditor{qid}{idx}' for idx in range(1, count + 1)]
+    return []
+
+
+def expected_blank_count(question: dict) -> int:
+    """Return expected blank count for a completion question (0 when unspecified)."""
+    keys = completion_blank_keys(question)
+    if keys:
+        return len(keys)
+    raw_count = question.get('blankCount')
+    try:
+        count = int(raw_count) if raw_count is not None and not isinstance(raw_count, bool) else 0
+    except (TypeError, ValueError):
+        count = 0
+    return max(0, count)
+
+
+def split_answers(answer, kind='multiple', expected=None):
+    if kind == 'completion':
+        return _split_completion_parts(answer, expected)
+    if isinstance(answer, list):
+        return [str(item).strip() for item in answer if item is not None and str(item).strip()]
+    text = str(answer or '').strip()
+    if not text:
+        return []
+    if kind != 'multiple':
         return [text]
     try:
         values = json.loads(text)
@@ -200,7 +373,7 @@ def split_answers(answer, kind='multiple', expected=None):
         parts = [part.strip() for part in _WEAK_SEMI_PATTERN.split(text) if part.strip()]
         if len(parts) > 1:
             return parts
-    if kind == 'multiple' and _WEAK_COMMA_PATTERN.search(text):
+    if _WEAK_COMMA_PATTERN.search(text):
         parts = [part.strip() for part in _WEAK_COMMA_PATTERN.split(text) if part.strip()]
         if len(parts) > 1:
             return parts
@@ -709,16 +882,12 @@ def match_answer(answer, question, true_list=(), false_list=()):
     if kind == 'matching':
         return _match_matching(text, question)
     if kind == 'completion':
-        blank_fields = question.get('blankFields')
-        if isinstance(blank_fields, list) and blank_fields:
-            keys = [str(k) for k in blank_fields if str(k)]
-        else:
-            prefix = 'answer' + str(question.get('id', '')) + '_'
-            keys = [key for key in question.get('answerField', {}) if key.startswith(prefix) and key[len(prefix):].isdigit()]
-            keys.sort(key=lambda key: int(key[len(prefix):]))
-        if keys:
-            parts = split_answers(answer, kind, len(keys))
-            if len(parts) != len(keys):
+        keys = completion_blank_keys(question)
+        expected = len(keys) or expected_blank_count(question)
+        if expected > 0:
+            parts = split_answers(answer, kind, expected)
+            if len(parts) != expected:
                 return AnswerMatch(reason='blank_count_mismatch')
-            return AnswerMatch(text, 'completion', dict(zip(keys, parts)))
+            fields = dict(zip(keys, parts)) if keys else {}
+            return AnswerMatch(text, 'completion', fields)
     return AnswerMatch(text, 'text')

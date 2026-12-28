@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from bs4 import BeautifulSoup, Comment, Declaration, Doctype, NavigableString, ProcessingInstruction
 
+from api.answer_check import expected_blank_count, split_blanks as split_blanks
 from api.exceptions import FontDecodeError
 from api.font_decoder import FontDecoder
 from api.logger import logger
@@ -1622,111 +1623,6 @@ def _process_dowork_question(div_tag, font_decoder=None, *, seq_index: int = 1) 
     return [result]
 
 
-_BLANK_GAP_RE = re.compile(r"\s{2,}")
-_BLANK_MIXED_RE = re.compile(r"[;；,，\n|]+|\s{2,}")
-_BLANK_EDGE_CHARS = ";；,，| \t\r\n\u3000"
-
-
-def split_blanks(answer: Any, n: int) -> List[str]:
-    """按分隔符强度层级拆分多空填空题答案，避免误切数字千分位、C#/F# 或英文短语。
-
-    分隔符优先级（强 -> 弱）：``\\n`` > ``;；`` > ``|`` > ``\\s{2,}`` > ``,，`` > ``#`` > ``、``
-    （仅当所有词均含中文时才允许按单空格拆分，避免 ``"New York"`` 被拆坏）。
-    """
-    if isinstance(answer, list):
-        items = [str(item).strip() for item in answer if item is not None and str(item).strip()]
-        if n <= 1:
-            return [items[0] if items else ""]
-        out = items[:n]
-        if len(out) < n:
-            out.extend([""] * (n - len(out)))
-        return out
-
-    text = str(answer or "").strip()
-    if n <= 1:
-        return [text]
-
-    if text.startswith("[") and text.endswith("]"):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, list) and all(isinstance(v, (str, int, float)) for v in parsed):
-                items = [str(v).strip() for v in parsed if str(v).strip()]
-                if items:
-                    out = items[:n]
-                    if len(out) < n:
-                        out.extend([""] * (n - len(out)))
-                    return out
-        except (ValueError, TypeError):
-            pass
-
-    def _clean_parts(raw_parts: List[str]) -> List[str]:
-        cleaned_list: List[str] = []
-        for item in raw_parts:
-            cleaned = item.strip(_BLANK_EDGE_CHARS)
-            if cleaned:
-                cleaned_list.append(cleaned)
-        return cleaned_list
-
-    def _by_chars(seps: str) -> List[str]:
-        pattern = "[" + re.escape(seps) + "]"
-        return _clean_parts(re.split(pattern, text))
-
-    strong_candidates = [
-        _by_chars("\n"),
-        _by_chars(";；"),
-        _by_chars("|"),
-        _clean_parts(_BLANK_GAP_RE.split(text)),
-    ]
-    strong = next((parts for parts in strong_candidates if len(parts) > 1), None)
-    weak = strong is None
-
-    commas = _by_chars(",，")
-    mixed = _clean_parts(_BLANK_MIXED_RE.split(text))
-
-    # "C#, F#" / "C#，F#": 此时 "#" 是词本身的一部分，不能当作分隔符
-    raw_hash = [p for p in text.split("#") if p.strip()]
-    hash_is_word = (
-        text.startswith("#")
-        or text.endswith("#")
-        or any(p[0] in ("，", ",", "、", " ") for p in raw_hash)
-    )
-    hash_parts = _clean_parts(raw_hash) if (weak and not hash_is_word) else []
-
-    stops = _by_chars("、") if (weak and len(mixed) < n) else []
-
-    raw_words = _by_chars(" \u3000\t")
-    words = (
-        raw_words
-        if len(mixed) < 2 and raw_words and all(any("\u4e00" <= ch <= "\u9fff" for ch in w) for w in raw_words)
-        else []
-    )
-
-    more = [strong or [], commas]
-    exact = [more[0], more[1], mixed, hash_parts, stops, words]
-    first_candidate = next((p for p in more if len(p) > 1), None)
-    first_over = first_candidate if (first_candidate is not None and len(first_candidate) > n) else None
-
-    found: Optional[List[str]] = None
-    if first_over is not None and not weak:
-        found = first_over
-    if found is None:
-        for idx, parts in enumerate(exact):
-            if len(parts) == n and (weak or idx != 1):
-                found = parts
-                break
-    if found is None and first_over is not None:
-        found = first_over
-    if found is None:
-        found = next((p for p in (mixed, hash_parts, stops, words) if len(p) > 1), None)
-    if found is None:
-        found = [text]
-
-    result = list(found[:n])
-    if len(result) < n:
-        result.extend([""] * (n - len(result)))
-    return result
-
-
 def build_completion_answer_fields(
     question: Dict[str, Any],
     answer: str,
@@ -1739,26 +1635,7 @@ def build_completion_answer_fields(
         return {}
     count = blank_count
     if count is None:
-        raw_count = question.get("blankCount")
-        if isinstance(raw_count, int) and raw_count > 0:
-            count = raw_count
-        else:
-            blank_fields = question.get("blankFields")
-            if isinstance(blank_fields, list) and blank_fields:
-                count = len(blank_fields)
-            else:
-                answer_field = question.get("answerField") or {}
-                editor_prefix = f"answerEditor{qid}"
-                underscore_prefix = f"answer{qid}_"
-                detected = [
-                    k for k in answer_field
-                    if isinstance(k, str)
-                    and (
-                        (k.startswith(editor_prefix) and k[len(editor_prefix):].isdigit())
-                        or (k.startswith(underscore_prefix) and k[len(underscore_prefix):].isdigit())
-                    )
-                ]
-                count = len(detected) if detected else 1
+        count = expected_blank_count(question) or 1
     n = max(1, int(count))
     parts = split_blanks(answer, n) if str(answer or "").strip() else [""] * n
     fields: Dict[str, str] = {}

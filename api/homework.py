@@ -24,8 +24,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 
 from api.answer import normalize_submit_mode
-from api.answer_check import AnswerMatch, match_answer, parse_options
-from api.decode import decode_homework_page, split_blanks
+from api.answer_check import match_answer, parse_options
+from api.decode import decode_homework_page
 from api.work_result import (
     classify_empty_work_page,
     is_captcha_page,
@@ -682,18 +682,7 @@ def apply_solved_answers_to_homework(
             continue
 
         raw_text = str(raw_ans).strip()
-        if qtype == "completion":
-            blank_fields = q.get("blankFields") if isinstance(q.get("blankFields"), list) else []
-            if len(blank_fields) > 1:
-                parts = split_blanks(raw_text, len(blank_fields))
-                if len(parts) == len(blank_fields) and all(parts):
-                    matched = AnswerMatch(raw_text, "completion", dict(zip(blank_fields, parts)))
-                else:
-                    matched = AnswerMatch(reason="blank_count_mismatch")
-            else:
-                matched = match_answer(raw_text, q, true_list, false_list)
-        else:
-            matched = match_answer(raw_text, q, true_list, false_list)
+        matched = match_answer(raw_text, q, true_list, false_list)
         if matched.answer is None:
             unanswered_numbers.append(display_num)
             question_summaries.append({
@@ -1168,18 +1157,7 @@ def apply_solved_answers_to_mobilelearn_quiz(
             continue
 
         raw_text = str(raw_ans).strip()
-        if qtype == "completion":
-            blank_fields = q.get("blankFields") if isinstance(q.get("blankFields"), list) else []
-            if len(blank_fields) > 1:
-                parts = split_blanks(raw_text, len(blank_fields))
-                if len(parts) == len(blank_fields) and all(parts):
-                    matched = AnswerMatch(raw_text, "completion", dict(zip(blank_fields, parts)))
-                else:
-                    matched = AnswerMatch(reason="blank_count_mismatch")
-            else:
-                matched = match_answer(raw_text, q, true_list, false_list)
-        else:
-            matched = match_answer(raw_text, q, true_list, false_list)
+        matched = match_answer(raw_text, q, true_list, false_list)
         if matched.answer is None:
             unanswered_numbers.append(display_num)
             question_summaries.append({

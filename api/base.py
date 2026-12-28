@@ -16,15 +16,18 @@ from tqdm import tqdm
 
 from api.account_profile import fetch_account_display_name
 from api.answer import Tiku
-from api.answer_check import cut, match_answer, parse_options
+from api.answer_check import cut, expected_blank_count, match_answer, parse_options
 from api.captcha import CAPTCHA_PROTOCOL_VERIFIED, CxCaptcha, is_captcha_response
 from api.cipher import AESCipher
 from api.config import GlobalConst as gc
 from api.cookies import (
+    CookieValidationResult,
+    CookieValidationStatus,
     invalidate_cookie_verify_cache,
     is_cookie_verified,
     record_cookie_verified,
     save_cookies,
+    validate_cookie_session,
 )
 from api.logger import truncated
 from api.privacy import redact, register_account_secret, register_secret
@@ -57,7 +60,6 @@ from api.decode import (
     decode_course_folder,
     decode_questions_info,
     extract_card_count,
-    split_blanks,
 )
 from api.faceqr import (
     fill_tokens_from_job,
@@ -481,12 +483,27 @@ class Chaoxing:
 
             self._used_cached_cookie_login = False
             logger.info("Logging in with cookies")
-            if not self._validate_cookie_session():
+            validation = self._check_cookie_session()
+            if validation.transient:
+                logger.warning(
+                    "Cookie 登录校验遇到临时网络/服务异常（{}），保留本地 Cookie 缓存不予清除",
+                    validation.status.value,
+                )
+                return {
+                    "status": False,
+                    "msg": validation.error or "网络连接异常，无法校验登录状态，请稍后重试",
+                    "transient": True,
+                    "error_kind": validation.status.value,
+                }
+            if not validation.ok:
                 invalidate_cookie_verify_cache(account_name)
                 logger.warning("Cookie 登录校验失败，尝试使用账号密码重新登录")
                 if self.account and self.account.username and self.account.password:
                     return self.login(login_with_cookies=False)
-                return {"status": False, "msg": "cookies 已失效，请更新 cookies 或提供账号密码"}
+                return {
+                    "status": False,
+                    "msg": validation.error or "cookies 已失效，请更新 cookies 或提供账号密码",
+                }
             session = self.session_manager.get_session()
             self.session_manager.set_cookies(session.cookies)
             save_cookies(session, account_name)
@@ -538,29 +555,25 @@ class Chaoxing:
             if callable(close_tiku):
                 close_tiku()
 
-    def _validate_cookie_session(self) -> bool:
+    def _check_cookie_session(self) -> CookieValidationResult:
         session = self.session_manager.get_session()
         if not (self._cookie_value('_uid') or self._cookie_value('UID')):
-            return False
-
-        try:
-            resp = session.post(
-                "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata",
-                data={"courseType": 1, "courseFolderId": 0, "query": "", "superstarClass": 0},
-                timeout=8,
+            return CookieValidationResult(
+                status=CookieValidationStatus.EXPIRED,
+                error="cookies 已失效，请更新 cookies 或提供账号密码",
             )
-        except RequestException as exc:
-            logger.debug("Cookie validation request failed: {}", exc)
-            return False
 
-        if resp.status_code != 200:
-            return False
+        result = validate_cookie_session(
+            session,
+            timeout=8,
+            is_login_page=_is_login_page_response,
+        )
+        if result.ok:
+            self._root_course_list_html = result.response_text
+        return result
 
-        if _is_login_page_response(resp):
-            return False
-
-        self._root_course_list_html = resp.text
-        return True
+    def _validate_cookie_session(self) -> bool:
+        return self._check_cookie_session().ok
 
     def get_fid(self):
         return self._cookie_value('fid') or "1024"
@@ -1519,6 +1532,7 @@ class Chaoxing:
         """
         safe_url = canonical_work_url(url)
         retries = 0
+        last_work_err = ""
         while retries < max_retries:
             if _is_cancelled(cancel_check):
                 return None, None
@@ -1559,6 +1573,7 @@ class Chaoxing:
 
                 # 检测到反爬验证码页时退避重试，避免连续请求加重风控
                 if is_captcha_page(resp_url, resp_text):
+                    last_work_err = "fetch:超星要求输入图片验证码"
                     logger.warning("章节测验页面触发验证码拦截，退避等待后重试 ({}/{})", retries + 1, max_retries)
                     retries += 1
                     if retries >= max_retries:
@@ -1576,6 +1591,11 @@ class Chaoxing:
                     return (_resp, {"submitted_status": "已批阅", "questions": []})
 
                 if resp_status != 200:
+                    last_work_err = (
+                        f"fetch:HTTP {resp_status}"
+                        if resp_status is not None
+                        else "fetch:HTTP unknown"
+                    )
                     logger.warning(
                         f"无效响应 (Code: {resp_status if resp_status is not None else 'Unknown'}), 重试中... ({retries + 1}/{max_retries})"
                     )
@@ -1597,17 +1617,22 @@ class Chaoxing:
                 if empty_kind == "closed":
                     raise PermissionError("章节测验已截止或未到作答时间")
 
+                last_work_err = "fetch:empty"
                 logger.warning(
                     f"无效响应 (Code: {getattr(_resp, 'status_code', 'Unknown')}), 重试中... ({retries + 1}/{max_retries})")
 
             except CaptchaNotPassed:
                 raise
             except requests.exceptions.RequestException as e:
+                last_work_err = f"fetch:{type(e).__name__}"
                 logger.warning(f"请求失败: {str(e)[:50]}, 重试中... ({retries + 1}/{max_retries})")
             retries += 1
             if _wait_for_cancel(delay * (2 ** retries), cancel_check):
                 return None, None
-        raise MaxRetryExceeded(f"超过最大重试次数 ({max_retries})")
+        exc = MaxRetryExceeded(f"超过最大重试次数 ({max_retries})")
+        if last_work_err:
+            exc._work_err = last_work_err
+        raise exc
 
     def _apply_work_answer(self, q, res, origin_html, *, source_label: str = "") -> bool:
         """Match and write one question's answer into answerField; True if covered by bank."""
@@ -1619,48 +1644,14 @@ class Chaoxing:
             q["_answer_origin"] = "random"
             q["_raw_answer"] = answer
         else:
-            if q.get("type") == "completion":
-                qid = str(q.get("id", ""))
-                blank_fields = q.get("blankFields")
-                if isinstance(blank_fields, list) and blank_fields:
-                    blank_keys = [str(k) for k in blank_fields if str(k)]
-                else:
-                    editor_prefix = f"answerEditor{qid}"
-                    underscore_prefix = f"answer{qid}_"
-                    af = q.get("answerField") or {}
-                    blank_keys = [
-                        k for k in af
-                        if isinstance(k, str) and (
-                            (k.startswith(editor_prefix) and k[len(editor_prefix):].isdigit())
-                            or (k.startswith(underscore_prefix) and k[len(underscore_prefix):].isdigit())
-                        )
-                    ]
-                    blank_keys.sort(
-                        key=lambda k: int(k[len(editor_prefix):]) if k.startswith(editor_prefix) else int(k[len(underscore_prefix):])
-                    )
-                expected_n = len(blank_keys) or int(q.get("blankCount") or 0)
+            matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
+            answer = matched.answer or ""
+            if matched.fields:
+                q["answerField"].update(matched.fields)
+            if answer and q.get("type") == "completion":
+                expected_n = self._expected_blank_count(q)
                 if expected_n > 1:
-                    parts = split_blanks(res, expected_n)
-                    if len(parts) == expected_n and all(parts):
-                        answer = str(res).strip()
-                        if blank_keys:
-                            q["answerField"].update(dict(zip(blank_keys, parts)))
-                        else:
-                            for idx, part in enumerate(parts, 1):
-                                q["answerField"][f"answerEditor{qid}{idx}"] = part
-                            q["answerField"][f"tiankongsize{qid}"] = str(expected_n)
-                    else:
-                        answer = ""
-                else:
-                    matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
-                    answer = matched.answer or ""
-                    if matched.fields:
-                        q["answerField"].update(matched.fields)
-            else:
-                matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
-                answer = matched.answer or ""
-                if matched.fields:
-                    q["answerField"].update(matched.fields)
+                    q["answerField"].setdefault(f'tiankongsize{q["id"]}', str(expected_n))
 
             if not answer:
                 logger.warning("找到答案但答案未能匹配 -> {}\t随机选择答案", truncated(res, limit=240))
@@ -1745,9 +1736,7 @@ class Chaoxing:
 
     @staticmethod
     def _expected_blank_count(q: dict) -> int:
-        prefix = f'answer{q["id"]}_'
-        keys = [k for k in (q.get("answerField") or {}) if isinstance(k, str) and k.startswith(prefix) and k[len(prefix):].isdigit()]
-        return len(keys)
+        return expected_blank_count(q)
 
     @staticmethod
     def _review_options(options_raw) -> list[dict]:
@@ -1847,8 +1836,24 @@ class Chaoxing:
         return payload
 
     @staticmethod
-    def _post_work_form(_session, form_data: dict) -> tuple[bool, Optional[StudyResult]]:
+    def _format_work_fetch_err(exc: BaseException) -> str:
+        tagged = getattr(exc, "_work_err", None)
+        if isinstance(tagged, str) and tagged.strip():
+            return tagged.strip()
+        if isinstance(exc, CaptchaNotPassed):
+            detail = re.sub(r"\s+", " ", str(exc)).strip() or "超星要求输入图片验证码"
+            return f"fetch:{detail[:120]}"
+        resp = getattr(exc, "response", None)
+        status_code = getattr(resp, "status_code", None)
+        if isinstance(status_code, int):
+            return f"fetch:HTTP {status_code}"
+        return f"fetch:{type(exc).__name__}"
+
+    @staticmethod
+    def _post_work_form(_session, form_data: dict, *, job: Optional[dict] = None) -> tuple[bool, Optional[StudyResult]]:
         """Submit or save the quiz form. Returns (ok, terminal_result_if_failed)."""
+        if isinstance(job, dict):
+            job.pop("_work_err", None)
         res = _session.post(
             "https://mooc1.chaoxing.com/mooc-ans/work/addStudentWorkNew",
             data=form_data,
@@ -1876,9 +1881,16 @@ class Chaoxing:
             if res_json is None:
                 if is_captcha_page(resp_url, resp_text):
                     logger.error(f"{action_label}答题失败 -> 超星要求输入图片验证码")
+                    if isinstance(job, dict):
+                        job["_work_err"] = "submit:超星要求输入图片验证码"
+                else:
+                    if isinstance(job, dict):
+                        job["_work_err"] = "submit:not-json"
                 return False, StudyResult.ERROR
             if res_json.get("status"):
                 logger.info(f'{action_label}答题成功 -> {res_json.get("msg", "")}')
+                if isinstance(job, dict):
+                    job.pop("_work_err", None)
                 return True, None
             msg = str(res_json.get("msg", ""))
             kind = refusal_kind(msg)
@@ -1889,11 +1901,20 @@ class Chaoxing:
                 logger.info(f"{action_label}答题提示已提交/已批阅，跳过重复提交 -> {msg}")
                 return False, StudyResult.SKIPPED
             logger.error(f"{action_label}答题失败[{kind}] -> {msg}")
+            if isinstance(job, dict):
+                detail = re.sub(r"\s+", " ", msg).strip()[:120]
+                if is_captcha_page(resp_url, resp_text) and "验证码" not in detail:
+                    detail = "超星要求输入图片验证码"
+                job["_work_err"] = f"submit:{detail or kind or 'refused'}"
             return False, StudyResult.ERROR
         if is_captcha_page(resp_url, resp_text):
             logger.error(f"{action_label}答题失败 -> 超星要求输入图片验证码 (HTTP {res.status_code})")
+            if isinstance(job, dict):
+                job["_work_err"] = "submit:超星要求输入图片验证码"
         else:
             logger.error(f"{action_label}答题失败 -> {resp_text}")
+            if isinstance(job, dict):
+                job["_work_err"] = f"submit:HTTP {res.status_code}"
         return False, StudyResult.ERROR
 
     def _fill_retry_questions(
@@ -2316,6 +2337,9 @@ class Chaoxing:
             else (chapter_title or chapter_id or "-")
         )
 
+        if isinstance(_job, dict):
+            _job.pop("_work_err", None)
+
         try:
             final_resp, questions = self._fetch_work_page(_session, _url, params, cancel_check)
         except PermissionError as e:
@@ -2331,6 +2355,8 @@ class Chaoxing:
         except (AttributeError, KeyError, ValueError, TypeError) as e:
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
+            if isinstance(_job, dict):
+                _job["_work_err"] = self._format_work_fetch_err(e)
             logger.error(
                 "章节测验页面解析异常（章节={}, jobid={}, {}: {}）",
                 chapter_desc,
@@ -2342,6 +2368,8 @@ class Chaoxing:
         except Exception as e:
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
+            if isinstance(_job, dict):
+                _job["_work_err"] = self._format_work_fetch_err(e)
             logger.error(
                 "章节测验请求失败（章节={}, jobid={}, {}: {}）",
                 chapter_desc,
@@ -2437,9 +2465,16 @@ class Chaoxing:
             reader.capture_baseline()
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
-        ok, failed_result = self._post_work_form(_session, questions)
+        ok, failed_result = self._post_work_form(_session, questions, job=_job)
         if not ok:
+            if isinstance(_job, dict):
+                if failed_result == StudyResult.ERROR:
+                    _job.setdefault("_work_err", "submit:error")
+                else:
+                    _job.pop("_work_err", None)
             return failed_result
+        if isinstance(_job, dict):
+            _job.pop("_work_err", None)
         if reader is not None:
             result = reader.check()
             _job["work_result"] = result

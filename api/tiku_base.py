@@ -21,7 +21,15 @@ from pathlib import Path
 from re import sub
 from typing import Callable, Optional
 
-from api.answer_check import FALSE_WORDS, TRUE_WORDS, check_answer, check_judgement, match_answer
+from api.answer_check import (
+    FALSE_WORDS,
+    TRUE_WORDS,
+    check_answer,
+    check_judgement,
+    match_answer,
+    option_with_text,
+    parse_options,
+)
 from api.logger import logger, truncated
 from api.ocr import ocr_image_to_text
 from api.privacy import redact, register_config
@@ -478,8 +486,13 @@ class Tiku:
             )
             return answer.strip()
         answer = self._query(q_info)
-        if isinstance(answer, str) and answer.strip() and answer.strip().lower() not in ("none", "null"):
+        if isinstance(answer, str) and answer.strip():
             answer = answer.strip()
+            if answer.lower() in ("none", "null"):
+                parsed_opts = parse_options(q_info.get("options")) if q_info.get("options") else []
+                if not (parsed_opts and option_with_text(answer, parsed_opts)):
+                    logger.error("从{}获取答案失败：{}", self.name, truncated(q_info["title"], limit=240))
+                    return None
             logger.info(
                 "从{}获取答案：{} -> {}",
                 self.name,
