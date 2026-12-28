@@ -29,12 +29,12 @@ export function CourseListToolbar({
   const overflowChipCount = Math.max(0, selectedCourseObjects.length - visibleSourceChips.length);
 
   return (
-    <div className="shrink-0 space-y-3 border-b border-outline-variant/50 px-4 pb-3.5 pt-4 sm:px-5">
+    <div className="min-w-0 shrink-0 space-y-3 border-b border-outline-variant/50 px-4 pb-3.5 pt-4 sm:px-5">
       {/* 顶部 6 枚 MD3 FilterChip 任务模式栏（移动端单行横滑） */}
       <div
         role="group"
         aria-label="执行功能"
-        className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible"
+        className="flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible"
       >
         {TASK_TYPE_ORDER.map((type) => (
           <FilterChip
@@ -132,7 +132,7 @@ export function CourseListToolbar({
       {!isLinkMode && selectedCourseObjects.length > 0 && (
         <div
           aria-label="已选课程摘要"
-          className="flex items-center gap-1.5 overflow-x-auto pt-0.5"
+          className="flex min-w-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-1 pt-0.5"
         >
           {visibleSourceChips.map((course) => (
             <SourceChip

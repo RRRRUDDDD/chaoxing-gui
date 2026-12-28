@@ -296,7 +296,7 @@ function CoursesPageContent({
   };
 
   return (
-    <div className={cn('flex w-full flex-col bg-surface-container text-on-surface', isDesktopDual ? 'h-full min-h-0 p-3 xl:p-4' : 'min-h-full p-2.5 pb-24')}>
+    <div className={cn('flex w-full min-w-0 flex-col bg-surface-container text-on-surface', isDesktopDual ? 'h-full min-h-0 p-3 xl:p-4' : 'min-h-full p-2.5 pb-24')}>
       {inRouter && <RouterNavBridge navRef={navRef} />}
 
       <header className="mb-3 flex shrink-0 items-center justify-between gap-3 px-1">
@@ -305,7 +305,7 @@ function CoursesPageContent({
         </h1>
       </header>
 
-      <div className={cn('flex min-h-0 flex-1 gap-3 xl:gap-4', isDesktopDual ? 'flex-row overflow-hidden' : 'flex-col')}>
+      <div className={cn('flex min-h-0 min-w-0 flex-1 gap-3 xl:gap-4', isDesktopDual ? 'flex-row overflow-hidden' : 'flex-col')}>
         <CourseListPanel
           courses={courses}
           selectedCourses={selectedCourses}

@@ -281,4 +281,29 @@ describe('CoursesPage (MD3 × NotebookLM)', () => {
     await screen.findByTestId('monitor-route');
     await waitFor(() => expect(useTaskStore.getState().taskId).toBe('existing-409'));
   });
+
+  it('keeps min-w-0 flex shrink constraints on CourseListPanel and selected SourceChip strip when many courses are selected', async () => {
+    const manyCourses = Array.from({ length: 10 }, (_, idx) => ({
+      courseId: String(200 + idx),
+      clazzId: String(900 + idx),
+      title: `长课程名称示例课程编号-${idx + 1}`,
+    }));
+    const selectedIds = manyCourses.slice(0, 8).map((c) => c.courseId);
+    setupBackend({
+      courses: manyCourses,
+      config: { selectedCoursesByAccount: { alice: selectedIds } },
+    });
+
+    renderCoursesRoute({ onStartStudy: vi.fn() });
+    await screen.findByRole('button', { name: /长课程名称示例课程编号-2/ });
+
+    const listSection = screen.getByRole('region', { name: '课程与模式选择' });
+    expect(listSection.className).toContain('min-w-0');
+    expect(listSection.className).toContain('flex-1');
+
+    const chipStrip = screen.getByLabelText('已选课程摘要');
+    expect(chipStrip.className).toContain('min-w-0');
+    expect(chipStrip.className).toContain('overflow-x-auto');
+    expect(screen.getByRole('complementary', { name: '任务配置面板' })).toBeTruthy();
+  });
 });

@@ -149,7 +149,7 @@ export function CourseListPanel({
     <section
       aria-label="课程与模式选择"
       className={cn(
-        'flex min-h-0 flex-1 flex-col rounded-[24px] bg-app-canvas text-on-surface',
+        'flex min-h-0 min-w-0 flex-1 flex-col rounded-[24px] bg-app-canvas text-on-surface',
         className,
       )}
     >
@@ -180,7 +180,7 @@ export function CourseListPanel({
       <div
         ref={listScrollRef}
         className={cn(
-          'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 sm:px-3.5',
+          'min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 sm:px-3.5',
           isLinkMode && 'opacity-55',
         )}
       >
@@ -253,9 +253,10 @@ export function CourseListPanel({
           >
             {virtualItems.map((virtualRow) => {
               const course = filteredCourses[virtualRow.index];
+              const rowKey = course.clazzId ? `${course.courseId}-${course.clazzId}` : `${course.courseId}-${virtualRow.index}`;
               return (
                 <div
-                  key={course.courseId}
+                  key={rowKey}
                   role="listitem"
                   style={{
                     position: 'absolute',
@@ -278,7 +279,7 @@ export function CourseListPanel({
         ) : (
           <ul aria-label="课程列表" className="space-y-1">
             {filteredCourses.map((course, index) => (
-              <li key={course.courseId}>
+              <li key={course.clazzId ? `${course.courseId}-${course.clazzId}` : `${course.courseId}-${index}`}>
                 <CourseRow
                   course={course}
                   selected={selectedCourseSet.has(course.courseId)}
