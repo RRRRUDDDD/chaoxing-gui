@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import api from '../../api/axios';
 import { aiApi } from '../../api/aiApi';
@@ -195,6 +196,7 @@ describe('SettingsPage (Unified Settings Center)', () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('switches across canonical sub-routes and hides desktop tab on Web while showing it in Tauri', async () => {
@@ -227,9 +229,14 @@ describe('SettingsPage (Unified Settings Center)', () => {
     renderSettings('/settings/engine');
     expect(await screen.findByTestId('dual-bank-card')).toBeTruthy();
 
+    const ocsAccordionTrigger = screen.getByRole('button', { name: /外部 OCS 题库协同/ });
+    expect(ocsAccordionTrigger.textContent).toContain('未配置');
+    fireEvent.click(ocsAccordionTrigger);
+
     fireEvent.change(screen.getByLabelText(/外部 OCS 题库配置/), {
       target: { value: 'https://example.com/ocs.json' },
     });
+    expect(ocsAccordionTrigger.textContent).toContain('订阅链接');
     fireEvent.click(screen.getByRole('switch', { name: '启用 AI 题库协同' }));
 
     const saveBar = await screen.findByTestId('unsaved-changes-bar');
@@ -261,7 +268,7 @@ describe('SettingsPage (Unified Settings Center)', () => {
     expect(within(card).getByTestId('local-ocs-remote-warning').textContent).toContain(
       '仅限本机桌面浏览器油猴脚本接入（监听 127.0.0.1）',
     );
-    expect(within(card).getByDisplayValue('http://127.0.0.1:3005/query')).toBeTruthy();
+    expect(await within(card).findByDisplayValue('http://127.0.0.1:3005/query')).toBeTruthy();
 
     fireEvent.click(within(card).getByRole('button', { name: /重新生成 Token/ }));
     const dialog = await screen.findByRole('dialog');
@@ -302,12 +309,18 @@ describe('SettingsPage (Unified Settings Center)', () => {
     renderSettings('/settings/engine');
     expect(await screen.findByTestId('ocs-and-submit-card')).toBeTruthy();
 
+    const ocsAccordionTrigger = screen.getByRole('button', { name: /外部 OCS 题库协同/ });
+    expect(ocsAccordionTrigger.textContent).toContain('未配置');
+    fireEvent.click(ocsAccordionTrigger);
+
     const ocsTextarea = screen.getByLabelText(/外部 OCS 题库配置/);
     fireEvent.change(ocsTextarea, { target: { value: '[{bad json' } });
     expect(screen.getByTestId('ocs-validation-hint').textContent).toContain('JSON 语法错误');
+    expect(ocsAccordionTrigger.textContent).toContain('JSON 格式错误');
 
     fireEvent.change(ocsTextarea, { target: { value: '[{"name":"demo","url":"https://a.com"}]' } });
     expect(screen.getByTestId('ocs-validation-hint').textContent).toContain('JSON 语法正确，共包含 1 条题库规则');
+    expect(ocsAccordionTrigger.textContent).toContain('已配置 1 条题库规则');
 
     vi.useFakeTimers();
     fireEvent.click(screen.getByRole('radio', { name: '自动提交' }));
@@ -431,6 +444,9 @@ describe('SettingsPage (Unified Settings Center)', () => {
       );
     });
 
+    await within(card).findByText('已停止');
+    expect(within(card).queryByDisplayValue('http://127.0.0.1:3005/query')).toBeNull();
+    expect(within(card).getByRole('switch')).toBeTruthy();
     expect(screen.queryByTestId('unsaved-changes-bar')).toBeNull();
     expect(useUiStore.getState().settingsDirtyDomains).toEqual({ chaoxing: false, ai: false });
   });
@@ -505,5 +521,163 @@ describe('SettingsPage (Unified Settings Center)', () => {
     } finally {
       globalThis.Request = OriginalRequest;
     }
+  });
+
+  it('reorders PipelineFlowBar stages live when switching priority options', async () => {
+    renderSettings('/settings/engine');
+    expect(await screen.findByTestId('dual-bank-card')).toBeTruthy();
+
+    const getStepLabels = () => {
+      const flowBar = screen.getByRole('list', { name: '当前查题链路' });
+      return within(flowBar).getAllByRole('listitem').map((item) => item.textContent);
+    };
+
+    // Default: local_ocs_ai
+    let steps = getStepLabels();
+    expect(steps[0]).toContain('L1 本地题库');
+    expect(steps[1]).toContain('L2 外部 OCS');
+    expect(steps[2]).toContain('L3 内置 AI');
+    expect(steps[2]).toContain('未启用');
+
+    // Enabling AI cooperation updates the AI pill status immediately
+    fireEvent.click(screen.getByRole('switch', { name: '启用 AI 题库协同' }));
+    steps = getStepLabels();
+    expect(steps[2]).toContain('1 模型就绪');
+
+    // Switch to local_ai_ocs
+    fireEvent.click(screen.getByRole('radio', { name: /本地 SQLite → 内置 AI → 外部 OCS/ }));
+    steps = getStepLabels();
+    expect(steps[0]).toContain('L1 本地题库');
+    expect(steps[1]).toContain('L2 内置 AI');
+    expect(steps[2]).toContain('L3 外部 OCS');
+
+    // Switch to local_ai_only
+    fireEvent.click(screen.getByRole('radio', { name: /仅本地 SQLite \+ 内置 AI/ }));
+    steps = getStepLabels();
+    expect(steps[0]).toContain('L1 本地题库');
+    expect(steps[1]).toContain('L2 内置 AI');
+    expect(steps[2]).toContain('外部 OCS');
+    expect(steps[2]).toContain('已跳过');
+
+    // Switch to ocs_only
+    fireEvent.click(screen.getByRole('radio', { name: /仅外部 OCS/ }));
+    steps = getStepLabels();
+    expect(steps[0]).toContain('L1 外部 OCS');
+    expect(steps[1]).toContain('L2 沉淀本地题库');
+    expect(steps[2]).toContain('内置 AI');
+    expect(steps[2]).toContain('不调用');
+  });
+
+  it('adds and removes basic answering models in RoleOverviewCard and disables add at 5 models', async () => {
+    const sixModelsConfig = makeAiConfig({ withKey: true });
+    sixModelsConfig.config.platforms[0].models = [1, 2, 3, 4, 5, 6].map((n) => ({
+      id: `deepseek/model-${n}`,
+      modelId: `model-${n}`,
+      displayName: `Model ${n}`,
+      platformId: 'deepseek',
+      enabled: true,
+      hasVision: n === 1,
+      enableThinking: false,
+      thinkingEffort: 'medium',
+      temperature: 0.2,
+      maxTokens: 4096,
+    }));
+    sixModelsConfig.config.selectedTextModels = ['deepseek/model-1'];
+    aiApi.getConfig.mockResolvedValue(sixModelsConfig);
+
+    renderSettings('/settings/models');
+    const roleCard = await screen.findByTestId('role-overview-card');
+    expect(roleCard.textContent).toContain('基础并发答题 (1/5)');
+
+    const addSelect = within(roleCard).getByLabelText('添加基础答题模型');
+    expect(addSelect.disabled).toBe(false);
+
+    // Add 4 more models to reach the 5-model limit
+    for (const n of [2, 3, 4, 5]) {
+      fireEvent.change(addSelect, { target: { value: `deepseek/model-${n}` } });
+    }
+
+    expect(roleCard.textContent).toContain('基础并发答题 (5/5)');
+    expect(addSelect.disabled).toBe(true);
+    expect(addSelect.textContent).toContain('已达上限 (5/5)');
+
+    // Remove Model 2 via its SourceChip remove button
+    fireEvent.click(within(roleCard).getByRole('button', { name: '移除 DeepSeek / Model 2' }));
+    expect(roleCard.textContent).toContain('基础并发答题 (4/5)');
+    expect(addSelect.disabled).toBe(false);
+    expect(within(roleCard).queryByRole('button', { name: '移除 DeepSeek / Model 2' })).toBeNull();
+  });
+
+  it('isolates per-tab dirty dots across models, engine, and preferences tabs', async () => {
+    renderSettings('/settings/models');
+    expect(await screen.findByTestId('role-overview-card')).toBeTruthy();
+
+    expect(screen.queryByTestId('tab-dirty-dot-models')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-engine')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-preferences')).toBeNull();
+
+    // 1. Editing a model setting lights ONLY the models dirty dot
+    fireEvent.change(screen.getByLabelText('汇总复核模型'), {
+      target: { value: 'deepseek/deepseek-flash' },
+    });
+    expect(screen.getByTestId('tab-dirty-dot-models')).toBeTruthy();
+    expect(screen.queryByTestId('tab-dirty-dot-engine')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-preferences')).toBeNull();
+
+    // 2. Editing an engine setting lights the engine dirty dot without touching preferences
+    const nav = screen.getByRole('navigation', { name: '设置分类导航' });
+    fireEvent.click(within(nav).getByRole('button', { name: /题库与查题引擎/ }));
+    expect(await screen.findByTestId('dual-bank-card')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('switch', { name: '新答案自动入库' }));
+    expect(screen.getByTestId('tab-dirty-dot-models')).toBeTruthy();
+    expect(screen.getByTestId('tab-dirty-dot-engine')).toBeTruthy();
+    expect(screen.queryByTestId('tab-dirty-dot-preferences')).toBeNull();
+
+    // 3. Reset clears all dots, then editing a preference lights ONLY preferences
+    const saveBar = await screen.findByTestId('unsaved-changes-bar');
+    fireEvent.click(within(saveBar).getByRole('button', { name: /还原/ }));
+    expect(screen.queryByTestId('tab-dirty-dot-models')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-engine')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-preferences')).toBeNull();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /偏好与通知/ }));
+    expect(await screen.findByTestId('notifications-card')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('通知渠道'), { target: { value: 'ServerChan' } });
+    expect(screen.queryByTestId('tab-dirty-dot-models')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-engine')).toBeNull();
+    expect(screen.getByTestId('tab-dirty-dot-preferences')).toBeTruthy();
+  });
+
+  it('emits toast.success on QuickSetupCard apply and transitions cleanly to configured state', async () => {
+    const toastSuccessSpy = vi.spyOn(toast, 'success').mockImplementation(() => {});
+    aiApi.getConfig.mockResolvedValue(makeAiConfig({ withKey: false }));
+    aiApi.testModel.mockResolvedValue({ ok: true, latencyMs: 128 });
+
+    renderSettings('/settings/models');
+    const quickCard = await screen.findByTestId('quick-setup-card');
+
+    fireEvent.change(within(quickCard).getByLabelText(/API Key/), {
+      target: { value: 'sk-quick-setup-123' },
+    });
+    fireEvent.click(within(quickCard).getByRole('button', { name: /一键测试并启用默认 4 角色/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('quick-setup-card')).toBeNull();
+    });
+
+    expect(aiApi.testModel).toHaveBeenCalledTimes(1);
+    expect(toastSuccessSpy).toHaveBeenCalledWith(
+      expect.stringContaining('连通成功 (128ms)'),
+    );
+    expect(toastSuccessSpy).toHaveBeenCalledWith(
+      expect.stringContaining('默认 4 角色'),
+    );
+
+    const detailPanel = screen.getByTestId('provider-detail-panel');
+    expect(within(detailPanel).getByDisplayValue('sk-quick-setup-123')).toBeTruthy();
+    expect(screen.getByTestId('role-overview-card').textContent).toContain('基础并发答题 (1/5)');
+    expect(await screen.findByTestId('unsaved-changes-bar')).toBeTruthy();
   });
 });
