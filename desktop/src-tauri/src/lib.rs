@@ -6,6 +6,7 @@ pub mod session_store;
 pub mod updater;
 pub mod window_close;
 pub mod windows_job;
+pub mod windows_system;
 
 use backend::BackendState;
 use serde::de::DeserializeOwned;

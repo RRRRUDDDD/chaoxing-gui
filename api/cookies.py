@@ -1,18 +1,195 @@
 # -*- coding: utf-8 -*-
+import enum
 import json
 import os
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from hashlib import sha256
 from http.cookiejar import Cookie
 from pathlib import Path
+from typing import Callable
 
 import requests
 from loguru import logger
 
 from api.config import GlobalConst as gc
 from api.paths import data_dir
+from api.privacy import redact
+
+
+DEFAULT_COOKIE_VERIFY_URL = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata"
+SSL_LOGIN_HINT = (
+    "无法建立到超星的加密连接（SSL/TLS 错误）。常见原因是代理、VPN、抓包工具，"
+    "或杀毒软件的“HTTPS 扫描 / 网页防护”拦截了连接，请关闭后再试；也请检查系统日期和时间是否正确。"
+)
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+_TLS_ERROR_MARKERS = ("tls", "ssl", "certificate", "handshake", "unknownissuer", "cert_")
+
+
+class CookieValidationStatus(str, enum.Enum):
+    """Distinct outcomes when verifying persisted cookies against Chaoxing."""
+
+    VALID = "valid"
+    EXPIRED = "expired"
+    NETWORK_ERROR = "network_error"
+    TLS_ERROR = "tls_error"
+    HTTP_ERROR = "http_error"
+
+
+@dataclass(frozen=True)
+class CookieValidationResult:
+    """Structured result distinguishing expired cookies from transient network/TLS failures."""
+
+    status: CookieValidationStatus
+    error: str = ""
+    status_code: int | None = None
+    response_text: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == CookieValidationStatus.VALID
+
+    @property
+    def expired(self) -> bool:
+        return self.status == CookieValidationStatus.EXPIRED
+
+    @property
+    def transient(self) -> bool:
+        return self.status in {
+            CookieValidationStatus.NETWORK_ERROR,
+            CookieValidationStatus.TLS_ERROR,
+            CookieValidationStatus.HTTP_ERROR,
+        }
+
+
+def is_tls_error(exc: BaseException | None) -> bool:
+    """Return True when an exception indicates an encrypted TLS/SSL handshake failure."""
+    if exc is None:
+        return False
+    if isinstance(exc, requests.exceptions.SSLError):
+        return True
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, requests.exceptions.SSLError):
+            return True
+        name = type(cur).__name__.lower()
+        if "ssl" in name or "tls" in name:
+            return True
+        text = str(cur).lower()
+        if any(marker in text for marker in _TLS_ERROR_MARKERS):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def classify_request_error(exc: BaseException) -> tuple[CookieValidationStatus, str]:
+    """Classify a request exception so offline/TLS issues are never misreported as expired cookies."""
+    if is_tls_error(exc):
+        return CookieValidationStatus.TLS_ERROR, SSL_LOGIN_HINT
+    if isinstance(
+        exc,
+        (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+            OSError,
+        ),
+    ):
+        return (
+            CookieValidationStatus.NETWORK_ERROR,
+            f"网络连接异常，无法校验登录状态，请检查网络后重试（{redact(exc)}）",
+        )
+    return (
+        CookieValidationStatus.HTTP_ERROR,
+        f"请求超星接口异常，请稍后重试（{redact(exc)}）",
+    )
+
+
+def _default_is_login_page(resp) -> bool:
+    url = str(getattr(resp, "url", "") or "").lower()
+    if "passport2.chaoxing.com" in url and ("login" in url or "fanyalogin" in url):
+        return True
+    text = str(getattr(resp, "text", "") or "").lower()
+    return (
+        "passport2.chaoxing.com/fanyalogin" in text
+        or "passport2.chaoxing.com/login" in text
+        or 'action="fanyalogin"' in text
+        or "action='fanyalogin'" in text
+    )
+
+
+def validate_cookie_session(
+    session: requests.Session,
+    *,
+    timeout: float = 8.0,
+    url: str = DEFAULT_COOKIE_VERIFY_URL,
+    is_login_page: Callable[[requests.Response], bool] | None = None,
+) -> CookieValidationResult:
+    """Validate session cookies while separating network/TLS errors from truly expired cookies."""
+    cookies = getattr(session, "cookies", None)
+    has_uid = False
+    if cookies is not None:
+        if isinstance(cookies, dict):
+            has_uid = bool(cookies.get("_uid") or cookies.get("UID"))
+        else:
+            has_uid = any(
+                getattr(cookie, "name", None) in {"_uid", "UID"} and getattr(cookie, "value", None)
+                for cookie in cookies
+            )
+    if not has_uid:
+        return CookieValidationResult(
+            status=CookieValidationStatus.EXPIRED,
+            error="cookies 已失效，请更新 cookies 或提供账号密码",
+        )
+
+    try:
+        resp = session.post(
+            url,
+            data={"courseType": 1, "courseFolderId": 0, "query": "", "superstarClass": 0},
+            timeout=timeout,
+        )
+    except requests.exceptions.RequestException as exc:
+        status, message = classify_request_error(exc)
+        logger.debug("Cookie validation transient failure ({}): {}", status.value, redact(exc))
+        return CookieValidationResult(status=status, error=message)
+
+    status_code = getattr(resp, "status_code", None)
+    if status_code in _TRANSIENT_HTTP_STATUSES:
+        return CookieValidationResult(
+            status=CookieValidationStatus.HTTP_ERROR,
+            status_code=status_code,
+            error=f"超星服务暂时不可用（HTTP {status_code}），请稍后重试",
+        )
+    if status_code in (401, 403):
+        return CookieValidationResult(
+            status=CookieValidationStatus.EXPIRED,
+            status_code=status_code,
+            error="cookies 已失效，请更新 cookies 或提供账号密码",
+        )
+    if status_code != 200:
+        return CookieValidationResult(
+            status=CookieValidationStatus.HTTP_ERROR,
+            status_code=status_code,
+            error=f"超星登录态校验返回异常状态码（HTTP {status_code}），请稍后重试",
+        )
+
+    login_detector = is_login_page or _default_is_login_page
+    if login_detector(resp):
+        return CookieValidationResult(
+            status=CookieValidationStatus.EXPIRED,
+            status_code=status_code,
+            error="cookies 已失效，请更新 cookies 或提供账号密码",
+        )
+
+    return CookieValidationResult(
+        status=CookieValidationStatus.VALID,
+        status_code=status_code,
+        response_text=str(getattr(resp, "text", "") or ""),
+    )
 
 
 cookie_lock = threading.RLock()

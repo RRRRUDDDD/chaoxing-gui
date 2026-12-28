@@ -750,7 +750,7 @@ mod p2_tests {
         }
         // Junction creation works without the symlink privilege on Windows.
         // Paths are passed as process-local environment values, never shell code.
-        let output = std::process::Command::new("powershell.exe")
+        let output = std::process::Command::new(crate::windows_system::system_exe("powershell"))
             .args([
                 "-NoProfile",
                 "-NonInteractive",

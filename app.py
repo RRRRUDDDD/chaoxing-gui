@@ -25,6 +25,7 @@ from typing import Dict
 
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
+import requests
 from werkzeug.exceptions import NotFound
 
 # 确定静态文件目录（支持便携版）
@@ -39,11 +40,12 @@ from api.agent_bridge import ChaoxingAgentBridge
 from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
 from api.answer import CacheDAO, Tiku
 from api.base import Account, Chaoxing, CookieSessionExpiredError
+from api.cookies import classify_request_error
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
 from api.notification import Notification
 from api.paths import data_dir
-from api.privacy import redact
+from api.privacy import build_diagnostic_report, redact, register_config
 from api.qr_login import QrLoginError, QrLoginManager
 from api.shutdown import shutdown_manager
 from api.task_state import TaskAlreadyRunning, TaskNotFound, TaskStore
@@ -76,7 +78,10 @@ def load_web_config() -> Dict:
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
                 data = json.load(config_file)
-                return data if isinstance(data, dict) else {}
+                if isinstance(data, dict):
+                    register_config(data)
+                    return data
+                return {}
         except FileNotFoundError:
             return {}
         except Exception as exc:
@@ -87,6 +92,7 @@ def load_web_config() -> Dict:
 def save_web_config(data: Dict) -> bool:
     """Atomically save configuration under the same lock used for merging."""
     with config_lock:
+        register_config(data)
         try:
             parent = os.path.dirname(CONFIG_FILE)
             if parent:
@@ -283,6 +289,10 @@ def create_app(
                 if display_name:
                     payload["display_name"] = display_name
                 return jsonify({"status": True, "msg": "登录成功", "data": payload})
+        except requests.exceptions.RequestException as exc:
+            _, message = classify_request_error(exc)
+            logger.warning(f"登录网络/TLS异常: {redact(exc)}")
+            return jsonify({"status": False, "msg": message}), 502
         except Exception as exc:
             logger.error(f"登录错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
@@ -342,6 +352,10 @@ def create_app(
                 return jsonify({"status": True, "data": chaoxing.get_course_list()})
         except CookieSessionExpiredError as exc:
             return jsonify({"status": False, "msg": redact(exc)}), 401
+        except requests.exceptions.RequestException as exc:
+            _, message = classify_request_error(exc)
+            logger.warning(f"获取课程列表网络/TLS异常: {redact(exc)}")
+            return jsonify({"status": False, "msg": message}), 502
         except Exception as exc:
             logger.error(f"获取课程列表错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
@@ -574,6 +588,20 @@ def create_app(
             return jsonify({"status": True, **task_store.read_logs(task_id, after)})
         except KeyError:
             return jsonify({"status": False, "msg": "任务日志不存在或已过期"}), 404
+
+    @flask_app.route("/api/diagnostics/report", methods=["GET"])
+    def diagnostics_report():
+        """返回已脱敏的诊断报告（可直接用于 GitHub Issue 反馈）。"""
+        raw_include_logs = str(request.args.get("include_logs", "true")).strip().lower()
+        include_logs = raw_include_logs not in {"0", "false", "no", "off"}
+        description = str(request.args.get("description", ""))[:2000]
+        report = build_diagnostic_report(
+            data_dir=DATA_DIR,
+            config=load_web_config(),
+            description=description,
+            include_logs=include_logs,
+        )
+        return jsonify({"status": True, "data": report})
 
     @flask_app.route("/api/health", methods=["GET"])
     def health():

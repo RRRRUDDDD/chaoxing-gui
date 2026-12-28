@@ -17,3 +17,5 @@ class GlobalConst:
     }
 
     THRESHOLD = 1
+    # 默认串行播放视频/音频/直播，避免超星多端并发上报导致进度回退（upstream #588/#641）
+    PARALLEL_MEDIA = False

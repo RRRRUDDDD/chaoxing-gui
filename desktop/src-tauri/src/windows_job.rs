@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn drop_job_reaps_process_tree() {
         let job = Job::create().expect("create job");
-        let mut child = std::process::Command::new("cmd")
+        let mut child = std::process::Command::new(crate::windows_system::system_exe("cmd"))
             .args([
                 "/c",
                 "start /wait /min cmd /c ping -n 60 127.0.0.1 > nul & ping -n 60 127.0.0.1 > nul",
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn terminate_is_idempotent_and_reaps() {
         let job = Job::create().expect("create job");
-        let mut child = std::process::Command::new("cmd")
+        let mut child = std::process::Command::new(crate::windows_system::system_exe("cmd"))
             .args(["/c", "ping -n 60 127.0.0.1 > nul"])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
@@ -177,7 +177,7 @@ mod unix_tests {
     #[test]
     fn drop_job_reaps_process_group() {
         let job = Job::create().expect("create job");
-        let mut child = std::process::Command::new("sh")
+        let mut child = std::process::Command::new("sh") // Unix: PATH only
             .args(["-c", "sleep 60 & wait"])
             .process_group(0)
             .spawn()
@@ -193,7 +193,7 @@ mod unix_tests {
     #[test]
     fn terminate_is_idempotent_and_reaps() {
         let job = Job::create().expect("create job");
-        let mut child = std::process::Command::new("sh")
+        let mut child = std::process::Command::new("sh") // Unix: PATH only
             .args(["-c", "sleep 60"])
             .process_group(0)
             .spawn()

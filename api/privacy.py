@@ -2,8 +2,14 @@
 
 from collections import OrderedDict
 from collections.abc import Mapping
+import json
+import os
+from pathlib import Path
+import platform
 import re
+import sys
 import threading
+from typing import Any
 from urllib.parse import urlsplit
 
 _SECRETS_LIMIT = 512
@@ -19,6 +25,32 @@ _sorted_secrets_cache: tuple[str, ...] = ()
 _sorted_secrets_sig: tuple | None = None
 _lock = threading.RLock()
 _ACCOUNT_CREDENTIAL_KEYS = frozenset({'username', 'account', 'password', 'passwd', 'pwd'})
+_PLACEHOLDER_SECRETS = frozenset({
+    'xxx',
+    'xxxx',
+    'xxxxxx',
+    'none',
+    'null',
+    'true',
+    'false',
+    'undefined',
+    'placeholder',
+    'your_api_key',
+    'your-api-key',
+})
+_EXTRA_CONFIG_SECRET_KEYS = frozenset({
+    'url',
+    'subscription',
+    'push_url',
+    'webhook_url',
+    'proxy',
+    'http_proxy',
+    'https_proxy',
+    'siliconflow_key',
+    'go_authorization',
+})
+DIAGNOSTIC_LOG_LINES = 40
+_LOG_PROBLEM_LEVELS = frozenset({'WARNING', 'ERROR', 'CRITICAL'})
 _HYPHENATED_SECRET_SEGMENT = (
     r'(?:[a-z0-9]*authorization|[a-z0-9]*auth(?!or\b)[a-z0-9]*|'
     r'(?:api|access|auth|secret|client|private|signing|app|master|subscription|sub|gateway|proxy)?key|'
@@ -122,15 +154,29 @@ def _get_sorted_secrets() -> tuple[str, ...]:
 
 def register_secret(value, *, persistent: bool = False):
     global _secrets_version
-    if isinstance(value, (str, int)) and len(str(value)) >= 4:
-        text = str(value)
-        with _lock:
-            if persistent and _use_account_pool():
-                _pool_put_lru(_account_secrets, text, _ACCOUNT_SECRETS_LIMIT)
-            else:
-                _pool_put_lru(_secrets, text, _SECRETS_LIMIT)
-            _secrets_version += 1
-            _rebuild_sorted_cache_locked()
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return
+    text = str(value).strip()
+    if len(text) < 4 or text.lower() in _PLACEHOLDER_SECRETS:
+        return
+    with _lock:
+        if persistent and _use_account_pool():
+            _pool_put_lru(_account_secrets, text, _ACCOUNT_SECRETS_LIMIT)
+        else:
+            _pool_put_lru(_secrets, text, _SECRETS_LIMIT)
+        _secrets_version += 1
+        _rebuild_sorted_cache_locked()
+
+
+def clear_secrets() -> None:
+    """Clear all dynamically registered secrets (primarily for test isolation)."""
+    global _secrets_version, _sorted_secrets_cache, _sorted_secrets_sig
+    with _lock:
+        _secrets.clear()
+        _account_secrets.clear()
+        _secrets_version += 1
+        _sorted_secrets_cache = ()
+        _sorted_secrets_sig = None
 
 
 def register_account_secret(value):
@@ -179,7 +225,7 @@ def register_config(config):
         for key, value in config.items():
             key_str = str(key)
             key_lower = key_str.lower()
-            if _SENSITIVE.fullmatch(key_str):
+            if _SENSITIVE.fullmatch(key_str) or key_lower.endswith(('_api_key', '_apikey', '_secret', '_authorization')):
                 if key_lower in _ACCOUNT_CREDENTIAL_KEYS:
                     register_account_secret(value)
                 else:
@@ -187,8 +233,29 @@ def register_config(config):
                 if key_lower == 'tokens' and isinstance(value, str):
                     for token in _TOKEN_SPLIT_RE.split(value):
                         register_secret(token)
-            elif key_lower in {'url', 'subscription'}:
-                register_secret(value)
+            elif key_lower in _EXTRA_CONFIG_SECRET_KEYS:
+                if isinstance(value, str) and ',' in value and key_lower in {'siliconflow_key', 'go_authorization'}:
+                    for part in value.split(','):
+                        register_secret(part)
+                else:
+                    register_secret(value)
+                    if isinstance(value, str) and '://' in value:
+                        try:
+                            parsed_url = urlsplit(value.strip())
+                        except ValueError:
+                            parsed_url = None
+                        if parsed_url is not None:
+                            if parsed_url.password:
+                                register_secret(parsed_url.password)
+                            if parsed_url.username:
+                                register_secret(parsed_url.username)
+            elif key_lower == 'backup_providers' and isinstance(value, str):
+                try:
+                    parsed = json.loads(value)
+                except ValueError:
+                    parsed = None
+                if parsed is not None:
+                    register_config(parsed)
             register_config(value)
     elif isinstance(config, (list, tuple)):
         for item in config:
@@ -256,3 +323,172 @@ def patch_record(record):
         detail = f'{exc.type.__name__}: {exc.value}'
         record['message'] += '\n' + redact('\n'.join(frames[-20:] + [detail]))
         record['exception'] = None
+
+
+def diagnostic_title(description: str = '') -> str:
+    """Derive a concise GitHub issue title (<= 40 chars) from user description."""
+    for line in str(description or '').splitlines():
+        cleaned = redact(line.strip())
+        if cleaned:
+            if len(cleaned) > 40:
+                return cleaned[:40] + '…'
+            return cleaned
+    return '问题反馈'
+
+
+def read_app_version() -> str:
+    """Read application version from pyproject.toml when available."""
+    pyproject = Path(__file__).resolve().parents[1] / 'pyproject.toml'
+    try:
+        text = pyproject.read_text(encoding='utf-8')
+    except OSError:
+        return 'unknown'
+    match = re.search(r'(?m)^version\s*=\s*["\']([^"\']+)["\']', text)
+    return match.group(1).strip() if match else 'unknown'
+
+
+def _log_files(log_dir: Path) -> list[Path]:
+    if not log_dir.exists() or not log_dir.is_dir():
+        return []
+    files: list[Path] = []
+    try:
+        for entry in log_dir.iterdir():
+            if entry.is_file() and entry.name.startswith('chaoxing') and entry.name.endswith('.log'):
+                files.append(entry)
+    except OSError:
+        return []
+    return files
+
+
+def collect_recent_log_problems(
+    log_dir: str | os.PathLike[str] | None,
+    *,
+    max_lines: int = DIAGNOSTIC_LOG_LINES,
+) -> list[str] | None:
+    """Return the last `max_lines` WARNING/ERROR/CRITICAL lines from the newest run log, re-redacted.
+
+    Returns `None` when no log file exists yet.
+    """
+    if not log_dir or max_lines <= 0:
+        return None
+    files = _log_files(Path(log_dir))
+    if not files:
+        return None
+    newest = max(files, key=lambda p: p.stat().st_mtime if p.exists() else 0.0)
+    try:
+        raw = newest.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+
+    problems: list[str] = []
+    for line in raw.splitlines():
+        parts = line.split(' | ', 2)
+        if len(parts) != 3:
+            continue
+        when, level, rest = parts[0].strip(), parts[1].strip().upper(), parts[2]
+        if level not in _LOG_PROBLEM_LEVELS:
+            continue
+        time_part = when.split(' ')[1] if ' ' in when else when
+        time_part = time_part.split('.')[0]
+        message = rest.split(' - ', 1)[1] if ' - ' in rest else rest
+        problems.append(f'{time_part} {level} {redact(message.strip())}')
+    if len(problems) > max_lines:
+        problems = problems[-max_lines:]
+    return problems
+
+
+def summarize_safe_config(config: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Extract a strictly whitelisted, non-sensitive operational config summary."""
+    if not isinstance(config, Mapping):
+        return {}
+    settings = config.get('settings') if isinstance(config.get('settings'), Mapping) else config
+    common = settings.get('common') if isinstance(settings.get('common'), Mapping) else settings
+    tiku = settings.get('tiku_config') if isinstance(settings.get('tiku_config'), Mapping) else (
+        settings.get('tiku') if isinstance(settings.get('tiku'), Mapping) else {}
+    )
+    notify = settings.get('notification_config') if isinstance(settings.get('notification_config'), Mapping) else (
+        settings.get('notification') if isinstance(settings.get('notification'), Mapping) else {}
+    )
+
+    summary: dict[str, Any] = {}
+    for key in ('speed', 'jobs', 'notopen_action', 'retry_interval', 'parallel_media', 'use_cookies'):
+        if key in common and common[key] is not None:
+            summary[key] = common[key]
+    tiku_safe: dict[str, Any] = {}
+    for key in ('provider', 'submit', 'submit_mode', 'cover_rate', 'delay', 'priority'):
+        if key in tiku and tiku[key] is not None and tiku[key] != '':
+            tiku_safe[key] = tiku[key]
+    if tiku_safe:
+        summary['tiku'] = tiku_safe
+    notify_provider = notify.get('provider')
+    if notify_provider:
+        summary['notification_provider'] = str(notify_provider)
+    return summary
+
+
+def build_diagnostic_report(
+    *,
+    data_dir: str | os.PathLike[str] | None = None,
+    config: Mapping[str, Any] | None = None,
+    description: str = '',
+    version: str | None = None,
+    include_logs: bool = True,
+    max_log_lines: int = DIAGNOSTIC_LOG_LINES,
+) -> dict[str, Any]:
+    """Generate a sanitized, GitHub-issue-ready diagnostic report."""
+    app_version = version or read_app_version()
+    os_info = f'{platform.system()} {platform.release()} ({platform.machine() or sys.platform})'.strip()
+    python_version = platform.python_version()
+    safe_cfg = summarize_safe_config(config)
+    problems = collect_recent_log_problems(data_dir, max_lines=max_log_lines) if include_logs else None
+    clean_desc = redact(str(description or '').strip())
+
+    lines: list[str] = [
+        '### 问题描述',
+        '',
+        clean_desc or '（请描述遇到的问题、触发步骤以及预期行为）',
+        '',
+        '### 运行环境',
+        '',
+        f'- 应用版本：{app_version}',
+        f'- 操作系统：{os_info}',
+        f'- Python 版本：{python_version}',
+        '',
+        '### 非敏感配置摘要',
+        '',
+    ]
+    if safe_cfg:
+        for key, value in safe_cfg.items():
+            if isinstance(value, Mapping):
+                rendered = ', '.join(f'{k}={v}' for k, v in value.items())
+                lines.append(f'- {key}: {rendered}')
+            else:
+                lines.append(f'- {key}: {value}')
+    else:
+        lines.append('- （使用默认配置）')
+
+    if include_logs:
+        lines.extend(['', f'### 最近 {max_log_lines} 条警告与错误日志', ''])
+        if problems is None:
+            lines.append('（尚未生成运行日志）')
+        elif not problems:
+            lines.append('（最近一次运行没有警告或错误）')
+        else:
+            lines.append('```text')
+            lines.extend(problems)
+            lines.append('```')
+
+    lines.extend(['', '（已自动脱敏：不包含账号、密码、Cookie、API Key、代理或推送地址。）'])
+    markdown = redact('\n'.join(lines))
+    return {
+        'title': diagnostic_title(description),
+        'markdown': markdown,
+        'environment': {
+            'version': app_version,
+            'os': os_info,
+            'python': python_version,
+        },
+        'config_summary': safe_cfg,
+        'recent_problems': problems if problems is not None else [],
+        'has_log_file': problems is not None,
+    }

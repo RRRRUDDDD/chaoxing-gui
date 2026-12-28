@@ -4,6 +4,7 @@ import functools
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
+from http.cookiejar import Cookie
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -16,6 +17,48 @@ from api.privacy import register_secret
 
 HTTP_TIMEOUT = (5, 15)
 _current_manager = ContextVar('chaoxing_session_manager', default=None)
+
+
+def _clone_cookie(cookie: Cookie) -> Cookie:
+    """Clone an http.cookiejar.Cookie preserving session cookies (expires=None, discard=True)."""
+    domain = cookie.domain or '.chaoxing.com'
+    domain_specified = bool(cookie.domain_specified) if cookie.domain else True
+    domain_initial_dot = bool(cookie.domain_initial_dot) if cookie.domain else domain.startswith('.')
+    path = cookie.path or '/'
+    path_specified = bool(cookie.path_specified) if cookie.path else True
+    return Cookie(
+        version=cookie.version,
+        name=cookie.name,
+        value=cookie.value,
+        port=cookie.port,
+        port_specified=cookie.port_specified,
+        domain=domain,
+        domain_specified=domain_specified,
+        domain_initial_dot=domain_initial_dot,
+        path=path,
+        path_specified=path_specified,
+        secure=cookie.secure,
+        expires=cookie.expires,
+        discard=cookie.discard,
+        comment=cookie.comment,
+        comment_url=cookie.comment_url,
+        rest=dict(getattr(cookie, '_rest', {}) or {}),
+        rfc2109=cookie.rfc2109,
+    )
+
+
+def copy_cookie_jar(cookies) -> requests.cookies.RequestsCookieJar:
+    """Copy cookies into a fresh jar while keeping session cookies without expiry dates."""
+    jar = requests.cookies.RequestsCookieJar()
+    if isinstance(cookies, requests.cookies.RequestsCookieJar):
+        for cookie in cookies:
+            jar.set_cookie(_clone_cookie(cookie))
+    elif cookies:
+        # Older cookie files stored only names/values. Limit those to the
+        # trusted service instead of creating hostless cookies.
+        for name, value in cookies.items():
+            jar.set(name, value, domain='.chaoxing.com', path='/')
+    return jar
 
 
 class SessionManager:
@@ -75,14 +118,7 @@ class SessionManager:
             if self._closed:
                 raise RuntimeError('HTTP session manager is closed')
             # Publish a copy, never the jar being mutated by a live request.
-            self._cookies = requests.cookies.RequestsCookieJar()
-            if isinstance(cookies, requests.cookies.RequestsCookieJar):
-                self._cookies.update(cookies)
-            else:
-                # Older cookie files stored only names/values. Limit those to the
-                # trusted service instead of creating hostless cookies.
-                for name, value in cookies.items():
-                    self._cookies.set(name, value, domain='.chaoxing.com', path='/')
+            self._cookies = copy_cookie_jar(cookies)
             self._revision += 1
 
     def update_cookies(self):
@@ -126,6 +162,37 @@ class SessionManager:
             session.close()
         return len(sessions_to_close)
 
+    def reset_connections(self) -> int:
+        """Drop stale/dead pooled connections after network recovery while preserving cookies.
+
+        Preserves all in-memory cookies — including session cookies with no expiry date
+        (`expires=None`) — and forces every thread to open fresh connection pools on next use.
+        """
+        with self._lock:
+            if self._closed:
+                return 0
+            preserved = copy_cookie_jar(self._cookies)
+            current_session = getattr(self._local, 'session', None)
+            ordered_sessions = [
+                session for session in self._sessions if session is not current_session
+            ]
+            if current_session is not None and current_session in self._sessions:
+                ordered_sessions.append(current_session)
+            for session in ordered_sessions:
+                for cookie in session.cookies:
+                    preserved.set_cookie(_clone_cookie(cookie))
+            self._cookies = preserved
+            self._revision += 1
+            sessions_to_close = tuple(self._sessions)
+            self._sessions.clear()
+            self._thread_sessions.clear()
+            self._local.session = None
+            for session in sessions_to_close:
+                session._sm_closed = True
+        for session in sessions_to_close:
+            session.close()
+        return len(sessions_to_close)
+
     def close(self):
         # Owners call this after joining their workers, not during live requests.
         with self._lock:
@@ -146,3 +213,9 @@ def get_current_session():
     """Borrow the current account's thread session; the manager owns its lifetime."""
     manager = _current_manager.get()
     return manager.get_session() if manager is not None else None
+
+
+def reset_current_connections() -> int:
+    """Drop stale pooled connections on the current context's SessionManager, keeping cookies."""
+    manager = _current_manager.get()
+    return manager.reset_connections() if manager is not None else 0

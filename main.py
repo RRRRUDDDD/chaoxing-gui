@@ -14,13 +14,14 @@ from api.exceptions import InputFormatError, LoginError
 from api.faceqr import poll_face_status
 from api.logger import logger, set_console_level
 from api.notification import Notification
-from api.privacy import redact
+from api.privacy import redact, register_config
 from api.study_runner import (
     ChapterResult as ChapterResult,
     ChapterTask as ChapterTask,
     CourseResult as CourseResult,
     JobProcessor as JobProcessor,
     filter_courses as filter_courses,
+    format_completion_summary as format_completion_summary,
     init_chaoxing as init_chaoxing,
     process_chapter as process_chapter,
     process_course as process_course,
@@ -74,6 +75,12 @@ def parse_args():
     parser.add_argument(
         "--retry-interval", type=float, default=1.0, help="重试等待时间, 单位秒 (默认1.0)"
     )
+    parser.add_argument(
+        "--parallel-media",
+        action="store_true",
+        default=False,
+        help="允许同时播放多个视频/音频/直播任务（默认串行播放，避免超星进度回退）",
+    )
 
     # 在解析之前捕获 -h 的行为
     if len(sys.argv) == 2 and sys.argv[1] in {"-h", "--help"}:
@@ -124,6 +131,10 @@ def load_config_from_file(config_path):
             common_config["retry_interval"] = 1.0
         if "use_cookies" in common_config:
             common_config["use_cookies"] = str_to_bool(common_config["use_cookies"])
+        if "parallel_media" in common_config:
+            common_config["parallel_media"] = str_to_bool(common_config["parallel_media"])
+        else:
+            common_config["parallel_media"] = False
         if "username" in common_config and common_config["username"] is not None:
             common_config["username"] = common_config["username"].strip()
         if "password" in common_config and common_config["password"] is not None:
@@ -155,6 +166,7 @@ def build_config_from_args(args):
         "jobs": args.jobs,
         "notopen_action": args.notopen_action if args.notopen_action else "retry",
         "retry_interval": args.retry_interval if args.retry_interval is not None else 1.0,
+        "parallel_media": bool(getattr(args, "parallel_media", False)),
     }
     return common_config, {}, {}
 
@@ -224,11 +236,17 @@ def main():
     try:
         # 初始化配置
         common_config, tiku_config, notification_config = init_config()
+        register_config(common_config)
+        register_config(tiku_config)
+        register_config(notification_config)
 
         # 强制播放按照配置文件调节
         common_config["speed"] = min(2.0, max(1.0, common_config.get("speed", 1.0)))
         common_config["notopen_action"] = common_config.get("notopen_action", "retry")
+        common_config.setdefault("parallel_media", False)
         common_config.setdefault("face_verify_handler", wait_for_face_verification)
+        if not common_config.get("parallel_media", False) and int(common_config.get("jobs", 4)) > 1:
+            logger.info("视频/音频/直播任务默认串行播放（避免超星进度回退），测验与文档任务照常并行")
 
         # 初始化超星实例
         chaoxing = init_chaoxing(common_config, tiku_config)
@@ -253,17 +271,21 @@ def main():
         # 开始学习
         logger.info(f"课程列表过滤完毕, 当前课程任务数量: {len(course_task)}")
         results = [process_course(chaoxing, course, common_config) for course in course_task]
+        summary = format_completion_summary(list(zip(course_task, results)))
+        if summary:
+            logger.info(summary)
+        summary_tail = f"\n{summary}" if summary else ""
         failed = sum(len(result.failed) for result in results)
         skipped = sum(len(result.skipped) for result in results)
         unconfirmed = sum(not result.verification or result.verification.get("status") != "confirmed" for result in results)
         if failed or skipped or unconfirmed:
             message = f"课程处理结束：{failed} 个章节失败，{skipped} 个章节跳过，{unconfirmed} 门课程平台完成状态未确认"
             logger.warning(message)
-            notification.send(f"chaoxing : {message}")
+            notification.send(f"chaoxing : {message}{summary_tail}")
             return 1
 
         logger.info("所有课程学习任务已完成")
-        notification.send("chaoxing : 所有课程学习任务已完成")
+        notification.send(f"chaoxing : 所有课程学习任务已完成{summary_tail}")
         return 0
 
     except SystemExit as e:
