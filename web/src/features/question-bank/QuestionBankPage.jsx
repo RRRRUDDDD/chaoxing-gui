@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, ChevronDown, Database, FolderOpen, Loader2, Plus, Upload } from 'lucide-react';
 import { Button, EmptyState, FilterChip, ResponsiveSheet } from '../../components/ui';
+import { cn } from '../../lib/utils';
 import { useUiStore } from '../../stores';
 import { CorrectionTriageView } from './CorrectionTriageView';
 import { FolderTree } from './FolderTree';
@@ -27,6 +28,9 @@ function RouterBridge({ navRef, onRouteState }) {
 }
 
 export function QuestionBankPage({
+  embedded = false,
+  workspaceStats,
+  onSwitchTab,
   intent,
   pendingCount: externalPendingCount,
   onStatsChanged,
@@ -39,13 +43,14 @@ export function QuestionBankPage({
   const openCopilot = useUiStore((s) => s.openCopilot);
   const [mobileFolderSheetOpen, setMobileFolderSheetOpen] = useState(false);
 
-  const bank = useQuestionBankState({ intent, externalPendingCount, onStatsChanged, onToast });
+  const bank = useQuestionBankState({ intent, externalPendingCount, workspaceStats, onStatsChanged, onToast });
   const allSelected =
     bank.visibleQuestions.length > 0 && bank.selectedIds.length === bank.visibleQuestions.length;
 
-  const goRoute = (path, state, legacyTab) => {
-    if (navRef.current) navRef.current(path, { state });
-    else onNavigate?.(legacyTab, state);
+  const switchCompanionTab = (tab, state, legacyTab) => {
+    if (onSwitchTab) onSwitchTab(tab, state);
+    else if (navRef.current) navRef.current(`/companion/${tab}`, { state });
+    else onNavigate?.(legacyTab || tab, state);
   };
 
   const askTutor = ({ id, type = 'question', label, prompt }) => {
@@ -78,7 +83,7 @@ export function QuestionBankPage({
   };
 
   return (
-    <div className="space-y-4 pb-20">
+    <div className={cn('space-y-4', embedded ? 'pb-16' : 'pb-20')}>
       {inRouter && <RouterBridge navRef={navRef} onRouteState={bank.applyRouteState} />}
 
       {bank.errorMsg && (
@@ -126,11 +131,11 @@ export function QuestionBankPage({
         />
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-          <aside className="hidden w-[250px] shrink-0 rounded-[20px] bg-surface-container-low p-3.5 lg:sticky lg:top-0 lg:block">
+          <aside className="hidden w-[240px] shrink-0 rounded-[16px] bg-app-card-tonal p-3 lg:sticky lg:top-0 lg:block">
             <FolderTree {...folderTreeProps} />
           </aside>
 
-          <section className="min-w-0 flex-1 space-y-4 rounded-[24px] bg-app-canvas p-4 sm:p-5">
+          <section className="min-w-0 flex-1 space-y-3.5">
             <QuestionBankToolbar
               keywordInput={bank.keywordInput}
               onKeywordInputChange={bank.setKeywordInput}
@@ -145,6 +150,8 @@ export function QuestionBankPage({
               onDifficultyFilterChange={bank.setDifficultyFilter}
               importanceFilter={bank.importanceFilter}
               onImportanceFilterChange={bank.setImportanceFilter}
+              activeFilterCount={bank.activeFilterCount}
+              onResetFilters={bank.resetFilters}
               activeFolderId={bank.activeFolderId}
               activeFolderLabel={bank.activeFolderLabel}
               total={bank.total}
@@ -156,33 +163,35 @@ export function QuestionBankPage({
               onAddQuestion={() => bank.setEditing(emptyQuestionForm(bank.activeFolderId >= 0 ? bank.activeFolderId : 0))}
               onOpenImport={() => bank.setShowImport(true)}
               onOpenTriage={() => { void bank.loadPendingSummary(); bank.setTriageOpen(true); }}
-              onPracticeFolder={() => goRoute('/practice', { folderId: bank.activeFolderId >= 0 ? bank.activeFolderId : -1, mode: bank.activeFolderId === -2 ? 'wrong' : 'smart' }, 'practice')}
-              onGenerateGraph={() => goRoute('/graph', { openGenerate: true, folderId: bank.activeFolderId, folderName: bank.activeFolderLabel }, 'study')}
+              onPracticeFolder={() => switchCompanionTab('practice', { folderId: bank.activeFolderId >= 0 ? bank.activeFolderId : -1, mode: bank.activeFolderId === -2 ? 'wrong' : 'smart' }, 'practice')}
+              onGenerateGraph={() => switchCompanionTab('graph', { openGenerate: true, folderId: bank.activeFolderId, folderName: bank.activeFolderLabel }, 'study')}
             />
 
             {bank.loading ? (
-              <div className="flex items-center justify-center py-16 text-xs text-on-surface-variant">
+              <div className="flex items-center justify-center rounded-[16px] bg-app-card-tonal py-16 text-xs text-on-surface-variant">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-primary" aria-hidden="true" />
                 正在加载题库...
               </div>
             ) : bank.visibleQuestions.length === 0 ? (
-              <EmptyState
-                icon={Database}
-                title="当前条件下暂无题目"
-                description="自动刷课查到的新题会自动沉淀到这里；你也可以手动新增或批量导入题目。"
-                action={(
-                  <Button size="sm" onClick={() => bank.setEditing(emptyQuestionForm(bank.activeFolderId >= 0 ? bank.activeFolderId : 0))}>
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    新增题目
-                  </Button>
-                )}
-                secondaryAction={(
-                  <Button size="sm" variant="tonal" onClick={() => bank.setShowImport(true)}>
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    导入题库
-                  </Button>
-                )}
-              />
+              <div className="rounded-[16px] bg-app-card-tonal">
+                <EmptyState
+                  icon={Database}
+                  title="当前条件下暂无题目"
+                  description="自动刷课查到的新题会自动沉淀到这里；你也可以手动新增或批量导入题目。"
+                  action={(
+                    <Button size="sm" onClick={() => bank.setEditing(emptyQuestionForm(bank.activeFolderId >= 0 ? bank.activeFolderId : 0))}>
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      新增题目
+                    </Button>
+                  )}
+                  secondaryAction={(
+                    <Button size="sm" variant="tonal" onClick={() => bank.setShowImport(true)}>
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      导入题库
+                    </Button>
+                  )}
+                />
+              </div>
             ) : (
               <div className="space-y-3">
                 {bank.visibleQuestions.map((q) => (

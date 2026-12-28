@@ -101,7 +101,7 @@ function TriageQuestionCard({
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-surface-container-low px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] bg-app-card-tonal px-4 py-2.5">
         <div className="flex items-center gap-3">
           <Button type="button" size="sm" variant="text" onClick={onExit}>
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -120,7 +120,7 @@ function TriageQuestionCard({
 
       <Progress value={progressValue} ariaLabel="逐题核对进度" size="sm" />
 
-      <article className="space-y-5 rounded-[24px] bg-app-canvas p-5 shadow-md-1 sm:p-6">
+      <article className="space-y-5 rounded-[16px] bg-app-card-tonal p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="primary">{getQuestionTypeLabel(current.questionType)}</Badge>
@@ -148,12 +148,12 @@ function TriageQuestionCard({
         </p>
 
         {optionLines.length > 0 && (
-          <div className="selectable-content grid gap-1.5 rounded-[16px] bg-surface-container-low p-3.5 text-sm text-on-surface-variant sm:grid-cols-2">
+          <div className="selectable-content grid gap-1.5 rounded-[12px] bg-app-canvas p-3.5 text-sm text-on-surface-variant sm:grid-cols-2">
             {optionLines.map((line, idx) => <p key={idx} className="leading-relaxed">{line}</p>)}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] bg-warning-container/70 px-4 py-3 text-sm text-on-warning-container">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-warning-container/70 px-4 py-3 text-sm text-on-warning-container">
           <div className="min-w-0">
             <span className="mr-2 text-xs font-semibold">当前旧答案</span>
             <span className="selectable-content font-medium">{current.answer || '（空）'}</span>
@@ -171,7 +171,7 @@ function TriageQuestionCard({
         )}
 
         {suggestion && (
-          <div className="space-y-3 rounded-[16px] bg-surface-container-low p-4">
+          <div className="space-y-3 rounded-[12px] bg-app-canvas p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-primary">AI 复核建议</span>
@@ -239,7 +239,7 @@ export function CorrectionTriageView({ questions = [], onResolved, onExit, onAsk
 
   if (!current) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-[24px] bg-app-canvas px-6 py-16 text-center">
+      <div className="flex flex-col items-center justify-center rounded-[16px] bg-app-card-tonal px-6 py-16 text-center">
         <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-[16px] bg-tertiary-container text-on-tertiary-container">
           <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
         </div>

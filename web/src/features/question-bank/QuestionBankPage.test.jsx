@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
 import { AppProviders } from '../../app/providers';
@@ -24,6 +24,11 @@ vi.mock('../../api/aiApi', () => ({
     runQuery: vi.fn(),
   },
 }));
+
+function RouteEcho({ testId }) {
+  const location = useLocation();
+  return <div data-testid={testId}>{JSON.stringify(location.state)}</div>;
+}
 
 const sampleFolders = [
   { id: 0, name: '默认文件夹', parentId: 0, questionCount: 1 },
@@ -97,13 +102,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderQuestionBankPage() {
+function renderQuestionBankPage({ props = {}, initialEntries = ['/companion/bank'] } = {}) {
   const qc = createAppQueryClient();
   const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
   const view = render(
     <AppProviders queryClient={qc}>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <QuestionBankPage />
+      <MemoryRouter initialEntries={initialEntries} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <Routes>
+          <Route path="/companion/bank" element={<QuestionBankPage {...props} />} />
+          <Route path="/companion/practice" element={<RouteEcho testId="practice-echo" />} />
+          <Route path="/companion/graph" element={<RouteEcho testId="graph-echo" />} />
+        </Routes>
       </MemoryRouter>
     </AppProviders>,
   );
@@ -111,19 +120,28 @@ function renderQuestionBankPage() {
 }
 
 describe('QuestionBankPage', () => {
-  it('supports difficulty and importance filters', async () => {
+  it('supports compact filter Popover with active count badge, difficulty/importance filters, and one-click reset', async () => {
     renderQuestionBankPage();
 
     expect(await screen.findByText('TCP 建立连接需要几次握手？')).toBeTruthy();
     expect(screen.getByText('HTTP 默认端口号是多少？')).toBeTruthy();
+    expect(screen.queryByTestId('bank-filter-badge')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('按难度筛选'), { target: { value: '3' } });
+    // Open filter Popover
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+
+    fireEvent.change(await screen.findByLabelText('按难度筛选'), { target: { value: '3' } });
+    expect(screen.getByTestId('bank-filter-badge').textContent).toBe('1');
     expect(screen.getByText('TCP 建立连接需要几次握手？')).toBeTruthy();
     expect(screen.queryByText('HTTP 默认端口号是多少？')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('按难度筛选'), { target: { value: 'all' } });
     fireEvent.change(screen.getByLabelText('按重要度筛选'), { target: { value: '1' } });
-    expect(screen.queryByText('TCP 建立连接需要几次握手？')).toBeNull();
+    expect(screen.getByTestId('bank-filter-badge').textContent).toBe('2');
+
+    // One-click reset clears all filters and badge
+    fireEvent.click(screen.getByRole('button', { name: /一键重置/ }));
+    expect(screen.queryByTestId('bank-filter-badge')).toBeNull();
+    expect(screen.getByText('TCP 建立连接需要几次握手？')).toBeTruthy();
     expect(screen.getByText('HTTP 默认端口号是多少？')).toBeTruthy();
   });
 
@@ -192,7 +210,7 @@ describe('QuestionBankPage', () => {
   it('enters correction triage mode, runs AI web verification, and accepts suggestion', async () => {
     const { invalidateSpy } = renderQuestionBankPage();
 
-    const triageBtn = await screen.findByRole('button', { name: /逐题核对（1 题）/ });
+    const triageBtn = await screen.findByRole('button', { name: /逐题核对 \(1\)/ });
     fireEvent.click(triageBtn);
 
     expect(await screen.findByText(/逐题核对 · 第 1 \/ 1 题/)).toBeTruthy();
@@ -228,5 +246,45 @@ describe('QuestionBankPage', () => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiQuestions });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.aiStats });
     });
+  });
+
+  it('applies route state { openTriage, folderId, keyword } and delegates cross-tab navigation to onSwitchTab or /companion/*', async () => {
+    const onSwitchTab = vi.fn();
+    renderQuestionBankPage({
+      props: { embedded: true, onSwitchTab },
+      initialEntries: [{ pathname: '/companion/bank', state: { folderId: 1, keyword: 'TCP' } }],
+    });
+
+    expect(await screen.findByText('TCP 建立连接需要几次握手？')).toBeTruthy();
+    expect(screen.getByLabelText('搜索题库').value).toBe('TCP');
+
+    fireEvent.click(screen.getByRole('button', { name: /刷当前目录/ }));
+    expect(onSwitchTab).toHaveBeenCalledWith('practice', { folderId: 1, mode: 'smart' });
+
+    fireEvent.click(screen.getByRole('button', { name: /生成图谱/ }));
+    expect(onSwitchTab).toHaveBeenCalledWith('graph', {
+      openGenerate: true,
+      folderId: 1,
+      folderName: '计算机网络',
+    });
+
+    cleanup();
+
+    // Without onSwitchTab: falls back to /companion/practice route with state
+    renderQuestionBankPage({
+      initialEntries: [{ pathname: '/companion/bank', state: { folderId: 1 } }],
+    });
+    await screen.findByText('TCP 建立连接需要几次握手？');
+    fireEvent.click(screen.getByRole('button', { name: /刷当前目录/ }));
+    const echo = await screen.findByTestId('practice-echo');
+    expect(JSON.parse(echo.textContent)).toEqual({ folderId: 1, mode: 'smart' });
+
+    cleanup();
+
+    // Route state { openTriage: true } opens CorrectionTriageView directly
+    renderQuestionBankPage({
+      initialEntries: [{ pathname: '/companion/bank', state: { openTriage: true } }],
+    });
+    expect(await screen.findByText(/逐题核对 · 第 1 \/ 1 题/)).toBeTruthy();
   });
 });

@@ -22,15 +22,19 @@ async function runWithConcurrency(items, limit, worker) {
   await Promise.all(workers);
 }
 
-export function useQuestionBankState({ intent, externalPendingCount, onStatsChanged, onToast }) {
+export function useQuestionBankState({ intent, externalPendingCount, workspaceStats, onStatsChanged, onToast }) {
   const queryClient = useQueryClient();
   const listAbortRef = useRef(null);
   const [folders, setFolders] = useState([]);
-  const [activeFolderId, setActiveFolderId] = useState(() => (intent?.folderId !== undefined ? intent.folderId : -1));
+  const [activeFolderId, setActiveFolderId] = useState(() => (
+    intent?.openTriage ? -2 : (intent?.folderId !== undefined ? intent.folderId : -1)
+  ));
   const [questions, setQuestions] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [pendingTotal, setPendingTotal] = useState(externalPendingCount ?? 0);
+  const [pendingTotal, setPendingTotal] = useState(
+    () => externalPendingCount ?? workspaceStats?.pendingCorrections ?? 0,
+  );
 
   const [keywordInput, setKeywordInput] = useState(() => intent?.keyword || '');
   const [keyword, setKeyword] = useState(() => intent?.keyword || '');
@@ -45,7 +49,7 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedIds, setSelectedIds] = useState([]);
   const [moveTargetFolder, setMoveTargetFolder] = useState('0');
-  const [triageOpen, setTriageOpen] = useState(false);
+  const [triageOpen, setTriageOpen] = useState(() => Boolean(intent?.openTriage));
   const [triageQuestions, setTriageQuestions] = useState([]);
 
   const [inlineFixId, setInlineFixId] = useState(null);
@@ -80,11 +84,42 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
     onStatsChanged?.();
   }, [queryClient, onStatsChanged]);
 
+  const loadPendingSummary = useCallback(async () => {
+    try {
+      const res = await aiApi.listQuestions({ pendingOnly: true, page: 1, pageSize: 100 });
+      setPendingTotal(res?.total ?? (res?.items || []).length);
+      setTriageQuestions(res?.items || []);
+    } catch { /* best effort */ }
+  }, []);
+
   const applyRouteState = useCallback((state) => {
     if (!state || typeof state !== 'object') return;
+    if (state.openTriage) {
+      setActiveFolderId(-2);
+      setTriageOpen(true);
+      setPage(1);
+      void loadPendingSummary();
+      return;
+    }
+    if (state.folderId !== undefined || state.keyword !== undefined) {
+      setTriageOpen(false);
+    }
     if (state.folderId !== undefined) { setActiveFolderId(state.folderId); setPage(1); }
     if (state.keyword !== undefined) { setKeywordInput(String(state.keyword)); setKeyword(String(state.keyword)); setPage(1); }
-    if (state.openTriage) { setActiveFolderId(-2); setTriageOpen(true); }
+  }, [loadPendingSummary]);
+
+  const activeFilterCount = useMemo(
+    () => [typeFilter, sourceFilter, masteryFilter, difficultyFilter, importanceFilter].filter((v) => v !== 'all').length,
+    [typeFilter, sourceFilter, masteryFilter, difficultyFilter, importanceFilter],
+  );
+
+  const resetFilters = useCallback(() => {
+    setTypeFilter('all');
+    setSourceFilter('all');
+    setMasteryFilter('all');
+    setDifficultyFilter('all');
+    setImportanceFilter('all');
+    setPage(1);
   }, []);
 
   useEffect(() => {
@@ -97,14 +132,6 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
   const loadFolders = useCallback(async () => {
     const res = await aiApi.listFolders();
     setFolders(res?.items || []);
-  }, []);
-
-  const loadPendingSummary = useCallback(async () => {
-    try {
-      const res = await aiApi.listQuestions({ pendingOnly: true, page: 1, pageSize: 100 });
-      setPendingTotal(res?.total ?? (res?.items || []).length);
-      setTriageQuestions(res?.items || []);
-    } catch { /* best effort */ }
   }, []);
 
   const listFilterKey = useMemo(
@@ -387,6 +414,7 @@ export function useQuestionBankState({ intent, externalPendingCount, onStatsChan
     typeFilter, setTypeFilter, sourceFilter, setSourceFilter,
     masteryFilter, setMasteryFilter, difficultyFilter, setDifficultyFilter,
     importanceFilter, setImportanceFilter,
+    activeFilterCount, resetFilters,
     loading, errorMsg, setErrorMsg, selectedIds, setSelectedIds,
     moveTargetFolder, setMoveTargetFolder,
     triageOpen, setTriageOpen, triageQuestions, loadPendingSummary,

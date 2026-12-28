@@ -47,7 +47,7 @@ export function QuestionCard({
           ? 'bg-primary-container/35 ring-1 ring-primary/40'
           : q.isPendingCorrection
             ? 'bg-warning-container/25 ring-1 ring-warning/35'
-            : 'bg-surface-container-low hover:bg-surface-container-high/55',
+            : 'bg-app-card-tonal hover:bg-surface-container-high/70',
       )}
     >
       <div className="flex items-start gap-3">
@@ -127,7 +127,7 @@ export function QuestionCard({
           </p>
 
           {optionLines.length > 0 && (
-            <div className="selectable-content grid gap-1 rounded-[12px] bg-app-canvas/80 px-3 py-2 text-xs text-on-surface-variant sm:grid-cols-2">
+            <div className="selectable-content grid gap-1 rounded-[12px] bg-app-canvas px-3 py-2 text-xs text-on-surface-variant sm:grid-cols-2">
               {optionLines.map((line, idx) => (
                 <p key={idx} className="leading-relaxed">{line}</p>
               ))}
