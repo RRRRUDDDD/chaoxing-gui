@@ -10,7 +10,10 @@ Orchestrates:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import inspect
+import re
 import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -24,6 +27,7 @@ from api.ai.batch_solver import (
 )
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB, normalize_question_text
+from api.ai.failover import ProviderFailoverState
 from api.ai.llm import ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
@@ -50,7 +54,12 @@ from api.ai.voting import (
     synthesize_answers,
 )
 from api.logger import logger
+from api.ocr import ocr_image_to_text
 from api.privacy import redact
+from api.vision_ocr import is_vision_ocr_enabled, vision_ocr_result
+
+_ENGINE_IMG_SRC_RE = re.compile(r'<img[^>]*src=["\']([^"\']+)["\'][^>]*>', re.IGNORECASE)
+_DATA_IMAGE_B64_RE = re.compile(r'^data:image/[a-zA-Z0-9.+-]+;base64,(.+)$', re.S)
 
 
 def _error_result(
@@ -94,9 +103,87 @@ def _caller_supports_cancel(fn: Callable[..., Any]) -> bool:
 
 
 class AIEngine:
-    def __init__(self, db: AIDB, config_store: AIConfigStore) -> None:
+    def __init__(
+        self,
+        db: AIDB,
+        config_store: AIConfigStore,
+        *,
+        failover_state: Optional[ProviderFailoverState] = None,
+    ) -> None:
         self.db = db
         self.config_store = config_store
+        self.failover_state = failover_state if failover_state is not None else ProviderFailoverState()
+
+    def reset_run_state(self) -> None:
+        """Clear per-run provider cooldowns, vision-refusal memory, and image transcription cache."""
+        self.failover_state.reset()
+
+    def _transcribe_question_images(
+        self,
+        q_info: Dict[str, Any],
+        images: List[str],
+    ) -> str:
+        """Transcribe question images via OCR/vision-OCR with per-URL/per-image caching."""
+        urls: List[str] = []
+        ctx = q_info.get("_image_context")
+        if isinstance(ctx, dict) and isinstance(ctx.get("urls"), list):
+            urls.extend(str(u).strip() for u in ctx["urls"] if isinstance(u, str) and str(u).strip())
+        if not urls:
+            for field_val in (q_info.get("title"), format_options_block(q_info.get("options"))):
+                if isinstance(field_val, str) and "<img" in field_val.lower():
+                    urls.extend(u.strip() for u in _ENGINE_IMG_SRC_RE.findall(field_val) if u.strip())
+
+        # Deduplicate URLs preserving order.
+        unique_urls: List[str] = []
+        seen_urls = set()
+        for url in urls:
+            if url not in seen_urls:
+                seen_urls.add(url)
+                unique_urls.append(url)
+
+        transcriptions: List[str] = []
+        if unique_urls:
+            for idx, url in enumerate(unique_urls, start=1):
+                cached = self.failover_state.get_transcription(url)
+                if cached is not None:
+                    transcriptions.append(f"【图片{idx}内容：{cached}】")
+                    continue
+                text = ""
+                try:
+                    text = (ocr_image_to_text(url) or "").strip()
+                except Exception as exc:
+                    logger.debug("视觉回退 OCR 识别 URL 图片失败: {}", redact(exc))
+                if not text and idx - 1 < len(images) and is_vision_ocr_enabled():
+                    text = self._ocr_data_url(images[idx - 1])
+                if text:
+                    self.failover_state.set_transcription(url, text)
+                    transcriptions.append(f"【图片{idx}内容：{text}】")
+        elif images:
+            for idx, data_url in enumerate(images, start=1):
+                cache_key = "data:" + hashlib.sha256(data_url.encode("utf-8")).hexdigest()
+                cached = self.failover_state.get_transcription(cache_key)
+                if cached is not None:
+                    transcriptions.append(f"【图片{idx}内容：{cached}】")
+                    continue
+                text = self._ocr_data_url(data_url) if is_vision_ocr_enabled() else ""
+                if text:
+                    self.failover_state.set_transcription(cache_key, text)
+                    transcriptions.append(f"【图片{idx}内容：{text}】")
+
+        return "\n".join(transcriptions)
+
+    @staticmethod
+    def _ocr_data_url(data_url: str) -> str:
+        match = _DATA_IMAGE_B64_RE.match(str(data_url or "").strip())
+        if not match:
+            return ""
+        try:
+            raw_bytes = base64.b64decode(match.group(1), validate=False)
+            res = vision_ocr_result(raw_bytes)
+            return (res.text or "").strip() if res.success else ""
+        except Exception as exc:
+            logger.debug("视觉回退 data URL OCR 识别失败: {}", redact(exc))
+            return ""
 
     def _log_request(
         self,
@@ -197,7 +284,8 @@ class AIEngine:
         if not text_models:
             return None, "miss"
 
-        platform, model = text_models[0]
+        active_text_models = self.failover_state.select_active_candidates(text_models)
+        platform, model = active_text_models[0]
         prompt = _build_same_question_prompt(title, options_text, candidates)
         try:
             call_kwargs: Dict[str, Any] = {
@@ -326,55 +414,76 @@ class AIEngine:
         # 3. Vision direct answering if images exist and a vision model is available
         vision_failure_reason = ""
         vision_failed_model_key: Optional[Tuple[str, str]] = None
+        vision_refused_fallback = False
         if images:
             vision_pair = self.config_store.resolve_vision_model(cfg)
             if vision_pair:
-                v_msgs = build_answer_messages(
-                    title, options_text, qtype,
-                    search_context=search_context, images=images,
-                    material=material_text, constraint_hint=constraint_hint,
+                v_plat, v_model = vision_pair
+                if self.failover_state.is_vision_refused(v_plat, v_model):
+                    vision_refused_fallback = True
+                    vision_failure_reason = "vision_refused"
+                    logger.debug(
+                        "AI 视觉模型 {} 已记录不支持图片，直接回退 OCR/文本作答",
+                        v_model.get("displayName") or v_model.get("id"),
+                    )
+                else:
+                    v_msgs = build_answer_messages(
+                        title, options_text, qtype,
+                        search_context=search_context, images=images,
+                        material=material_text, constraint_hint=constraint_hint,
+                    )
+                    vision_failure: Dict[str, Any] = {}
+                    vision_out = run_vision_model(
+                        vision_pair, v_msgs,
+                        q_info=q_info, validator=answer_validator,
+                        timeout=timeout, retry_count=retry_count,
+                        max_correction_retries=max_correction_retries,
+                        cancel_check=cancel_check,
+                        llm_caller=call_model,
+                        failure_info=vision_failure,
+                        failover_state=self.failover_state,
+                    )
+                    if vision_out is not None:
+                        answer, display_name, v_reasoning, model_resp = vision_out
+                        elapsed = int((time.monotonic() - started) * 1000)
+                        self._auto_save_answer(
+                            enabled=should_auto_save, title=title, options_text=options_text, qtype=qtype,
+                            answer=answer, model_name=display_name.removesuffix(" (视觉)"), folder_id=default_folder_id,
+                        )
+                        self._log_request(
+                            record_log,
+                            request_id=request_id, method=request_method, path=request_path,
+                            status=200, elapsed_ms=elapsed, req_snapshot=req_snapshot,
+                            response_body={"answer": answer, "source": "ai_vision", "models": model_resp},
+                            local_search=local_status, model_name=display_name,
+                            reasoning=v_reasoning, search_traces=search_traces,
+                        )
+                        return {
+                            "ok": True, "requestId": request_id, "answer": answer,
+                            "source": "ai_vision", "localSearch": local_status, "modelName": display_name,
+                            "reasoning": v_reasoning, "modelResponses": model_resp,
+                            "searchTraces": search_traces, "durationMs": elapsed,
+                        }
+                    vision_failure_reason = str(vision_failure.get("reason") or "")
+                    if vision_failure_reason == "cancelled" or _is_cancelled():
+                        return _error_result(
+                            request_id, "任务已取消", source="cancelled",
+                            local_search=local_status, search_traces=search_traces,
+                            duration_ms=int((time.monotonic() - started) * 1000),
+                        )
+                    if vision_failure.get("vision_refused"):
+                        vision_refused_fallback = True
+                    raw_model_key = vision_failure.get("model_key")
+                    if isinstance(raw_model_key, tuple) and len(raw_model_key) == 2:
+                        vision_failed_model_key = raw_model_key
+
+        effective_material = material_text
+        if vision_refused_fallback and images:
+            transcribed = self._transcribe_question_images(q_info, images)
+            if transcribed:
+                effective_material = (
+                    f"{material_text}\n\n{transcribed}" if material_text else transcribed
                 )
-                vision_failure: Dict[str, Any] = {}
-                vision_out = run_vision_model(
-                    vision_pair, v_msgs,
-                    q_info=q_info, validator=answer_validator,
-                    timeout=timeout, retry_count=retry_count,
-                    max_correction_retries=max_correction_retries,
-                    cancel_check=cancel_check,
-                    llm_caller=call_model,
-                    failure_info=vision_failure,
-                )
-                if vision_out is not None:
-                    answer, display_name, v_reasoning, model_resp = vision_out
-                    elapsed = int((time.monotonic() - started) * 1000)
-                    self._auto_save_answer(
-                        enabled=should_auto_save, title=title, options_text=options_text, qtype=qtype,
-                        answer=answer, model_name=display_name.removesuffix(" (视觉)"), folder_id=default_folder_id,
-                    )
-                    self._log_request(
-                        record_log,
-                        request_id=request_id, method=request_method, path=request_path,
-                        status=200, elapsed_ms=elapsed, req_snapshot=req_snapshot,
-                        response_body={"answer": answer, "source": "ai_vision", "models": model_resp},
-                        local_search=local_status, model_name=display_name,
-                        reasoning=v_reasoning, search_traces=search_traces,
-                    )
-                    return {
-                        "ok": True, "requestId": request_id, "answer": answer,
-                        "source": "ai_vision", "localSearch": local_status, "modelName": display_name,
-                        "reasoning": v_reasoning, "modelResponses": model_resp,
-                        "searchTraces": search_traces, "durationMs": elapsed,
-                    }
-                vision_failure_reason = str(vision_failure.get("reason") or "")
-                if vision_failure_reason == "cancelled" or _is_cancelled():
-                    return _error_result(
-                        request_id, "任务已取消", source="cancelled",
-                        local_search=local_status, search_traces=search_traces,
-                        duration_ms=int((time.monotonic() - started) * 1000),
-                    )
-                raw_model_key = vision_failure.get("model_key")
-                if isinstance(raw_model_key, tuple) and len(raw_model_key) == 2:
-                    vision_failed_model_key = raw_model_key
 
         # 4. Concurrent base text models
         base_models = self.config_store.resolve_text_models(cfg)
@@ -416,7 +525,7 @@ class AIEngine:
 
         base_messages = build_answer_messages(
             title, options_text, qtype,
-            search_context=search_context, material=material_text, constraint_hint=constraint_hint,
+            search_context=search_context, material=effective_material, constraint_hint=constraint_hint,
         )
         model_responses = run_base_models(
             base_models, base_messages,
@@ -425,6 +534,7 @@ class AIEngine:
             max_correction_retries=base_correction_retries,
             cancel_check=cancel_check,
             llm_caller=call_model,
+            failover_state=self.failover_state,
         )
 
         if _is_cancelled():
@@ -459,6 +569,7 @@ class AIEngine:
             timeout=timeout, max_correction_retries=max_correction_retries,
             cancel_check=cancel_check,
             llm_caller=call_model,
+            failover_state=self.failover_state,
         )
         if _is_cancelled():
             return _error_result(
@@ -539,6 +650,7 @@ class AIEngine:
             auto_save=auto_save,
             max_batch_retries=max_batch_retries,
             llm_caller=call_model,
+            failover_state=self.failover_state,
         )
 
 

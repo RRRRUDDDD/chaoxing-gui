@@ -297,11 +297,14 @@ def _call_openai_compatible(config: Dict[str, str], image_bytes: bytes) -> OCRRe
             return OCRResult()
 
         data = resp.json()
-        # 解析响应
+        # 解析响应（兼容推理模型将结果放在 reasoning_content / reasoning 中的情况）
         choices = data.get("choices", [])
         if choices:
             message = choices[0].get("message", {})
-            return _recognized_text(message.get("content"))
+            raw_content = message.get("content")
+            if not (isinstance(raw_content, str) and raw_content.strip()):
+                raw_content = message.get("reasoning_content") or message.get("reasoning") or raw_content
+            return _recognized_text(raw_content)
         return OCRResult()
     except Exception as exc:
         logger.debug(f"OpenAI 兼容 API 调用失败: {exc}")

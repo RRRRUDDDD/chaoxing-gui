@@ -16,6 +16,54 @@ _STRONG_SPLIT_PATTERN = re.compile(r'###|===|---|#|\r?\n')
 _WEAK_SEMI_PATTERN = re.compile(r'[;；]')
 _WEAK_COMMA_PATTERN = re.compile(r'[|,，]')
 
+# Built-in judgement vocabulary (normalized lowercase) used when custom lists are empty
+# or for case-insensitive judgement evaluation.
+TRUE_WORDS = frozenset({"true", "t", "1", "对", "正确", "√", "✓", "是", "yes", "y"})
+FALSE_WORDS = frozenset({"false", "f", "0", "错", "错误", "×", "✗", "否", "no", "n", "不对", "不正确"})
+
+# CJK Radicals Supplement & Kangxi Radicals -> standard CJK Unified Ideographs (upstream #655).
+_RADICAL_PAIRS = (
+    "⻛风⻔门⻋车⻢马⻣骨⻝食⻜飞⻥鱼⻦鸟⻓长⻅见⻆角⻚页⻨麦⻩黄⻬齐⻮齿⻯龙⻰龟⻊足⻁虎⻄西⻉贝⻈讠"
+    "⻑镸⻒镸⻙韦⻗雨⻘青⻤鬼⻧卤⻪黾⻫齐⻭齿⻱龟⺁厂⺇几⺈刀⺊卜⺌小⺍小⺏尢⺒巳⺓幺⺛旡⺝月⺟母⺠民⺣火⺦丬⺨犭⺩王⺫目"
+    "⺬示⺭礻⺮竹⺶羊⺷羊⺸羊⺻聿⺼肉⻃襾⻌辶⻍辶⻎辶⻏阝⻖阝⻟饣"
+)
+_VARIANT_CHAR_MAP = str.maketrans({
+    _RADICAL_PAIRS[i]: _RADICAL_PAIRS[i + 1]
+    for i in range(0, len(_RADICAL_PAIRS), 2)
+})
+
+_LEAD_ANSWER_RE = re.compile(r'^(?:参考|正确)?答案(?:是|为)?\s*[:：]\s*')
+_LEAD_LETTER_RE = re.compile(r'^[A-Za-z]\s*[.．、:：)?）]?\s*')
+_BRACKET_LETTER_RE = re.compile(r'^[（(\[【]\s*([A-Za-z])\s*[）)\]】]\s*(.+)$')
+_OPTION_PREFIX_RE = re.compile(r'^([A-Za-z])(?:\s*[.．、:：)）]\s+|\s+|[.．、:：)）])(.+)$')
+_PUNCT_RE = re.compile(r'[，。！？；：,.!?;:()（）\[\]【】"“”‘’\-_/\\|]')
+_CJK_ONLY_RE = re.compile(r'^[\u3400-\u4dbf\u4e00-\u9fff]+$')
+_EXACT_MULTI_SEPS = ('\n', '###', '===', '---', '#', '|', ';', '；', '\t', ',', '，', '、', ' ')
+
+
+def normalize_chars(text: str) -> str:
+    """Replace disguised CJK Radicals Supplement characters and apply NFKC normalization."""
+    return unicodedata.normalize('NFKC', str(text or '').translate(_VARIANT_CHAR_MAP))
+
+
+def normalize_text(text: str) -> str:
+    """Normalize option/answer text for similarity comparison."""
+    n = normalize_chars(text)
+    n = _LEAD_LETTER_RE.sub('', n)
+    n = re.sub(r'\s+', '', n)
+    n = _PUNCT_RE.sub('', n)
+    return n.lower()
+
+
+def _plain_end(text: str) -> str:
+    """Normalize look-alike chars and trim trailing sentence punctuation only."""
+    return normalize_chars(str(text or '').strip()).rstrip('。.,;!、 ')
+
+
+def _tidy(text: str) -> str:
+    """Same as _plain_end with all internal whitespace removed."""
+    return re.sub(r'\s+', '', _plain_end(text))
+
 
 def check_single(answer):
     if answer is None:
@@ -39,12 +87,24 @@ def check_multiple(answer):
 
 
 def check_judgement(answer, true_list, false_list):
-    if answer in true_list:
-        return 1
-    elif answer in false_list:
-        return 0
-    else:
+    if answer is None:
         return -1
+    val = str(answer).strip().lower()
+    if not val:
+        return -1
+    true_norm = {str(x).strip().lower() for x in (true_list or ()) if str(x).strip()}
+    false_norm = {str(x).strip().lower() for x in (false_list or ()) if str(x).strip()}
+    if true_norm or false_norm:
+        if val in true_norm:
+            return 1
+        if val in false_norm:
+            return 0
+        return -1
+    if val in TRUE_WORDS:
+        return 1
+    if val in FALSE_WORDS:
+        return 0
+    return -1
 
 
 def check_completion(answer):
@@ -61,12 +121,16 @@ def _looks_like_judgement(answer, tiku) -> bool:
     )
 
 
-def check_answer(answer, type, tiku):  # 只会写小杯代码，这里用个tiku感觉怪怪的，但先这么写着
+def check_answer(answer, type, tiku, options=None):  # 只会写小杯代码，这里用个tiku感觉怪怪的，但先这么写着
     if type == 'single':
-        if check_single(answer) and not _looks_like_judgement(answer, tiku):
+        if (check_single(answer) and not _looks_like_judgement(answer, tiku)) or (
+            options is not None and is_an_option(answer, type, options)
+        ):
             return True
     elif type == 'multiple':
-        if check_multiple(answer) and not _looks_like_judgement(answer, tiku):
+        if (check_multiple(answer) and not _looks_like_judgement(answer, tiku)) or (
+            options is not None and is_an_option(answer, type, options)
+        ):
             return True
     elif type == 'completion':
         if check_completion(answer):
@@ -147,71 +211,313 @@ def parse_options(options):
     lines = options if isinstance(options, list) else str(options or '').splitlines()
     parsed = []
     for line in lines:
-        found = re.fullmatch(r'\s*([A-Z])(?:[.．、:：)）]\s*|\s+)(.+?)\s*', str(line))
+        raw = str(line)
+        if not raw.strip():
+            continue
+        found = re.fullmatch(r'\s*([A-Za-z])(?:\s*[.．、:：)）]\s+|\s+|[.．、:：)）])(.+?)\s*', raw)
         if not found:
             return []
-        parsed.append(found.groups())
+        label, body = found.groups()
+        parsed.append((label.upper(), body))
     if len({label for label, _ in parsed}) != len(parsed):
         return []
     return parsed
 
 
-_VARIANT_CHAR_MAP = str.maketrans({
-    '⻛': '风',
-    '⻔': '门',
-    '⻋': '车',
-    '⻢': '马',
-})
-
-
 def _normalized(text):
-    return re.sub(r'\s+', '', unicodedata.normalize('NFC', str(text or '').translate(_VARIANT_CHAR_MAP))).strip()
+    return re.sub(r'\s+', '', normalize_chars(text)).strip()
 
 
 def _semantic_marks(text):
     return re.findall(r'不|非|无|未|错误|正确|不能|可以|\b(?:not|no|never)\b|\d+(?:\.\d+)?|[+\-*/<>=!]', text)
 
 
-def _match_text(text, options):
-    normalized = _normalized(text)
-    exact = [label for label, value in options if _normalized(value) == normalized]
-    if exact:
-        return exact[0] if len(exact) == 1 else None
-    # Short strings, formulas and image URLs require exact matches.
-    if len(normalized) < 10 or re.search(r'https?://|[+\-*/<>=!]', normalized):
+def _unique_option_label(options, pred):
+    hits = [label for label, value in options if pred(value)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def option_with_text(answer, options, *, several=False):
+    """Return the unique option label matching `answer` by whole text (before stripping/subsequence).
+
+    Handles:
+    - Raw exact text match first ("是。" vs "是？" vs "是", "1.5" vs "15", "KB" vs "MB")
+    - Optional answer prefix ("答案：...", "正确答案：...")
+    - Option's own line with letter ("A B型" -> option A "B型", not option C "AB型")
+    - Trailing sentence punctuation / look-alike radical + NFKC normalization
+    - Case-insensitive fallback ("A little" -> option A "a little", not option B "little")
+    """
+    given = str(answer or '').strip()
+    if not given or not options:
         return None
-    scores = sorted(((SequenceMatcher(None, normalized, _normalized(value)).ratio(), label)
-                     for label, value in options if _semantic_marks(text) == _semantic_marks(value)), reverse=True)
-    if not scores or scores[0][0] < 0.85:
+    a = _LEAD_ANSWER_RE.sub('', given).strip()
+    if not a:
+        return None
+
+    # 1. Exact raw text match BEFORE any punctuation/space stripping.
+    raw_hit = _unique_option_label(options, lambda text: text == given)
+    if raw_hit is None and a != given:
+        raw_hit = _unique_option_label(options, lambda text: text == a)
+    if raw_hit is not None:
+        return raw_hit
+
+    forms = (_plain_end,) if several else (_plain_end, _tidy)
+
+    def _same(left, right, form):
+        fl = form(left)
+        return bool(fl) and form(right) == fl
+
+    # 2. Check optional leading option-letter prefix: "(A) 1.5" or "A B型" or "B. 上海"
+    bare = None
+    m_prefix = _BRACKET_LETTER_RE.match(a) or _OPTION_PREFIX_RE.match(a)
+    if m_prefix:
+        cand_letter = m_prefix.group(1).upper()
+        cand_rest = m_prefix.group(2).strip()
+        # For multi-choice, "C D" may name two option letters rather than letter C + text D.
+        if cand_rest and not (several and any(l.upper() == cand_rest.upper() for l, _ in options)):
+            bare = (cand_letter, cand_rest)
+
+    # 3. Own-line match: the option copied with its own letter ("A B型" -> A, not "AB型").
+    if bare is not None:
+        letter, rest = bare
+        for opt_label, opt_text in options:
+            if opt_label.upper() == letter and (
+                opt_text == rest or any(_same(rest, opt_text, f) for f in forms)
+            ):
+                return opt_label
+
+    def _find_unique(val):
+        for f in forms:
+            hit = _unique_option_label(options, lambda text, _f=f, _v=val: _same(_v, text, _f))
+            if hit is not None:
+                return hit
+        return None
+
+    # 4. Full normalized match (including case-insensitive plain_end for "A little" vs "a little").
+    full = _find_unique(a)
+    if full is None:
+        pa = _plain_end(a).lower()
+        if pa:
+            full = _unique_option_label(options, lambda text: _plain_end(text).lower() == pa)
+    if full is not None:
+        return full
+
+    # 5. Rest match when answer carried a (possibly reordered) option letter prefix ("B. 上海").
+    if bare is not None:
+        _, rest = bare
+        return _unique_option_label(options, lambda text: text == rest) or _find_unique(rest)
+
+    return None
+
+
+def option_with_letter(answer, options):
+    """Return the option label when `answer` names an option purely by its letter ("B", "B.", "（B）")."""
+    given = str(answer or '').strip()
+    if not given or not options:
+        return None
+    stripped = _LEAD_ANSWER_RE.sub('', given).strip()
+    token = _tidy(stripped).strip('()[]【】:')
+    if len(token) != 1 or not token.isalpha():
+        return None
+    for label, _ in options:
+        if label == token:
+            return label
+    return None
+
+
+def exact_option(answer, options, *, several=False):
+    """Match an answer to a single option by exact text or exact letter before any fuzzy logic."""
+    text_hit = option_with_text(answer, options, several=several)
+    letter_hit = option_with_letter(answer, options)
+    if text_hit is not None and letter_hit is not None:
+        if text_hit == letter_hit:
+            return text_hit
+        # Conflict between letter and single-letter option text (e.g. "B" in A E / B H / C B,
+        # or "A." in A mA / B A / C V): prefer the explicit option letter.
+        return letter_hit
+    return text_hit or letter_hit
+
+
+def exact_options(answer, options):
+    """Split a multi-choice answer using the first separator whose parts ALL match exact options.
+
+    Avoids mis-splitting decimals ("1.5、2.5") or symbols ("C++、C#") when a clean separator exists.
+    """
+    text = str(answer or '').strip()
+    if not text or not options:
+        return None
+    text = _LEAD_ANSWER_RE.sub('', text).strip()
+    for sep in _EXACT_MULTI_SEPS:
+        if sep not in text:
+            continue
+        pieces = [p.strip() for p in text.split(sep) if p.strip()]
+        if len(pieces) < 2:
+            continue
+        text_hits = [option_with_text(p, options, several=False) for p in pieces]
+        letter_hits = [option_with_letter(p, options) for p in pieces]
+        all_texts = all(h is not None for h in text_hits)
+        all_letters = all(h is not None for h in letter_hits)
+        if all_texts and all_letters:
+            if text_hits == letter_hits:
+                return text_hits
+            # Disagreement (e.g., "C\nD" where C/D are both option texts and letters):
+            # leave to caller's fallback or explicit resolution.
+            return None
+        if all_texts:
+            return text_hits
+        if all_letters:
+            return letter_hits
+    return None
+
+
+def best_option_by_similarity(target, options, threshold=0.80, short_threshold=0.75):
+    """Return the unique highest-similarity option label above threshold (<=4 chars uses short_threshold)."""
+    parsed = options if (isinstance(options, list) and options and isinstance(options[0], tuple)) else parse_options(options)
+    if not target or not parsed:
+        return None
+    tn = normalize_text(target)
+    if not tn:
+        return None
+    eff_threshold = min(threshold, short_threshold) if len(tn) <= 4 else threshold
+    scored = []
+    for label, value in parsed:
+        on = normalize_text(value)
+        if not on:
+            continue
+        score = SequenceMatcher(None, tn, on).ratio()
+        scored.append((score, label))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if scored[0][0] < eff_threshold:
+        return None
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 1e-9:
+        return None
+    return scored[0][1]
+
+
+def is_an_option(answer, qtype, options):
+    """Guard preserving valid choice answers containing '、', '0'/'1', or '对'/'错' when matching an option (upstream #631)."""
+    if qtype not in ('single', 'multiple') or not options:
+        return False
+    text = str(answer or '').strip()
+    if not text:
+        return False
+    parsed = parse_options(options)
+    if not parsed:
+        return False
+    # Multi-line answers are multiple answers, never a single option.
+    if '\n' not in text and option_with_text(text, parsed, several=(qtype == 'multiple')) is not None:
+        return True
+    if qtype == 'single' and '、' in text:
+        # Reject multiple single-char letters like "A、B" or "A、 B、C".
+        pieces = [p.strip() for p in text.split('、')]
+        if all(len(p) <= 1 for p in pieces):
+            return False
+        if not check_single(text.replace('、', '')):
+            return False
+        matched = _match_choices(text, {'type': 'single', 'options': options})
+        return matched.answer is not None
+    return False
+
+
+def _match_text(text, options):
+    # 1. Exact whole-option match (raw, radical+NFKC, trailing punct, own-line prefix).
+    exact = option_with_text(text, options, several=False)
+    if exact is not None:
+        return exact
+    normalized = _normalized(text)
+    if not normalized:
+        return None
+    # Reject duplicate exact matches cleanly before similarity fallback.
+    if sum(1 for _, value in options if _normalized(value) == normalized) > 1:
+        return None
+    # Formulas and image URLs require exact matches.
+    if re.search(r'https?://|[+\-*/<>=!]', normalized):
+        return None
+    norm_t = normalize_text(text)
+    is_pure_cjk = bool(norm_t and _CJK_ONLY_RE.fullmatch(norm_t))
+    if is_pure_cjk and len(norm_t) >= 3:
+        threshold = 0.75 if len(norm_t) <= 4 else 0.80
+        scores = sorted(
+            (
+                (SequenceMatcher(None, norm_t, normalize_text(value)).ratio(), label)
+                for label, value in options
+                if _semantic_marks(text) == _semantic_marks(value) and normalize_text(value)
+            ),
+            reverse=True,
+        )
+    else:
+        if len(normalized) < 10:
+            return None
+        threshold = 0.85
+        scores = sorted(
+            (
+                (SequenceMatcher(None, normalized, _normalized(value)).ratio(), label)
+                for label, value in options
+                if _semantic_marks(text) == _semantic_marks(value)
+            ),
+            reverse=True,
+        )
+    if not scores or scores[0][0] < threshold:
         return None
     if len(scores) > 1 and scores[0][0] - scores[1][0] < 0.10:
         return None
     return scores[0][1]
 
 
+def _order_labels(options, chosen):
+    chosen_set = set(chosen)
+    return ''.join(label for label, _ in options if label in chosen_set)
+
+
 def _match_choices(text, question):
     options = parse_options(question.get('options'))
     if not options:
         return AnswerMatch(reason='invalid_options')
-    exact = [label for label, value in options if _normalized(value) == _normalized(text)]
-    if exact:
-        return AnswerMatch(exact[0], 'exact') if len(exact) == 1 else AnswerMatch(reason='ambiguous')
-    plain = re.sub(r'^(?:答案|正确答案)\s*[:：]\s*', '', text).strip()
-    if re.fullmatch(r'[A-Z](?:[A-Z]|[\s,，、#;；]+[A-Z])*', plain):
-        letters = re.findall('[A-Z]', plain)
+    kind = question.get('type')
+
+    # Guard against ambiguous duplicate option text matching the entire answer.
+    norm_full = _normalized(text)
+    if norm_full and sum(1 for _, value in options if _normalized(value) == norm_full) > 1:
+        return AnswerMatch(reason='ambiguous')
+
+    # 1. Exact single-option match (raw text / own-line / option letter) BEFORE splitting or fuzzing.
+    if kind == 'single':
+        hit = exact_option(text, options, several=False)
+        if hit is not None:
+            return AnswerMatch(hit, 'exact')
+    elif kind == 'multiple' and '\n' not in text:
+        hit = exact_option(text, options, several=True)
+        if hit is not None:
+            return AnswerMatch(hit, 'exact')
+
+    # 2. For multiple-choice, try separator-consistent exact full-option splits BEFORE split_answers.
+    if kind == 'multiple':
+        exact_multi = exact_options(text, options)
+        if exact_multi:
+            return AnswerMatch(_order_labels(options, exact_multi), 'exact_options')
+
+    # 3. Compact letter-only format ("AC", "A,B,C", "答案：A、C").
+    plain = _LEAD_ANSWER_RE.sub('', text).strip()
+    if re.fullmatch(r'[A-Za-z](?:[A-Za-z]|[\s,，、#;；]+[A-Za-z])*', plain):
+        letters = [ch.upper() for ch in re.findall('[A-Za-z]', plain)]
         available = {label for label, _ in options}
-        if set(letters) <= available and (question['type'] == 'multiple' or len(set(letters)) == 1):
-            return AnswerMatch(''.join(label for label, _ in options if label in letters), 'letters')
-    parts = split_answers(text, question['type'])
+        if set(letters) <= available and (kind == 'multiple' or len(set(letters)) == 1):
+            return AnswerMatch(_order_labels(options, letters), 'letters')
+
+    # 4. General delimiter splitting + per-part matching.
+    parts = split_answers(text, kind)
     available = {label for label, _ in options}
-    if parts and all(part in available for part in parts):
-        if question['type'] == 'multiple' or len(set(parts)) == 1:
-            return AnswerMatch(''.join(label for label, _ in options if label in parts), 'letters')
+    if parts and all(part.upper() in available for part in parts):
+        upper_parts = [part.upper() for part in parts]
+        if kind == 'multiple' or len(set(upper_parts)) == 1:
+            return AnswerMatch(_order_labels(options, upper_parts), 'letters')
     selected = [_match_text(part, options) for part in parts]
     if selected and not any(label is None for label in selected):
-        if question['type'] == 'single' and len(set(selected)) != 1:
+        if kind == 'single' and len(set(selected)) != 1:
             return AnswerMatch(reason='ambiguous')
-        return AnswerMatch(''.join(label for label, _ in options if label in selected), 'text')
+        return AnswerMatch(_order_labels(options, selected), 'text')
     if len(parts) > 1 and not _STRONG_SPLIT_PATTERN.search(text):
         whole = _match_text(text, options)
         if whole is not None:

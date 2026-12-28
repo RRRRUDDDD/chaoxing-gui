@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import ipaddress
 import json
+import random
 import re
 import threading
 import time
@@ -22,10 +23,22 @@ from requests.adapters import HTTPAdapter
 
 from api.logger import logger
 from api.privacy import redact
+from api.ai.failover import (
+    CONTENT_FILTER_RE,
+    DEFAULT_FAILOVER_COOLDOWN_S,
+    FailoverAction,
+    FailoverDecision,
+    ProviderFailoverState,
+    VISION_REFUSAL_RE,
+    classify_failover,
+    is_content_filter_error,
+    is_vision_refusal_error,
+)
 from api.ai.rate_limit import (
     MAX_RATE_LIMIT_RETRIES,
     ProviderRateLimiter,
     default_rate_limiters,
+    parse_retry_after,
 )
 
 _LLM_POOL_CONNECTIONS = 16
@@ -336,6 +349,9 @@ def _analyze_llm_error(
     elif codes & _NOT_FOUND_ERROR_CODES:
         hint = "未找到请求的模型或接口，请检查模型名称与 Base URL 配置。"
         retryable = False
+    elif status == 402:
+        hint = "账户余额不足或需要付费（HTTP 402），将尝试冷却或切换备用模型。"
+        retryable = False
     elif status == 403 or "permission_error" in codes:
         hint = "服务商拒绝访问，请检查账户权限、API Key 及模型访问权限。"
         retryable = False
@@ -351,6 +367,11 @@ def _analyze_llm_error(
     elif status == 429 or "rate_limit_error" in codes:
         hint = "请求受到频率限制，请稍后重试，并检查账户额度和请求频率。"
         retryable = True
+    elif is_content_filter_error(status, detail, code or err_type):
+        hint = "请求内容触发服务商安全审核（内容过滤），请尝试切换备用模型。"
+        retryable = False
+        if not code and not err_type:
+            code = "content_filter"
     elif status in (400, 422) or "invalid_request_error" in codes:
         hint = "服务商拒绝了请求，请检查模型参数、协议类型和请求内容。"
         retryable = False
@@ -818,11 +839,10 @@ def _parse_non_stream_json_response(
         raise ModelCallError("模型未返回有效 choices", retryable=True)
     message = choices[0].get("message") or {}
     content = _join_text_parts(message.get("content")).strip()
-    reasoning = str(
-        message.get("reasoning_content")
-        or message.get("reasoning")
-        or ""
-    ).strip()
+    raw_reasoning = message.get("reasoning_content")
+    if not raw_reasoning:
+        raw_reasoning = message.get("reasoning")
+    reasoning = _join_text_parts(raw_reasoning).strip() if isinstance(raw_reasoning, (str, list)) else str(raw_reasoning or "").strip()
     for idx, tc in enumerate(message.get("tool_calls") or []):
         if not isinstance(tc, dict):
             continue
@@ -1247,6 +1267,15 @@ def _call_once(
     )
 
 
+def _compute_retry_backoff(attempt: int, retry_after: Optional[str] = None) -> float:
+    """Compute retry wait honoring Retry-After header when present, else jittered exponential backoff."""
+    parsed = parse_retry_after(retry_after)
+    if parsed is not None:
+        return min(parsed, 60.0)
+    base = min(8.0, 0.5 * (2 ** max(0, int(attempt) - 1)))
+    return base * (1.0 - 0.25 * random.random())
+
+
 def _cancellable_sleep(
     seconds: float,
     cancel_check: Optional[Callable[[], bool]] = None,
@@ -1361,19 +1390,19 @@ def call_model(
                 model.get("displayName"),
                 redact(exc),
             )
-            _cancellable_sleep(min(2.0, 0.4 * general_attempt), cancel_check)
+            _cancellable_sleep(_compute_retry_backoff(general_attempt, exc.retry_after), cancel_check)
         except requests.Timeout as exc:
             general_attempt += 1
             err = ModelCallError(f"请求超时（{timeout}秒）", retryable=True)
             if general_attempt >= max_general_attempts:
                 raise err from exc
-            _cancellable_sleep(min(2.0, 0.4 * general_attempt), cancel_check)
+            _cancellable_sleep(_compute_retry_backoff(general_attempt), cancel_check)
         except requests.RequestException as exc:
             general_attempt += 1
             err = ModelCallError(f"网络请求失败: {redact(exc)}", retryable=True)
             if general_attempt >= max_general_attempts:
                 raise err from exc
-            _cancellable_sleep(min(2.0, 0.4 * general_attempt), cancel_check)
+            _cancellable_sleep(_compute_retry_backoff(general_attempt), cancel_check)
 
 
 def validate_ollama_base_url(base_url: str) -> str:

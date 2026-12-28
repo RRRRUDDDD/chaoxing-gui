@@ -6,6 +6,7 @@ import inspect
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from api.ai.failover import ProviderFailoverState, is_vision_refusal_error
 from api.ai.llm import ModelCallError, ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
@@ -130,12 +131,14 @@ def run_vision_model(
     cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
     failure_info: Optional[Dict[str, Any]] = None,
+    failover_state: Optional[ProviderFailoverState] = None,
 ) -> Optional[Tuple[str, str, str, List[Dict[str, Any]]]]:
     """Try answering an image question with the configured vision model.
 
     Returns (answer, display_model_name, reasoning, model_responses) on success, else None.
     When `failure_info` is provided, populates failure `reason` ('validation_failed',
-    'api_error', or 'cancelled'), `model_key` ((platform_id, model_id)), and `error` on failure.
+    'vision_refused', 'api_error', or 'cancelled'), `model_key` ((platform_id, model_id)),
+    `vision_refused` (bool), and `error` on failure.
     """
     v_plat, v_model = vision_pair
     model_key = (v_plat["id"], v_model["id"])
@@ -144,6 +147,7 @@ def run_vision_model(
             failure_info.update({
                 "reason": "cancelled",
                 "model_key": model_key,
+                "vision_refused": False,
                 "error": "任务已取消",
             })
         return None
@@ -161,6 +165,8 @@ def run_vision_model(
             llm_caller=llm_caller,
         )
         if valid_ok and answer:
+            if failover_state is not None:
+                failover_state.record_success(v_plat, v_model)
             display_name = f"{vres.model_name} (视觉)"
             model_resp = [
                 {
@@ -180,16 +186,24 @@ def run_vision_model(
             failure_info.update({
                 "reason": "validation_failed",
                 "model_key": model_key,
+                "vision_refused": False,
                 "error": valid_err or "答案校验失败",
             })
         logger.warning("AI 视觉模型回答未通过校验，回退文本模型: {}", valid_err)
     except Exception as exc:
         err_text = redact(exc)
         is_cancelled = bool(callable(cancel_check) and cancel_check())
+        refused = False if is_cancelled else is_vision_refusal_error(exc)
+        if failover_state is not None and not is_cancelled:
+            if refused:
+                failover_state.mark_vision_refused(v_plat, v_model)
+            else:
+                failover_state.record_failure(v_plat, v_model, exc)
         if failure_info is not None:
             failure_info.update({
-                "reason": "cancelled" if is_cancelled else "api_error",
+                "reason": "cancelled" if is_cancelled else ("vision_refused" if refused else "api_error"),
                 "model_key": model_key,
+                "vision_refused": refused,
                 "error": "任务已取消" if is_cancelled else err_text,
             })
         if not is_cancelled:
@@ -208,9 +222,15 @@ def run_base_models(
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
     cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
+    failover_state: Optional[ProviderFailoverState] = None,
 ) -> List[Dict[str, Any]]:
     """Invoke one or more base text models (concurrently when >1) and collect normalized responses."""
-    per_model_retry = retry_count if len(base_models) == 1 else min(1, retry_count)
+    active_models = (
+        failover_state.select_active_candidates(base_models)
+        if failover_state is not None and len(base_models) > 1
+        else list(base_models)
+    )
+    per_model_retry = retry_count if len(active_models) == 1 else min(1, retry_count)
 
     def _invoke_one(pair: Tuple[Dict[str, Any], Dict[str, Any]]) -> Dict[str, Any]:
         plat, mod = pair
@@ -227,6 +247,8 @@ def run_base_models(
                 cancel_check=cancel_check,
                 llm_caller=llm_caller,
             )
+            if failover_state is not None:
+                failover_state.record_success(plat, mod)
             return {
                 "modelId": res.model_id,
                 "modelName": res.model_name,
@@ -240,6 +262,8 @@ def run_base_models(
                 "correctionRetries": corr_retries,
             }
         except Exception as exc:
+            if failover_state is not None and not (callable(cancel_check) and cancel_check()):
+                failover_state.record_failure(plat, mod, exc)
             return {
                 "modelId": mod["id"],
                 "modelName": mod["displayName"],
@@ -253,13 +277,13 @@ def run_base_models(
             }
 
     model_responses: List[Dict[str, Any]] = []
-    if len(base_models) == 1:
-        model_responses.append(_invoke_one(base_models[0]))
+    if len(active_models) == 1:
+        model_responses.append(_invoke_one(active_models[0]))
     else:
-        pool = ThreadPoolExecutor(max_workers=min(5, len(base_models)))
+        pool = ThreadPoolExecutor(max_workers=min(5, len(active_models)))
         cancelled = False
         try:
-            pending = [pool.submit(_invoke_one, pair) for pair in base_models]
+            pending = [pool.submit(_invoke_one, pair) for pair in active_models]
             while pending:
                 if callable(cancel_check) and cancel_check():
                     cancelled = True
@@ -299,6 +323,7 @@ def synthesize_answers(
     max_correction_retries: int = MAX_CORRECTION_RETRIES,
     cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
+    failover_state: Optional[ProviderFailoverState] = None,
 ) -> Tuple[str, str, str, Optional[Dict[str, Any]]]:
     """Synthesize final answer via summary tier model, falling back to majority vote.
 
@@ -310,7 +335,12 @@ def synthesize_answers(
     summary_record: Optional[Dict[str, Any]] = None
 
     if summary_models and not (callable(cancel_check) and cancel_check()):
-        s_plat, s_model = summary_models[0]
+        candidates = (
+            failover_state.select_active_candidates(summary_models)
+            if failover_state is not None and len(summary_models) > 1
+            else list(summary_models)
+        )
+        s_plat, s_model = candidates[0]
         summary_prompt = build_summary_prompt(
             title,
             options_text,
@@ -331,6 +361,8 @@ def synthesize_answers(
                 cancel_check=cancel_check,
                 llm_caller=llm_caller,
             )
+            if failover_state is not None:
+                failover_state.record_success(s_plat, s_model)
             summary_record = {
                 "modelId": f"summary:{sres.model_id}",
                 "modelName": f"总结复核: {sres.model_name}",
@@ -349,6 +381,8 @@ def synthesize_answers(
                 final_model_name = f"{sres.model_name} (总结复核)"
                 final_reasoning = sres.reasoning
         except Exception as exc:
+            if failover_state is not None and not (callable(cancel_check) and cancel_check()):
+                failover_state.record_failure(s_plat, s_model, exc)
             logger.warning("AI 总结复核模型失败，回退基础模型多数投票: {}", redact(exc))
             summary_record = {
                 "modelId": f"summary:{s_model['id']}",

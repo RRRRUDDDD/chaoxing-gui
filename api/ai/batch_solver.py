@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from api.ai.config import AIConfigStore
 from api.ai.db import AIDB, normalize_question_text
+from api.ai.failover import FailoverAction, ProviderFailoverState
 from api.ai.llm import ModelCallError, ModelCallResult, call_model, effective_answer_text
 from api.ai.prompts import (
     MAX_CORRECTION_RETRIES,
@@ -151,6 +152,7 @@ def solve_text_batch(
     max_batch_retries: int,
     cancel_check: Optional[Callable[[], bool]] = None,
     llm_caller: Callable[..., ModelCallResult] = call_model,
+    error_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, str], List[Dict[str, Any]], Optional[ModelCallResult], str]:
     """Call the model for a pure-text batch with partial acceptance and targeted retries."""
     items = batch["items"]
@@ -230,8 +232,12 @@ def solve_text_batch(
                 **call_kwargs,
             )
         except ModelCallError as exc:
+            if error_out is not None:
+                error_out["exception"] = exc
             return _build_outcome(redact(exc))
         except Exception as exc:
+            if error_out is not None:
+                error_out["exception"] = exc
             return _build_outcome(redact(exc))
 
         last_res = res
@@ -325,6 +331,7 @@ def run_batch_answering(
     auto_save: Optional[bool] = None,
     max_batch_retries: int = MAX_CORRECTION_RETRIES,
     llm_caller: Callable[..., ModelCallResult] = call_model,
+    failover_state: Optional[ProviderFailoverState] = None,
 ) -> List[Dict[str, Any]]:
     """Answer a list of questions with material-aware batching and automatic single-question fallback."""
     if not questions:
@@ -455,7 +462,6 @@ def run_batch_answering(
                     "durationMs": 0,
                 }
         else:
-            primary_plat, primary_model = base_models[0]
             batches = group_questions_for_batch(pending_text, batch_size=resolved_batch_size)
             for batch in batches:
                 if _cancelled():
@@ -471,16 +477,56 @@ def run_batch_answering(
                     continue
 
                 started = time.monotonic()
-                accepted_answers, failed_items, batch_res, batch_err = solve_text_batch(
-                    batch,
-                    primary_plat,
-                    primary_model,
-                    timeout=timeout,
-                    retry_count=retry_count,
-                    max_batch_retries=max_batch_retries,
-                    cancel_check=cancel_check,
-                    llm_caller=llm_caller,
+                candidates = (
+                    failover_state.select_active_candidates(base_models)
+                    if failover_state is not None and len(base_models) > 1
+                    else [base_models[0]]
                 )
+                primary_plat, primary_model = candidates[0]
+                accepted_answers: Dict[str, str] = {}
+                failed_items: List[Dict[str, Any]] = list(batch["items"])
+                batch_res: Optional[ModelCallResult] = None
+                batch_err = ""
+
+                for cand_idx, (cand_plat, cand_model) in enumerate(candidates):
+                    primary_plat, primary_model = cand_plat, cand_model
+                    err_info: Dict[str, Any] = {}
+                    accepted_answers, failed_items, batch_res, batch_err = solve_text_batch(
+                        batch,
+                        cand_plat,
+                        cand_model,
+                        timeout=timeout,
+                        retry_count=retry_count,
+                        max_batch_retries=max_batch_retries,
+                        cancel_check=cancel_check,
+                        llm_caller=llm_caller,
+                        error_out=err_info,
+                    )
+                    exc = err_info.get("exception")
+                    if exc is None:
+                        if failover_state is not None and accepted_answers:
+                            failover_state.record_success(cand_plat, cand_model)
+                        break
+                    if failover_state is not None and not _cancelled():
+                        decision = failover_state.record_failure(cand_plat, cand_model, exc)
+                        if (
+                            not accepted_answers
+                            and cand_idx + 1 < len(candidates)
+                            and decision.action in (
+                                FailoverAction.SKIP_PERMANENT,
+                                FailoverAction.COOLDOWN,
+                                FailoverAction.QUESTION_ONLY,
+                            )
+                        ):
+                            next_model = candidates[cand_idx + 1][1]
+                            logger.warning(
+                                "AI 批量答题模型 {} 出错（{}），自动切换至备用模型 {}",
+                                cand_model.get("displayName"),
+                                decision.reason,
+                                next_model.get("displayName"),
+                            )
+                            continue
+                    break
                 elapsed = int((time.monotonic() - started) * 1000)
 
                 if accepted_answers:

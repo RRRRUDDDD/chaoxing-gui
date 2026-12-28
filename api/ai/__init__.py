@@ -58,8 +58,17 @@ def init_ai_runtime() -> None:
         get_ai_server().start(cfg["engine"].get("localServerPort"))
 
 
+def reset_ai_run_state() -> None:
+    """Reset per-run AI failover cooldowns, vision refusal memory, and transcription cache."""
+    with _lock:
+        if _engine is not None:
+            _engine.reset_run_state()
+
+
 def shutdown_ai_runtime() -> None:
     with _lock:
+        if _engine is not None:
+            _engine.reset_run_state()
         if _server is not None:
             _server.stop()
         if _db is not None:

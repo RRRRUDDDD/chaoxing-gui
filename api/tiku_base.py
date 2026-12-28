@@ -21,7 +21,7 @@ from pathlib import Path
 from re import sub
 from typing import Callable, Optional
 
-from api.answer_check import check_answer, match_answer
+from api.answer_check import FALSE_WORDS, TRUE_WORDS, check_answer, check_judgement, match_answer
 from api.logger import logger, truncated
 from api.ocr import ocr_image_to_text
 from api.privacy import redact, register_config
@@ -233,8 +233,12 @@ class CacheDAO:
                     # 若无法恢复，备份损坏文件并返回空缓存
                     if not isinstance(data, dict):
                         try:
-                            bak_name = f"{self.cache_file.name}.bak.{int(time.time())}"
-                            bak_path = self.cache_file.with_name(bak_name)
+                            stamp = int(time.time())
+                            bak_path = self.cache_file.with_name(f"{self.cache_file.name}.bak.{stamp}")
+                            if bak_path.exists():
+                                bak_path = self.cache_file.with_name(
+                                    f"{self.cache_file.name}.bak.{stamp}.{time.time_ns() % 1_000_000}"
+                                )
                             shutil.copy2(self.cache_file, bak_path)
                             logger.error("缓存文件已损坏，已备份为: {}，将使用空缓存继续运行", bak_path)
                         except Exception as ex:
@@ -281,12 +285,24 @@ class CacheDAO:
             self._pending_writes = 0
             return True
 
+    @staticmethod
+    def _is_invalid_cached_answer(answer) -> bool:
+        if not isinstance(answer, str):
+            return True
+        stripped = answer.strip()
+        return not stripped or stripped.lower() in ("none", "null")
+
     def get_cache(self, question: str) -> Optional[str]:
         with self._lock:
             answer = self._read_cache().get(question)
-            return answer if isinstance(answer, str) else None
+            if self._is_invalid_cached_answer(answer):
+                return None
+            return answer
 
     def add_cache(self, question: str, answer: str) -> None:
+        if self._is_invalid_cached_answer(answer):
+            logger.debug("忽略无效答案缓存写入: {!r}", answer)
+            return
         # 在同一把锁下更新内存，达到批次大小才全量落盘。
         with self._lock:
             data = self._read_cache()
@@ -462,7 +478,7 @@ class Tiku:
             )
             return answer.strip()
         answer = self._query(q_info)
-        if answer and answer.strip():
+        if isinstance(answer, str) and answer.strip() and answer.strip().lower() not in ("none", "null"):
             answer = answer.strip()
             logger.info(
                 "从{}获取答案：{} -> {}",
@@ -474,7 +490,7 @@ class Tiku:
             valid = (
                 match_answer(answer, q_info, self.true_list, self.false_list).answer is not None
                 if q_info.get("options") or q_info["type"] == "completion"
-                else check_answer(answer, q_info["type"], self)
+                else check_answer(answer, q_info["type"], self, options=q_info.get("options"))
             )
             if valid:
                 cache_dao.add_cache(cache_key, answer)
@@ -495,20 +511,28 @@ class Tiku:
             raise RuntimeError("题库工厂尚未注册，请通过 api.answer 导入 Tiku")
         return _TIKU_FACTORY(self)
 
-    def judgement_select(self, answer: str) -> bool:
-        """将获取到的答案 answer 与正确/错误选项列表对比并返回对应的布尔值。"""
-        if self.DISABLE:
-            return False
-        answer = answer.strip()
-        if answer in self.true_list:
+    def judgement_select(self, answer: str) -> Optional[bool]:
+        """将获取到的答案 answer 与正确/错误选项列表对比并返回对应的布尔值；无法判断时返回 None。"""
+        if self.DISABLE or answer is None:
+            return None
+        cleaned = str(answer).strip()
+        if not cleaned:
+            return None
+        matched = check_judgement(cleaned, self.true_list, self.false_list)
+        if matched == 1:
             return True
-        if answer in self.false_list:
+        if matched == 0:
+            return False
+        low = cleaned.lower()
+        if low in TRUE_WORDS:
+            return True
+        if low in FALSE_WORDS:
             return False
         logger.error(
-            "无法判断答案 -> {} 对应的是正确还是错误, 请自行判断并加入配置文件重启脚本, 本次将会随机选择选项",
-            truncated(answer, limit=240),
+            "无法判断答案 -> {} 对应的是正确还是错误，这道题不算查到答案",
+            truncated(cleaned, limit=240),
         )
-        return random.choice([True, False])
+        return None
 
     def get_submit_mode(self) -> str:
         """返回规范化的提交模式: 'save' | 'review' | 'auto'。"""

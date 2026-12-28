@@ -27,7 +27,7 @@ from urllib3.exceptions import InsecureRequestWarning
 from api.logger import logger
 from api.privacy import register_config, register_secret
 from api.tiku_base import Tiku
-from api.answer_check import match_answer
+from api.answer_check import match_answer, option_with_text, parse_options
 from api.question_images import build_image_env, restore_image_answer, validate_images, MAX_TOTAL_BYTES
 from api.session import get_current_session
 
@@ -38,6 +38,8 @@ _MAX_WRAPPER_RESPONSE_BYTES = 2 * 1024 * 1024
 _STREAM_CHUNK_SIZE = 16384
 # 熔断：连续失败达到上限后，本任务内跳过该题库；401/403 认证拒绝立即熔断。
 _WRAPPER_FAILURE_LIMIT = 3
+# 单次失败耗时超过该阈值（毫秒）视为慢失败，权重计 2 次以更快熔断无响应题库。
+_SLOW_FAILURE_MS = 8000
 # 计入熔断的失败都是"题库不可达或响应不可用"；no_answer/unmatched 说明题库在线。
 _BREAKER_FAILURE_STATUSES = frozenset({
     "ssl_error", "timeout", "http_error", "network_error",
@@ -774,11 +776,14 @@ def _similarity(question: Any, title: str) -> float:
 
 def _select_result(rows, title="", question=None, true_list=(), false_list=()):
     answers = []
+    parsed_opts = parse_options(question.get("options")) if question and question.get("options") else []
     for row in rows:
         if row["answer"] is None:
             continue
         text = _answer_text(row["answer"])
         if not text or "data:image/" in text:
+            continue
+        if text.lower() in ("none", "null") and not (parsed_opts and option_with_text(text, parsed_opts)):
             continue
         if question and (question.get("options") or question.get("type") in ("completion", "judgement")):
             matched = match_answer(text, question, true_list, false_list)
@@ -947,9 +952,11 @@ class TikuOcs(Tiku):
             with self._failures_lock:
                 self._wrapper_failures.pop(index, None)
             return
+        elapsed_ms = report.get("elapsed_ms", 0) or 0
+        increment = 2 if elapsed_ms >= _SLOW_FAILURE_MS else 1
         with self._failures_lock:
             previous = self._wrapper_failures.get(index, 0)
-            count = min(_WRAPPER_FAILURE_LIMIT, previous + 1)
+            count = min(_WRAPPER_FAILURE_LIMIT, previous + increment)
             self._wrapper_failures[index] = count
         if count >= _WRAPPER_FAILURE_LIMIT > previous:
             logger.error("题库 {}: 连续失败 {} 次，本次任务内跳过该题库", report["source"], count)
