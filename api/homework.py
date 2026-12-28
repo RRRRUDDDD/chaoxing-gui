@@ -24,8 +24,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 
 from api.answer import normalize_submit_mode
-from api.answer_check import match_answer, parse_options
-from api.decode import decode_homework_page
+from api.answer_check import AnswerMatch, match_answer, parse_options
+from api.decode import decode_homework_page, split_blanks
+from api.work_result import (
+    classify_empty_work_page,
+    is_captcha_page,
+    is_graded_work_page,
+    refusal_kind,
+)
 from api.question_images import extract_image_text_with_meta
 from api.http_helpers import (
     cancellable_wait,
@@ -675,7 +681,19 @@ def apply_solved_answers_to_homework(
             })
             continue
 
-        matched = match_answer(str(raw_ans).strip(), q, true_list, false_list)
+        raw_text = str(raw_ans).strip()
+        if qtype == "completion":
+            blank_fields = q.get("blankFields") if isinstance(q.get("blankFields"), list) else []
+            if len(blank_fields) > 1:
+                parts = split_blanks(raw_text, len(blank_fields))
+                if len(parts) == len(blank_fields) and all(parts):
+                    matched = AnswerMatch(raw_text, "completion", dict(zip(blank_fields, parts)))
+                else:
+                    matched = AnswerMatch(reason="blank_count_mismatch")
+            else:
+                matched = match_answer(raw_text, q, true_list, false_list)
+        else:
+            matched = match_answer(raw_text, q, true_list, false_list)
         if matched.answer is None:
             unanswered_numbers.append(display_num)
             question_summaries.append({
@@ -710,12 +728,18 @@ def apply_solved_answers_to_homework(
             reading_dirty.add(parent_id)
         else:
             if qtype == "completion":
+                blank_fields = q.get("blankFields") if isinstance(q.get("blankFields"), list) else []
                 if matched.fields:
                     for key, val in matched.fields.items():
                         form_updates[key] = str(val)
+                    if qid:
+                        form_updates[f"tiankongsize{qid}"] = str(len(blank_fields) or len(matched.fields))
                 else:
                     primary = str(q.get("primaryAnswerKey") or f"answer{qid}")
                     form_updates[primary] = str(matched.answer)
+                    if qid:
+                        form_updates.setdefault(f"answerEditor{qid}1", str(matched.answer))
+                        form_updates.setdefault(f"tiankongsize{qid}", "1")
             elif qtype == "matching":
                 if matched.fields:
                     for key, val in matched.fields.items():
@@ -1143,7 +1167,19 @@ def apply_solved_answers_to_mobilelearn_quiz(
             })
             continue
 
-        matched = match_answer(str(raw_ans).strip(), q, true_list, false_list)
+        raw_text = str(raw_ans).strip()
+        if qtype == "completion":
+            blank_fields = q.get("blankFields") if isinstance(q.get("blankFields"), list) else []
+            if len(blank_fields) > 1:
+                parts = split_blanks(raw_text, len(blank_fields))
+                if len(parts) == len(blank_fields) and all(parts):
+                    matched = AnswerMatch(raw_text, "completion", dict(zip(blank_fields, parts)))
+                else:
+                    matched = AnswerMatch(reason="blank_count_mismatch")
+            else:
+                matched = match_answer(raw_text, q, true_list, false_list)
+        else:
+            matched = match_answer(raw_text, q, true_list, false_list)
         if matched.answer is None:
             unanswered_numbers.append(display_num)
             question_summaries.append({
@@ -2095,7 +2131,9 @@ class HomeworkService:
                 purpose="dowork_or_view",
                 headers={"Referer": WORK_LIST_URL},
             )
-            if _WORK_VIEW_PATH.fullmatch(urlsplit(final_do_url).path):
+            if is_captcha_page(final_do_url, page_html):
+                raise RuntimeError("超星要求输入图片验证码，请先在超星里打开一次")
+            if _WORK_VIEW_PATH.fullmatch(urlsplit(final_do_url).path) or is_graded_work_page(final_do_url, page_html):
                 raise RuntimeError("该作业已提交，当前页面为只读查看页，无需重复作答")
             check_html(page_html, "独立作业页面")
             parsed = decode_homework_page(page_html)
@@ -2103,6 +2141,11 @@ class HomeworkService:
                 raise RuntimeError(f"该作业已提交（{parsed['submitted_status']}），无需重复作答")
             questions = parsed.get("questions", [])
             if not questions:
+                empty_kind = classify_empty_work_page(200, page_html)
+                if empty_kind == "submitted":
+                    raise RuntimeError("该作业已提交，无需重复作答")
+                if empty_kind == "closed":
+                    raise RuntimeError("该作业已截止或未到作答时间")
                 raise RuntimeError("未在作业页面中解析到题目，可能作业已关闭或页面结构不受支持")
 
             total_q = len(questions)
@@ -2218,8 +2261,11 @@ class HomeworkService:
             if not isinstance(res_json, dict) or not res_json.get("status"):
                 default_err = "平台拒绝提交" if will_submit else "平台拒绝暂存"
                 msg = redact(res_json.get("msg", default_err)) if isinstance(res_json, dict) else default_err
-                if "已过期" in msg or "已截止" in msg:
+                kind = refusal_kind(msg)
+                if kind == "closed":
                     raise RuntimeError(f"作业已过期或已截止：{msg}")
+                if kind == "submitted":
+                    raise RuntimeError(f"作业已提交，无需重复作答：{msg}")
                 raise RuntimeError(f"{action_label}失败：{msg}")
 
             return finalize_homework_summary(

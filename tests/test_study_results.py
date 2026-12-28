@@ -391,12 +391,12 @@ class StudyResultTests(unittest.TestCase):
             cookies=[],
         )
         job = {
-            'name': 'stuck-video', 'playTime': 99000, 'objectid': 'obj', 'jobid': 'j-stuck',
+            'name': 'stuck-video', 'playTime': 90000, 'objectid': 'obj', 'jobid': 'j-stuck',
             'otherinfo': '{}', 'videoFaceCaptureEnc': '', 'attDuration': 60,
             'attDurationEnc': '', 'rt': '0.9',
         }
         # Advance clock past duration after the initial report so subsequent reports are at play_time == duration.
-        clock = iter([1000.0, 1000.0, 1010.0, 1010.0, 1015.0, 1020.0, 1025.0, 1030.0, 1035.0, 1040.0])
+        clock = iter([1000.0, 1010.0, 1015.0, 1020.0, 1025.0, 1030.0])
         with patch.object(self.client.session_manager, 'get_session', return_value=session), \
              patch.object(self.client, 'video_progress_log', return_value=(False, 200)) as log, \
              patch('api.base.time.time', side_effect=lambda: next(clock, 1050.0)), \
@@ -404,9 +404,9 @@ class StudyResultTests(unittest.TestCase):
              patch('api.base._open_progress', return_value=Mock()):
             result = self.client.study_video(COURSE, job, {}, 1.0)
         self.assertEqual(result, StudyResult.ERROR)
-        # 1 initial report at 99s + 5 consecutive finish reports at 100s (isdrag=4) -> aborted without infinite loop.
+        # Anti-captcha discipline: 1 initial end report + read-only card waits + at most 1 retry isdrag=4 (2 total, not 5).
         finish_calls = [c for c in log.call_args_list if c.kwargs.get('_isdrag') == 4]
-        self.assertEqual(len(finish_calls), 5)
+        self.assertEqual(len(finish_calls), 2)
         self.assertTrue(sleep_mock.called)
 
     def test_video_progress_log_aborts_immediately_on_200_login_html(self):

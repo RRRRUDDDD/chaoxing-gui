@@ -34,10 +34,20 @@ from api.review_sync import (
     resolve_ai_db,
     save_review_corrections,
 )
-from api.work_result import WorkResultReader, canonical_work_url
+from api.work_result import (
+    WorkResultReader,
+    canonical_work_url,
+    classify_empty_work_page,
+    is_captcha_page,
+    is_graded_work_page,
+    refusal_kind,
+)
 from api.session import HTTP_TIMEOUT, SessionManager
 from api.decode import (
+    _normalize_bool,
+    _parse_card_arg_json,
     _parse_card_count_value,
+    build_completion_answer_fields,
     card_page_has_attachments,
     card_page_has_multi_tabs,
     card_page_has_payload,
@@ -47,6 +57,7 @@ from api.decode import (
     decode_course_folder,
     decode_questions_info,
     extract_card_count,
+    split_blanks,
 )
 from api.faceqr import (
     fill_tokens_from_job,
@@ -221,16 +232,69 @@ def _random_answer(q: dict, options: str, origin_html: str = "") -> str:
     return answer
 
 
+# OS suspend / sleep / lid-close guard (borrowed from Lumi pause::watched):
+# a single video loop tick longer than 45s means the host slept or the process was frozen,
+# so it must not jump playingTime abnormally.
+VIDEO_SUSPEND_GUARD_SECONDS = 45.0
+# Escalating read-only card-state polling delays after the initial end isdrag=4 report.
+VIDEO_END_CONFIRM_WAITS = (3.0, 6.0, 12.0)
+VIDEO_END_FINAL_WAIT = 5.0
+
+
+def clamp_watch_elapsed(dt: float) -> float:
+    """Return usable watch time for a single video loop tick; 0.0 when suspended/slept (>45s)."""
+    if dt <= 0.0 or dt > VIDEO_SUSPEND_GUARD_SECONDS:
+        return 0.0
+    return dt
+
+
+def same_card(card: dict, job: dict) -> bool:
+    """Return True if a knowledge/cards attachment dict matches ``job`` (never matching empty IDs)."""
+    if not isinstance(card, dict) or not isinstance(job, dict):
+        return False
+    prop = card.get("property") if isinstance(card.get("property"), dict) else {}
+    jprop = job.get("property") if isinstance(job.get("property"), dict) else {}
+
+    def _ids(values):
+        out = set()
+        for val in values:
+            if val is None or isinstance(val, bool):
+                continue
+            s = str(val).strip()
+            if s:
+                out.add(s)
+        return out
+
+    mine = _ids((job.get("jobid"), jprop.get("_jobid"), jprop.get("jobid")))
+    theirs = _ids((card.get("jobid"), prop.get("_jobid"), prop.get("jobid"), card.get("id")))
+    if mine and (mine & theirs):
+        return True
+
+    my_obj = _ids((job.get("objectid"), job.get("objectId"), jprop.get("objectid"), jprop.get("objectId")))
+    their_obj = _ids((card.get("objectId"), card.get("objectid"), prop.get("objectid"), prop.get("objectId")))
+    if my_obj and (my_obj & their_obj):
+        return True
+
+    my_live = _ids((job.get("liveId"), jprop.get("liveId")))
+    their_live = _ids((prop.get("liveId"),))
+    if my_live and (my_live & their_live):
+        return True
+    return False
+
+
 def _fill_answers_into_form(questions: dict, is_save: bool):
     """将每道题的 answerField 写回提交表单。
 
     - is_save=True: 仅在 answerSource 为 cover 时写入答案（随机答案留空）。
     - is_save=False: 所有 answer* 字段直接写入（提交时保留随机答案）。
+    - 填空题同步写入 ``answerEditor<qid><1..n>`` 与 ``tiankongsize<qid>`` 以匹配超星网页表单。
     """
     for q in questions["questions"]:
-        src = q.get(f'answerSource{q["id"]}', "")
-        # 写入所有 answer* 字段（包括 answer{id}, answer{id}_0 等）
-        for key, val in q["answerField"].items():
+        qid = str(q["id"])
+        src = q.get(f'answerSource{qid}', "")
+        answer_field = q["answerField"]
+        # 写入所有 answer* 字段（包括 answer{id}, answer{id}_0, answerEditor{id}1 等）
+        for key, val in answer_field.items():
             if not isinstance(key, str) or not key.startswith("answer"):
                 continue
             if is_save:
@@ -239,9 +303,39 @@ def _fill_answers_into_form(questions: dict, is_save: bool):
                 questions[key] = val
 
         # 写入 answertype{id}
-        answertype_key = f'answertype{q["id"]}'
-        if answertype_key in q["answerField"]:
-            questions[answertype_key] = q["answerField"][answertype_key]
+        answertype_key = f'answertype{qid}'
+        if answertype_key in answer_field:
+            questions[answertype_key] = answer_field[answertype_key]
+
+        # 填空题补齐 answerEditor<qid><1..n> 与 tiankongsize<qid>（upstream #615）
+        if q.get("type") == "completion":
+            effective_val = str(answer_field.get(f"answer{qid}", "") or "")
+            if is_save and src != "cover":
+                effective_val = ""
+            raw_tk = questions.get(f"tiankongsize{qid}") or answer_field.get(f"tiankongsize{qid}")
+            hint_count = int(str(raw_tk).strip()) if (raw_tk is not None and str(raw_tk).strip().isdigit() and int(str(raw_tk).strip()) > 0) else None
+            editor_prefix = f"answerEditor{qid}"
+            underscore_prefix = f"answer{qid}_"
+            existing_editors = sorted(
+                (k for k in answer_field if isinstance(k, str) and k.startswith(editor_prefix) and k[len(editor_prefix):].isdigit()),
+                key=lambda k: int(k[len(editor_prefix):]),
+            )
+            existing_underscores = sorted(
+                (k for k in answer_field if isinstance(k, str) and k.startswith(underscore_prefix) and k[len(underscore_prefix):].isdigit()),
+                key=lambda k: int(k[len(underscore_prefix):]),
+            )
+            if existing_editors:
+                count = max(len(existing_editors), hint_count or 0)
+                questions[f"tiankongsize{qid}"] = str(count)
+            elif existing_underscores:
+                count = max(len(existing_underscores), hint_count or 0)
+                for idx, ukey in enumerate(existing_underscores, 1):
+                    uval = str(answer_field.get(ukey, "") or "")
+                    questions[f"answerEditor{qid}{idx}"] = "" if (is_save and src != "cover") else uval
+                questions[f"tiankongsize{qid}"] = str(count)
+            else:
+                comp_fields = build_completion_answer_fields(q, effective_val, blank_count=hint_count)
+                questions.update(comp_fields)
 
 
 class Account:
@@ -692,6 +786,10 @@ class Chaoxing:
                 logger.info("该章节未开放")
                 return [], _job_info
 
+            for _item in _job_list:
+                if isinstance(_item, dict):
+                    _item.setdefault("card_num", str(_possible_num))
+                    _item.setdefault("knowledgeid", str(point["id"]))
             job_list += _job_list
             passed_jobs.extend(_job_info.get('passed_jobs', []))
             job_info.update(_job_info)
@@ -969,6 +1067,152 @@ class Chaoxing:
         return self._refresh_video_status(session, job, _type, cancel_check)
 
 
+    def card_state(
+        self,
+        session: requests.Session,
+        course: dict,
+        job: dict,
+        job_info: Optional[dict] = None,
+        cancel_check=None,
+    ) -> Optional[bool]:
+        """Read-only check of whether Chaoxing shows ``job`` as passed on its knowledge/cards page.
+
+        Returns ``True`` (passed), ``False`` (present and not passed), or ``None`` (indeterminate /
+        missing card context).
+        """
+        if _is_cancelled(cancel_check) or not isinstance(job, dict) or not isinstance(course, dict):
+            return None
+        knowledge_id = str(
+            job.get("knowledgeid")
+            or (job_info.get("knowledgeid") if isinstance(job_info, dict) else "")
+            or ""
+        ).strip()
+        if not knowledge_id:
+            return None
+        card_num = job.get("card_num")
+        num_str = str(card_num) if card_num is not None and str(card_num).strip() != "" else "0"
+        params = {
+            "clazzid": course.get("clazzId", ""),
+            "courseid": course.get("courseId", ""),
+            "knowledgeid": knowledge_id,
+            "ut": "s",
+            "cpi": course.get("cpi", ""),
+            "v": "2025-0424-1038-3",
+            "mooc2": 1,
+            "num": num_str,
+        }
+        try:
+            resp = self._get_past_captcha(
+                session,
+                "https://mooc1.chaoxing.com/mooc-ans/knowledge/cards",
+                cancel_check,
+                params=params,
+                timeout=8,
+            )
+        except Exception as exc:
+            logger.debug("读取任务点卡片状态失败: {}", exc)
+            return None
+        if getattr(resp, "status_code", None) != 200:
+            return None
+        cards_data = _parse_card_arg_json(getattr(resp, "text", "") or "")
+        if not isinstance(cards_data, dict):
+            return None
+        attachments = cards_data.get("attachments")
+        if not isinstance(attachments, list):
+            return None
+        matched = [c for c in attachments if isinstance(c, dict) and same_card(c, job)]
+        if not matched:
+            return None
+        return any(_normalize_bool(c.get("isPassed", False)) for c in matched)
+
+    def card_passed(
+        self,
+        session: requests.Session,
+        course: dict,
+        job: dict,
+        job_info: Optional[dict] = None,
+        cancel_check=None,
+    ) -> bool:
+        """Return True iff the read-only knowledge/cards page confirms ``job`` is passed."""
+        return self.card_state(session, course, job, job_info, cancel_check=cancel_check) is True
+
+    @staticmethod
+    def _parse_int_field(value) -> Optional[int]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            if isinstance(value, float):
+                if value != value:  # NaN
+                    return None
+                return int(value)
+            if isinstance(value, int):
+                return value
+            text = str(value).strip()
+            if not text:
+                return None
+            return int(float(text))
+        except (TypeError, ValueError):
+            return None
+
+    def _confirm_video_end(
+        self,
+        session: requests.Session,
+        course: dict,
+        job: dict,
+        job_info: dict,
+        dtoken: str,
+        duration: int,
+        _type: Literal["Video", "Audio"],
+        headers: dict,
+        cancel_check=None,
+    ) -> StudyResult:
+        """Confirm video completion after the first end isdrag=4 returned isPassed=False.
+
+        Polls read-only card state with escalating delays (3s, 6s, 12s) before sending at most
+        one additional isdrag=4 and a final read-only card check (5s), avoiding captcha-triggering
+        isdrag=4 request storms.
+        """
+        name = job.get("name", job.get("jobid", ""))
+        for idx, wait_seconds in enumerate(VIDEO_END_CONFIRM_WAITS, 1):
+            logger.info("已到结尾，等待平台确认（第 {} 次查看任务点）: {}", idx, name)
+            if _wait_for_cancel(wait_seconds, cancel_check):
+                logger.warning("已停止, 中断当前任务: {}", name)
+                return StudyResult.SKIPPED
+            if self.card_passed(session, course, job, job_info, cancel_check=cancel_check):
+                logger.info("平台已确认完成（任务点显示完成）: {}", name)
+                return StudyResult.SUCCESS
+
+        passed, state = self.video_progress_log(
+            session,
+            course,
+            job,
+            job_info,
+            dtoken,
+            duration,
+            duration,
+            _type,
+            headers=headers,
+            cancel_check=cancel_check,
+            _isdrag=4,
+        )
+        if _is_cancelled(cancel_check):
+            return StudyResult.SKIPPED
+        if passed:
+            logger.info("任务完成: {}", name)
+            return StudyResult.SUCCESS
+        if state == 403:
+            logger.warning("结尾确认上报返回 403/验证码，不再重复上报，改为查看任务点状态: {}", name)
+
+        if _wait_for_cancel(VIDEO_END_FINAL_WAIT, cancel_check):
+            logger.warning("已停止, 中断当前任务: {}", name)
+            return StudyResult.SKIPPED
+        if self.card_passed(session, course, job, job_info, cancel_check=cancel_check):
+            logger.info("平台已确认完成（任务点显示完成）: {}", name)
+            return StudyResult.SUCCESS
+
+        logger.error("视频结束点确认仍未通过 (isPassed=false)，终止当前任务防止死循环与验证码拦截: {}", name)
+        return StudyResult.ERROR
+
     def _get_video_wait_time(self) -> int:
         return int(random.uniform(30, 90))
 
@@ -991,22 +1235,26 @@ class Chaoxing:
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
 
-        if _video_info is None:
+        if not isinstance(_video_info, dict):
             logger.error("获取视频信息失败, 跳过任务: {}", _job["name"])
             return StudyResult.ERROR
 
-        _dtoken = _video_info["dtoken"]
+        _dtoken = str(_video_info.get("dtoken") or "").strip()
+        duration = self._parse_int_field(_video_info.get("duration"))
+        if not _dtoken or duration is None:
+            logger.error("视频状态缺少有效的 dtoken 或 duration, 跳过任务: {}", _job["name"])
+            return StudyResult.ERROR
 
         # Time in the real world: last_iter, gc.THRESHOLD
         # Time in the video (can be scaled with the speed factor): duration, play_time, last_log_time, wait_time
 
-        duration = int(_video_info["duration"])
         if duration <= 0:
             logger.info("视频时长为0，跳过: {}", _job["name"])
             return StudyResult.SUCCESS
 
-        raw_play_time = int(_job["playTime"]) // 1000
-        play_time = self._get_video_resume_time_seconds(_job["playTime"], duration)
+        raw_play_time_ms = self._parse_int_field(_job.get("playTime", 0)) or 0
+        raw_play_time = raw_play_time_ms // 1000
+        play_time = self._get_video_resume_time_seconds(raw_play_time_ms, duration)
         if raw_play_time >= duration:
             logger.info(
                 "视频续播点 {}s 已达到或超过总时长 {}s，按官方播放器规则从 0s 重新播放: {}",
@@ -1032,8 +1280,7 @@ class Chaoxing:
         try:
             forbidden_retry = 0
             max_forbidden_retry = 2
-            finish_attempts = 0
-            max_finish_attempts = 5
+            near_end_checked = False
             passed = False
             if _is_cancelled(cancel_check):
                 return StudyResult.SKIPPED
@@ -1041,8 +1288,8 @@ class Chaoxing:
             while not passed:
                 if _is_cancelled(cancel_check):
                     return StudyResult.SKIPPED
-                # Sometimes the last request needs to be sent several times to complete the task
-                if last_log_time is None or play_time - last_log_time >= wait_time or play_time == duration:
+                if last_log_time is None or play_time - last_log_time >= wait_time or play_time >= duration:
+                    is_initial_report = last_log_time is None
                     is_finish_report = play_time >= duration
                     isdrag_val = 4 if is_finish_report else 3
                     passed, state = self.video_progress_log(_session, _course, _job, _job_info, _dtoken, duration,
@@ -1064,23 +1311,36 @@ class Chaoxing:
                         if _wait_for_cancel(random.uniform(2, 4), cancel_check):
                             return StudyResult.SKIPPED
                         refreshed_meta = self._recover_after_forbidden(_session, _job, _type, cancel_check)
-                        if refreshed_meta:
-                            # FIXME: Maybe it should be considered an error if those keys aren't present in the refreshed meta, so we perhaps shouldn't use get()
-                            _dtoken = refreshed_meta.get("dtoken", _dtoken)
-                            # The refreshed duration must feed the next enc/clipTime,
-                            # otherwise every later report replays the stale value
-                            # and keeps hitting 403 until the task is skipped.
-                            duration = int(refreshed_meta.get("duration", duration))
-                            if refreshed_meta.get("playTime") is not None:
-                                play_time = self._get_video_resume_time_seconds(
-                                    refreshed_meta["playTime"], duration
-                                )
-                            if play_time < duration:
-                                finish_attempts = 0
-                            last_log_time = None
+                        if not isinstance(refreshed_meta, dict):
+                            logger.error("会话恢复失败，未能获取刷新后的视频元数据: {}", _job["name"])
+                            return StudyResult.ERROR
+                        fresh_dtoken = str(refreshed_meta.get("dtoken") or "").strip()
+                        fresh_duration = self._parse_int_field(refreshed_meta.get("duration"))
+                        if not fresh_dtoken or fresh_duration is None or fresh_duration <= 0:
+                            logger.error(
+                                "会话恢复失败，刷新后的元数据缺少有效的 dtoken 或 duration: {}",
+                                _job["name"],
+                            )
+                            return StudyResult.ERROR
+                        _dtoken = fresh_dtoken
+                        # The refreshed duration must feed the next enc/clipTime,
+                        # otherwise every later report replays the stale value
+                        # and keeps hitting 403 until the task is skipped.
+                        duration = fresh_duration
+                        if refreshed_meta.get("playTime") is not None:
+                            parsed_pt = self._parse_int_field(refreshed_meta.get("playTime"))
+                            if parsed_pt is not None:
+                                play_time = self._get_video_resume_time_seconds(parsed_pt, duration)
+                            else:
+                                logger.debug("刷新后的 playTime 无法解析，保持当前进度: {}", refreshed_meta.get("playTime"))
+                                play_time = min(play_time, duration)
+                        else:
+                            play_time = min(play_time, duration)
+                        last_log_time = None
+                        last_iter = time.time()
 
-                            logger.debug("Refreshed token: {}, duration: {}", _dtoken, duration)
-                            continue
+                        logger.debug("Refreshed token: {}, duration: {}, play_time: {}", _dtoken, duration, play_time)
+                        continue
 
                     elif not passed and state != 200:
                         return StudyResult.ERROR
@@ -1089,32 +1349,99 @@ class Chaoxing:
                     last_log_time = play_time
                     if passed:
                         break
-                    if is_finish_report:
-                        finish_attempts += 1
-                        if finish_attempts >= max_finish_attempts:
-                            logger.error(
-                                "视频结束点连续上报 {} 次仍未通过 (isPassed=false)，终止当前任务防止死循环: {}",
-                                finish_attempts,
-                                _job["name"],
-                            )
-                            return StudyResult.ERROR
-                        backoff = min(2.0 * (2 ** (finish_attempts - 1)), 16.0)
+
+                    # Near-end already-recorded video (playTime >= duration - 5): check card state /
+                    # send one isdrag=4, and if still unpassed reset play_time=0 to re-watch cleanly.
+                    if (
+                        is_initial_report
+                        and not is_finish_report
+                        and not near_end_checked
+                        and play_time > 0
+                        and play_time >= duration - 5
+                    ):
+                        near_end_checked = True
+                        if self.card_passed(_session, _course, _job, _job_info, cancel_check=cancel_check):
+                            logger.info("平台确认已完成（按已记录的进度）: {}", _job["name"])
+                            break
+                        end_passed, end_state = self.video_progress_log(
+                            _session,
+                            _course,
+                            _job,
+                            _job_info,
+                            _dtoken,
+                            duration,
+                            duration,
+                            _type,
+                            headers=headers,
+                            cancel_check=cancel_check,
+                            _isdrag=4,
+                        )
+                        if _is_cancelled(cancel_check):
+                            return StudyResult.SKIPPED
+                        if end_passed:
+                            logger.info("平台确认已完成（按已记录的进度）: {}", _job["name"])
+                            break
+                        if end_state != 200:
+                            return StudyResult.FORBIDDEN if end_state == 403 else StudyResult.ERROR
                         logger.warning(
-                            "视频结束点上报未通过 (第 {}/{} 次)，{}s 后重试: {}",
-                            finish_attempts,
-                            max_finish_attempts,
-                            int(backoff),
+                            "平台记录已看到结尾（{}/{}s）但未确认完成，从头重新观看: {}",
+                            int(play_time),
+                            duration,
                             _job["name"],
                         )
-                        if _wait_for_cancel(backoff, cancel_check):
-                            logger.warning("已停止, 中断当前任务: {}", _job["name"])
+                        play_time = 0
+                        reset_passed, reset_state = self.video_progress_log(
+                            _session,
+                            _course,
+                            _job,
+                            _job_info,
+                            _dtoken,
+                            duration,
+                            0,
+                            _type,
+                            headers=headers,
+                            cancel_check=cancel_check,
+                            _isdrag=3,
+                        )
+                        if _is_cancelled(cancel_check):
                             return StudyResult.SKIPPED
+                        if reset_passed:
+                            logger.info("平台确认已完成: {}", _job["name"])
+                            break
+                        if reset_state != 200:
+                            return StudyResult.FORBIDDEN if reset_state == 403 else StudyResult.ERROR
+                        last_log_time = 0
                         last_iter = time.time()
+                        pbar.n = 0
                         continue
 
-                dt = (time.time() - last_iter) * _speed # Since uploading the progress takes time, we assume that the video is still playing in the background, so manually calculate the time elapsed is required
-                last_iter = time.time()
-                play_time = min(duration, play_time+dt)
+                    if is_finish_report:
+                        return self._confirm_video_end(
+                            _session,
+                            _course,
+                            _job,
+                            _job_info,
+                            _dtoken,
+                            duration,
+                            _type,
+                            headers,
+                            cancel_check=cancel_check,
+                        )
+
+                now = time.time()
+                raw_dt = now - last_iter
+                last_iter = now
+                if raw_dt > VIDEO_SUSPEND_GUARD_SECONDS:
+                    logger.warning(
+                        "检测到系统休眠或进程挂起（单次间隔 {:.1f}s > {:.0f}s），忽略异常时长跳变: {}",
+                        raw_dt,
+                        VIDEO_SUSPEND_GUARD_SECONDS,
+                        _job["name"],
+                    )
+                # Since uploading the progress takes time, we assume that the video is still playing
+                # in the background, guarded against OS sleep/suspend jumps.
+                dt = clamp_watch_elapsed(raw_dt) * _speed
+                play_time = min(duration, play_time + dt)
 
                 pbar.n = int(play_time)
                 try:
@@ -1226,21 +1553,55 @@ class Chaoxing:
                 else:
                     raise ValueError("测验页面重定向次数过多")
 
+                resp_url = str(getattr(_resp, "url", "") or current_url)
+                resp_text = str(getattr(_resp, "text", "") or "")
+                resp_status = getattr(_resp, "status_code", None)
+
+                # 检测到反爬验证码页时退避重试，避免连续请求加重风控
+                if is_captcha_page(resp_url, resp_text):
+                    logger.warning("章节测验页面触发验证码拦截，退避等待后重试 ({}/{})", retries + 1, max_retries)
+                    retries += 1
+                    if retries >= max_retries:
+                        raise CaptchaNotPassed("超星要求输入图片验证码")
+                    if _wait_for_cancel(max(3.0, float(delay)) * retries, cancel_check):
+                        return None, None
+                    continue
+
                 # 未创建完成该测验则不进行答题，目前遇到的情况是未创建完成等同于没题目
-                if '教师未创建完成该测验' in _resp.text:
+                if '教师未创建完成该测验' in resp_text:
                     raise PermissionError("教师未创建完成该测验")
 
-                with self.session_manager.context():
-                    questions = decode_questions_info(_resp.text)
+                # 已批阅视图无需重试或解码作答表单
+                if is_graded_work_page(resp_url, resp_text):
+                    return (_resp, {"submitted_status": "已批阅", "questions": []})
 
-                if _resp.status_code == 200 and (
-                    questions.get("submitted_status") or questions.get("questions")
-                ):
+                if resp_status != 200:
+                    logger.warning(
+                        f"无效响应 (Code: {resp_status if resp_status is not None else 'Unknown'}), 重试中... ({retries + 1}/{max_retries})"
+                    )
+                    retries += 1
+                    if _wait_for_cancel(max(3.0, float(delay)) * retries, cancel_check):
+                        return None, None
+                    continue
+
+                with self.session_manager.context():
+                    questions = decode_questions_info(resp_text)
+
+                if questions.get("submitted_status") or questions.get("questions"):
                     return (_resp, questions)
+
+                # 对 200 但无题目的页面进行分类：已提交/已关闭属于不可重试终态，避免白白重试
+                empty_kind = classify_empty_work_page(200, resp_text)
+                if empty_kind == "submitted":
+                    return (_resp, {"submitted_status": "已提交", "questions": []})
+                if empty_kind == "closed":
+                    raise PermissionError("章节测验已截止或未到作答时间")
 
                 logger.warning(
                     f"无效响应 (Code: {getattr(_resp, 'status_code', 'Unknown')}), 重试中... ({retries + 1}/{max_retries})")
 
+            except CaptchaNotPassed:
+                raise
             except requests.exceptions.RequestException as e:
                 logger.warning(f"请求失败: {str(e)[:50]}, 重试中... ({retries + 1}/{max_retries})")
             retries += 1
@@ -1258,10 +1619,48 @@ class Chaoxing:
             q["_answer_origin"] = "random"
             q["_raw_answer"] = answer
         else:
-            matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
-            answer = matched.answer or ""
-            if matched.fields:
-                q["answerField"].update(matched.fields)
+            if q.get("type") == "completion":
+                qid = str(q.get("id", ""))
+                blank_fields = q.get("blankFields")
+                if isinstance(blank_fields, list) and blank_fields:
+                    blank_keys = [str(k) for k in blank_fields if str(k)]
+                else:
+                    editor_prefix = f"answerEditor{qid}"
+                    underscore_prefix = f"answer{qid}_"
+                    af = q.get("answerField") or {}
+                    blank_keys = [
+                        k for k in af
+                        if isinstance(k, str) and (
+                            (k.startswith(editor_prefix) and k[len(editor_prefix):].isdigit())
+                            or (k.startswith(underscore_prefix) and k[len(underscore_prefix):].isdigit())
+                        )
+                    ]
+                    blank_keys.sort(
+                        key=lambda k: int(k[len(editor_prefix):]) if k.startswith(editor_prefix) else int(k[len(underscore_prefix):])
+                    )
+                expected_n = len(blank_keys) or int(q.get("blankCount") or 0)
+                if expected_n > 1:
+                    parts = split_blanks(res, expected_n)
+                    if len(parts) == expected_n and all(parts):
+                        answer = str(res).strip()
+                        if blank_keys:
+                            q["answerField"].update(dict(zip(blank_keys, parts)))
+                        else:
+                            for idx, part in enumerate(parts, 1):
+                                q["answerField"][f"answerEditor{qid}{idx}"] = part
+                            q["answerField"][f"tiankongsize{qid}"] = str(expected_n)
+                    else:
+                        answer = ""
+                else:
+                    matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
+                    answer = matched.answer or ""
+                    if matched.fields:
+                        q["answerField"].update(matched.fields)
+            else:
+                matched = match_answer(res, q, self.tiku.true_list, self.tiku.false_list)
+                answer = matched.answer or ""
+                if matched.fields:
+                    q["answerField"].update(matched.fields)
 
             if not answer:
                 logger.warning("找到答案但答案未能匹配 -> {}\t随机选择答案", truncated(res, limit=240))
@@ -1470,20 +1869,31 @@ class Chaoxing:
             },
         )
         action_label = "提交" if form_data.get("pyFlag") == "" else "保存"
+        resp_url = str(getattr(res, "url", "") or "")
+        resp_text = str(getattr(res, "text", "") or "")
         if res.status_code == 200:
             res_json = Chaoxing._parse_json_dict(res, f"{action_label}答题")
             if res_json is None:
+                if is_captcha_page(resp_url, resp_text):
+                    logger.error(f"{action_label}答题失败 -> 超星要求输入图片验证码")
                 return False, StudyResult.ERROR
             if res_json.get("status"):
                 logger.info(f'{action_label}答题成功 -> {res_json.get("msg", "")}')
                 return True, None
             msg = str(res_json.get("msg", ""))
-            if "已过期" in msg:
-                logger.warning(f"{action_label}答题失败(作业已过期，将跳过本作业) -> {msg}")
+            kind = refusal_kind(msg)
+            if kind == "closed":
+                logger.warning(f"{action_label}答题失败(作业已过期/已截止/无作答次数，将跳过本作业) -> {msg}")
                 return False, StudyResult.SKIPPED
-            logger.error(f"{action_label}答题失败 -> {msg}")
+            if kind == "submitted":
+                logger.info(f"{action_label}答题提示已提交/已批阅，跳过重复提交 -> {msg}")
+                return False, StudyResult.SKIPPED
+            logger.error(f"{action_label}答题失败[{kind}] -> {msg}")
             return False, StudyResult.ERROR
-        logger.error(f"{action_label}答题失败 -> {res.text}")
+        if is_captcha_page(resp_url, resp_text):
+            logger.error(f"{action_label}答题失败 -> 超星要求输入图片验证码 (HTTP {res.status_code})")
+        else:
+            logger.error(f"{action_label}答题失败 -> {resp_text}")
         return False, StudyResult.ERROR
 
     def _fill_retry_questions(

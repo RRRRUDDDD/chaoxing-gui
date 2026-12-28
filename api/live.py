@@ -199,11 +199,13 @@ def _is_live_finish_success(text: str) -> bool:
         return False
     if not isinstance(payload, dict):
         return False
+    data = payload.get("data")
+    if isinstance(data, dict) and data.get("accepted") is False:
+        return False
     if str(payload.get("legacy") or "").strip() == "@success":
         return True
     result = payload.get("result")
-    data = payload.get("data")
-    if result in (1, "1", True) and (not isinstance(data, dict) or data.get("accepted") is not False):
+    if result in (1, "1", True):
         return True
     return False
 

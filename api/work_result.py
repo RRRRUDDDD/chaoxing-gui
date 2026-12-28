@@ -45,6 +45,113 @@ def canonical_work_url(value: str, *, base: str = _MOOC_BASE) -> str:
         path=lambda p: bool(_WORK_PAGE_PATH_RE.fullmatch(p)),
     )
 
+WORK_SUBMITTED_MARKS = (
+    '待批阅',
+    '已批阅',
+    '已提交',
+    '已完成',
+    '本次成绩',
+    '最终成绩',
+    '查看作答记录',
+)
+WORK_CLOSED_MARKS = (
+    '已截止',
+    '已过期',
+    '截止时间已过',
+    '作答时间已结束',
+    '不在作答时间',
+    '未开始',
+    '未到开始时间',
+    '不允许作答',
+    '已关闭',
+)
+_GRADED_MARK_RE = re.compile(r'class="[^"]*(?:myAnswerBx|marking_(?:dui|cuo|bandui))')
+_FILLABLE_ANSWER_INPUT_RE = re.compile(r'name="answer\d+"')
+
+
+def is_captcha_page(url: str, html: str) -> bool:
+    """Detect Chaoxing's anti-spider image verification page by URL or body markers."""
+    url_low = str(url or '').lower()
+    html_low = str(html or '').lower()
+    return (
+        'antispidershowverify' in url_low
+        or 'processverify.ac' in html_low
+        or 'processverifypng.ac' in html_low
+    )
+
+
+def is_graded_work_page(url: str, html: str) -> bool:
+    """Detect Chaoxing's marked/graded (已批阅) work view without fillable inputs."""
+    if 'selectWorkQuestionYiPiYue' in str(url or ''):
+        return True
+    text = str(html or '')
+    return bool(_GRADED_MARK_RE.search(text) and not _FILLABLE_ANSWER_INPUT_RE.search(text))
+
+
+def classify_empty_work_page(status: int, text: str) -> str:
+    """Classify a work page with no decoded questions: 'submitted', 'closed', 'empty', or ''."""
+    if status != 200:
+        return ''
+    body = str(text or '')
+    if any(mark in body for mark in WORK_SUBMITTED_MARKS):
+        return 'submitted'
+    if any(mark in body for mark in WORK_CLOSED_MARKS):
+        return 'closed'
+    return 'empty'
+
+
+def refusal_kind(msg: str) -> str:
+    """Classify a work/quiz submission refusal message into a fixed category.
+
+    Returns one of: 'login', 'busy', 'closed', 'submitted', 'verify', 'access', 'param', 'other'.
+    """
+    text = str(msg or '')
+
+    def _has(marks):
+        return any(m in text for m in marks)
+
+    no_attempts = _has(('没有作答机会', '没有答题机会')) or (
+        _has(('作答次数', '答题次数', '提交次数', '重做次数'))
+        and _has(('用完', '用尽', '超过', '超出', '上限', '已达'))
+    )
+    work_context = _has(('作业', '测验', '检测', '考试', '作答', '答题', '提交时间'))
+    closed = any(
+        mark in text and (mark not in ('已过期', '已关闭', '已结束') or work_context)
+        for mark in (*WORK_CLOSED_MARKS, '已结束')
+    )
+
+    if _has(('登录', '登陆')):
+        return 'login'
+    if _has(('频繁', '过快', '太快', '稍后')):
+        return 'busy'
+    if closed or no_attempts:
+        return 'closed'
+    if _has(('已提交', '已经提交', '重复提交', '已批阅')):
+        return 'submitted'
+    if _has(('人脸', '验证')):
+        return 'verify'
+    if _has(('权限', '不在班级', '没有加入')):
+        return 'access'
+    if _has(('参数', '无效', '非法')):
+        return 'param'
+    return 'other'
+
+
+def status_kind(status: int) -> str:
+    """Normalize a non-200 HTTP status into a fixed category name."""
+    if status == 401:
+        return 'http401'
+    if status == 403:
+        return 'http403'
+    if status == 404:
+        return 'http404'
+    if status == 429:
+        return 'http429'
+    if 500 <= status <= 599:
+        return 'http5xx'
+    return 'http_other'
+
+
 _RECORDS = 'https://mooc1.chaoxing.com/mooc-ans/work/record-list'
 _DETAIL = 'https://mooc1.chaoxing.com/mooc-ans/work/record-detail'
 # 平台在打开作业页时就以 0 分占位创建作答记录，提交后原地更新同一条记录的成绩
@@ -350,10 +457,12 @@ def parse_detail(text):
                 my_answer = re.sub(r'^我的答案\s*[:：]\s*', '', raw_text).strip() or None
 
         status = _extract_question_grade_status(node)
-        parse_ok = all(a is not None for a in answers)
-        same_text = answers[0] == answers[1] if parse_ok else None
-        if status == 'unknown' and parse_ok:
+        has_both_answers = all(a is not None for a in answers)
+        same_text = answers[0] == answers[1] if has_both_answers else None
+        if status == 'unknown' and has_both_answers:
             status = 'right' if _normalize_grade_text(answers[0]) == _normalize_grade_text(answers[1]) else 'wrong'
+        parse_ok = (my_answer is not None) and (correct_answer is not None or status in ('right', 'wrong', 'half'))
+        correct_flag = True if status == 'right' else (False if status in ('wrong', 'half') else None)
 
         # Equality of displayed strings is informative, not a grading oracle.
         rows.append({
@@ -361,6 +470,7 @@ def parse_detail(text):
             'parse_ok': parse_ok,
             'same_text': same_text,
             'status': status,
+            'correct': correct_flag,
             'my_answer': my_answer,
             'correct_answer': correct_answer,
         })

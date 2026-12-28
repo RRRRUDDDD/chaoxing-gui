@@ -473,11 +473,13 @@ def _process_attachment_cards(
         if card.get("job") is None:
             # 部分课程的作业(workid)卡片没有 job 字段，作业ID藏在 property._jobid / property.workid 中。
             # 若不处理，这类作业会在解析阶段被丢弃，导致章节"标记已完成但作业从未提交"。
+            # 标记 _no_job=True 供调度器识别（非任务点作业在已完成章节中跳过，避免 403 风暴与误报）。
             if isinstance(card.get("type"), str) and card.get("type", "").lower() == "workid":
                 if "otherInfo" in card and isinstance(card["otherInfo"], str):
                     card["otherInfo"] = card["otherInfo"].split("&")[0]
                 work_job = _process_work_task(card)
                 if work_job and work_job.get("jobid"):
+                    work_job["_no_job"] = True
                     job_list.append(work_job)
                 continue
             # 尝试识别阅读任务
@@ -789,6 +791,16 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
             for item in parsed_items:
                 item["undecodable"] = True
         if parsed_items:
+            for item in parsed_items:
+                item_id = str(item.get("id") or "").strip()
+                if item_id and not item.get("blankCount"):
+                    raw_tk = form_data.get(f"tiankongsize{item_id}")
+                    if raw_tk is not None and str(raw_tk).strip().isdigit():
+                        tk_count = int(str(raw_tk).strip())
+                        if tk_count > 0:
+                            item["blankCount"] = tk_count
+                            if item.get("type") == "unknown":
+                                item["type"] = "completion"
             effective_qid = qid or str(parsed_items[0].get("parent_id") or parsed_items[0].get("id") or "").strip()
             if effective_qid and effective_qid not in top_question_ids:
                 top_question_ids.append(effective_qid)
@@ -969,22 +981,49 @@ def _process_question(div_tag, font_decoder=None) -> Optional[Dict[str, Any]]:
         f"answertype{question_id}": q_type_code,
     }
 
-    # 兼容填空题等可能存在的多个 answer* 字段（例如 answer{id}_0 等）：
-    # 收集当前题目 div 下所有 name 中包含 "answer" 且与本题相关的 input 字段名，
-    # 以便后续按照原始字段名回填答案。
+    # 兼容填空题等可能存在的多个 answer* 字段（例如 answer{id}_0、answerEditor{id}1、tiankongsize{id} 等）：
+    # 收集当前题目 div 下所有相关字段名，以便后续按照原始字段名回填答案。
+    blank_fields: List[str] = []
+    blank_count = 0
+    editor_prefix = f"answerEditor{question_id}"
+    underscore_prefix = f"answer{question_id}_"
     for input_tag in div_tag.find_all(["input", "textarea"]):
-        name = input_tag.attrs.get("name", "")
-        if not name or "answer" not in name:
+        name = str(input_tag.attrs.get("name") or "").strip()
+        if not name:
             continue
-        # 仅保留与当前题目 ID 相关的字段，避免污染其他题目的字段
         if question_id and question_id not in name:
             continue
+        if question_id and name == f"tiankongsize{question_id}":
+            raw_val = str(input_tag.attrs.get("value") or "").strip()
+            answer_field[name] = raw_val
+            if raw_val.isdigit():
+                blank_count = max(blank_count, int(raw_val))
+            continue
+        if "answer" not in name:
+            continue
         if name not in answer_field:
-            answer_field[name] = input_tag.attrs.get("value", "")
+            answer_field[name] = input_tag.get_text() if input_tag.name == "textarea" else input_tag.attrs.get("value", "")
+        if question_id and name.startswith(editor_prefix) and name[len(editor_prefix):].isdigit():
+            if name not in blank_fields:
+                blank_fields.append(name)
+        elif question_id and name.startswith(underscore_prefix) and name[len(underscore_prefix):].isdigit():
+            if name not in blank_fields:
+                blank_fields.append(name)
+
+    if blank_fields:
+        def _blank_sort_key(field_name: str) -> int:
+            if field_name.startswith(editor_prefix):
+                return int(field_name[len(editor_prefix):])
+            return int(field_name[len(underscore_prefix):])
+        blank_fields.sort(key=_blank_sort_key)
+        blank_count = max(blank_count, len(blank_fields))
+
+    if blank_count > 0 and q_type == "unknown":
+        q_type = "completion"
 
     material_text = _extract_shared_material(div_tag, font_decoder)
 
-    return {
+    result: Dict[str, Any] = {
         "id": question_id,
         "title": q_title,
         "options": q_options,
@@ -994,6 +1033,11 @@ def _process_question(div_tag, font_decoder=None) -> Optional[Dict[str, Any]]:
         **({"_image_context": {"title": raw_title, "options": "\n".join(raw_options), "urls": image_urls}}
            if image_urls else {}),
     }
+    if blank_fields:
+        result["blankFields"] = blank_fields
+    if blank_count > 0:
+        result["blankCount"] = blank_count
+    return result
 
 
 def _extract_shared_material(div_tag, font_decoder=None) -> str:
@@ -1576,6 +1620,152 @@ def _process_dowork_question(div_tag, font_decoder=None, *, seq_index: int = 1) 
             "urls": all_images,
         }
     return [result]
+
+
+_BLANK_GAP_RE = re.compile(r"\s{2,}")
+_BLANK_MIXED_RE = re.compile(r"[;；,，\n|]+|\s{2,}")
+_BLANK_EDGE_CHARS = ";；,，| \t\r\n\u3000"
+
+
+def split_blanks(answer: Any, n: int) -> List[str]:
+    """按分隔符强度层级拆分多空填空题答案，避免误切数字千分位、C#/F# 或英文短语。
+
+    分隔符优先级（强 -> 弱）：``\\n`` > ``;；`` > ``|`` > ``\\s{2,}`` > ``,，`` > ``#`` > ``、``
+    （仅当所有词均含中文时才允许按单空格拆分，避免 ``"New York"`` 被拆坏）。
+    """
+    if isinstance(answer, list):
+        items = [str(item).strip() for item in answer if item is not None and str(item).strip()]
+        if n <= 1:
+            return [items[0] if items else ""]
+        out = items[:n]
+        if len(out) < n:
+            out.extend([""] * (n - len(out)))
+        return out
+
+    text = str(answer or "").strip()
+    if n <= 1:
+        return [text]
+
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list) and all(isinstance(v, (str, int, float)) for v in parsed):
+                items = [str(v).strip() for v in parsed if str(v).strip()]
+                if items:
+                    out = items[:n]
+                    if len(out) < n:
+                        out.extend([""] * (n - len(out)))
+                    return out
+        except (ValueError, TypeError):
+            pass
+
+    def _clean_parts(raw_parts: List[str]) -> List[str]:
+        cleaned_list: List[str] = []
+        for item in raw_parts:
+            cleaned = item.strip(_BLANK_EDGE_CHARS)
+            if cleaned:
+                cleaned_list.append(cleaned)
+        return cleaned_list
+
+    def _by_chars(seps: str) -> List[str]:
+        pattern = "[" + re.escape(seps) + "]"
+        return _clean_parts(re.split(pattern, text))
+
+    strong_candidates = [
+        _by_chars("\n"),
+        _by_chars(";；"),
+        _by_chars("|"),
+        _clean_parts(_BLANK_GAP_RE.split(text)),
+    ]
+    strong = next((parts for parts in strong_candidates if len(parts) > 1), None)
+    weak = strong is None
+
+    commas = _by_chars(",，")
+    mixed = _clean_parts(_BLANK_MIXED_RE.split(text))
+
+    # "C#, F#" / "C#，F#": 此时 "#" 是词本身的一部分，不能当作分隔符
+    raw_hash = [p for p in text.split("#") if p.strip()]
+    hash_is_word = (
+        text.startswith("#")
+        or text.endswith("#")
+        or any(p[0] in ("，", ",", "、", " ") for p in raw_hash)
+    )
+    hash_parts = _clean_parts(raw_hash) if (weak and not hash_is_word) else []
+
+    stops = _by_chars("、") if (weak and len(mixed) < n) else []
+
+    raw_words = _by_chars(" \u3000\t")
+    words = (
+        raw_words
+        if len(mixed) < 2 and raw_words and all(any("\u4e00" <= ch <= "\u9fff" for ch in w) for w in raw_words)
+        else []
+    )
+
+    more = [strong or [], commas]
+    exact = [more[0], more[1], mixed, hash_parts, stops, words]
+    first_candidate = next((p for p in more if len(p) > 1), None)
+    first_over = first_candidate if (first_candidate is not None and len(first_candidate) > n) else None
+
+    found: Optional[List[str]] = None
+    if first_over is not None and not weak:
+        found = first_over
+    if found is None:
+        for idx, parts in enumerate(exact):
+            if len(parts) == n and (weak or idx != 1):
+                found = parts
+                break
+    if found is None and first_over is not None:
+        found = first_over
+    if found is None:
+        found = next((p for p in (mixed, hash_parts, stops, words) if len(p) > 1), None)
+    if found is None:
+        found = [text]
+
+    result = list(found[:n])
+    if len(result) < n:
+        result.extend([""] * (n - len(result)))
+    return result
+
+
+def build_completion_answer_fields(
+    question: Dict[str, Any],
+    answer: str,
+    *,
+    blank_count: Optional[int] = None,
+) -> Dict[str, str]:
+    """构造填空题的 ``answerEditor<qid><1..n>`` 与 ``tiankongsize<qid>`` 表单字段。"""
+    qid = str(question.get("id") or "").strip()
+    if not qid:
+        return {}
+    count = blank_count
+    if count is None:
+        raw_count = question.get("blankCount")
+        if isinstance(raw_count, int) and raw_count > 0:
+            count = raw_count
+        else:
+            blank_fields = question.get("blankFields")
+            if isinstance(blank_fields, list) and blank_fields:
+                count = len(blank_fields)
+            else:
+                answer_field = question.get("answerField") or {}
+                editor_prefix = f"answerEditor{qid}"
+                underscore_prefix = f"answer{qid}_"
+                detected = [
+                    k for k in answer_field
+                    if isinstance(k, str)
+                    and (
+                        (k.startswith(editor_prefix) and k[len(editor_prefix):].isdigit())
+                        or (k.startswith(underscore_prefix) and k[len(underscore_prefix):].isdigit())
+                    )
+                ]
+                count = len(detected) if detected else 1
+    n = max(1, int(count))
+    parts = split_blanks(answer, n) if str(answer or "").strip() else [""] * n
+    fields: Dict[str, str] = {}
+    for idx, part in enumerate(parts, 1):
+        fields[f"answerEditor{qid}{idx}"] = part
+    fields[f"tiankongsize{qid}"] = str(n)
+    return fields
 
 
 def _extract_title(element, font_decoder=None) -> str:

@@ -144,21 +144,83 @@ def hash_glyph(glyph: Glyph) -> str:
     return hashlib.md5(pos_bin.encode()).hexdigest()
 
 
+def translate_kx(text: str) -> str:
+    """将康熙部首/兼容部首字符归一化为标准汉字。"""
+    return str(text or "").translate(KX_RADICALS_TAB)
+
+
+def _is_cjk(ch: str) -> bool:
+    return "\u4e00" <= ch <= "\u9fff"
+
+
+def _parse_uni_codepoint(name: str) -> Optional[int]:
+    if not isinstance(name, str) or not name.startswith("uni") or len(name) <= 3:
+        return None
+    try:
+        cp = int(name[3:], 16)
+    except ValueError:
+        return None
+    return cp if 0 <= cp <= 0x10FFFF else None
+
+
+def count_undecoded_cjk(
+    dst_fontmap: Dict[str, str],
+    dao: Optional["FontHashDAO"] = None,
+) -> tuple[int, int]:
+    """统计字体映射中 CJK 字符总数与未命中映射表的数量。"""
+    resolved_dao = dao if dao is not None else font_hash_dao()
+    total = 0
+    unknown = 0
+    for name, glyph_hash in dst_fontmap.items():
+        cp = _parse_uni_codepoint(name)
+        if cp is None or not _is_cjk(chr(cp)):
+            continue
+        total += 1
+        if not resolved_dao.find_char(glyph_hash):
+            unknown += 1
+    return total, unknown
+
+
+def report_font_map_diagnostics(
+    dst_fontmap: Dict[str, str],
+    dao: Optional["FontHashDAO"] = None,
+) -> tuple[int, int]:
+    """每页输出一次字体解密诊断日志：仅在映射为空或存在未还原 CJK 字形时告警。"""
+    try:
+        total, unknown = count_undecoded_cjk(dst_fontmap, dao=dao)
+    except FontDecodeError:
+        return 0, 0
+    if total == 0:
+        logger.warning("题目字体解密：加密字体里没有可用的字形映射，题目可能显示乱码")
+    elif unknown > 0:
+        logger.warning(
+            "题目字体解密：加密字体有 {} 个字，{} 个没能还原，题目可能显示乱码",
+            total,
+            unknown,
+        )
+    else:
+        logger.debug("题目字体解密：加密字体有 {} 个字，全部还原", total)
+    return total, unknown
+
+
 def font2map(font_data: Union[IO, Path, str]) -> Dict[str, str]:
     """
     从字体文件或Base64编码的字体数据中提取字形哈希映射表
-    
+
+    同时读取 Unicode ``cmap`` 子表与 ``uniXXXX`` 字形名，兼容 ``post`` 表格式 3
+    （无字形名称）的加密字体。
+
     Args:
         font_data: 字体文件路径、文件对象或Base64编码的字体数据
-    
+
     Returns:
         字形名称到哈希值的映射字典 ({"uni4E00": "hash值", ...})
-    
+
     Raises:
-        ValueError: 当无法解析字体数据时
+        FontDecodeError: 当无法解析字体数据时
     """
-    font_hashmap = {}
-    
+    font_hashmap: Dict[str, str] = {}
+
     # 处理Base64编码的字体数据
     if isinstance(font_data, str) and font_data.startswith("data:application/font-ttf;charset=utf-8;base64,"):
         try:
@@ -169,14 +231,40 @@ def font2map(font_data: Union[IO, Path, str]) -> Dict[str, str]:
     try:
         with TTFont(font_data, lazy=False) as font_file:
             table: table__g_l_y_f = font_file["glyf"]
+            # 1. 优先通过 Unicode cmap 子表建立 码点 -> 字形哈希 映射（兼容 post format 3 无名宇形）
+            if "cmap" in font_file:
+                for subtable in font_file["cmap"].tables:
+                    if not subtable.isUnicode():
+                        continue
+                    for cp, glyph_name in subtable.cmap.items():
+                        char_code = f"uni{cp:X}"
+                        if char_code in font_hashmap:
+                            continue
+                        glyph = table.glyphs.get(glyph_name)
+                        if glyph is None:
+                            continue
+                        glyph_hash = hash_glyph(glyph)
+                        if glyph_hash:
+                            font_hashmap[char_code] = glyph_hash
+
+            # 2. 兼容旧版依赖 uniXXXX 字形名的字体（仅补齐 cmap 未覆盖的条目）
             for name in table.glyphOrder:
-                if name.startswith("uni"):
-                    glyph_hash = hash_glyph(table.glyphs[name])
-                    if glyph_hash:
-                        font_hashmap[name] = glyph_hash
+                if not name.startswith("uni"):
+                    continue
+                cp = _parse_uni_codepoint(name)
+                canonical_key = f"uni{cp:X}" if cp is not None else name
+                if canonical_key in font_hashmap:
+                    continue
+                glyph = table.glyphs.get(name)
+                if glyph is None:
+                    continue
+                glyph_hash = hash_glyph(glyph)
+                if glyph_hash:
+                    font_hashmap[canonical_key] = glyph_hash
     except Exception as e:
         raise FontDecodeError(f"无法解析字体文件: {e}") from e
 
+    report_font_map_diagnostics(font_hashmap)
     return font_hashmap
 
 
@@ -219,5 +307,4 @@ def decrypt(dst_fontmap: Dict[str, str], encrypted_text: str) -> str:
         result.append(char)
     
     # 替换解密后的康熙部首
-    decrypted_text = "".join(result).translate(KX_RADICALS_TAB)
-    return decrypted_text
+    return translate_kx("".join(result))
