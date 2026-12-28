@@ -1,7 +1,7 @@
 import { useContext, useMemo, useState } from 'react';
 import { UNSAFE_DataRouterContext, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, RefreshCw } from 'lucide-react';
-import { Badge, Button, Card, ConfirmDialog, SkeletonCard } from '../../components/ui';
+import { Button, Card, ConfirmDialog, SkeletonCard } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
 import { isTauriDesktop } from '../../lib/desktopBridge';
 import { useTheme } from '../../lib/themeContext';
@@ -39,8 +39,8 @@ function SettingsDataRouterLeaveGuard({ isDirty, onProceed }) {
  * Unified Settings Center (`/settings/*`):
  * - Canonical 4 routes: `/settings/models` (default), `/settings/engine`,
  *   `/settings/preferences`, `/settings/desktop` (Tauri desktop only)
- * - Desktop: left MD3 navigation + right comfortable single-column forms
- * - Mobile (`compact`): level-1 grouped status card list -> drill-down subpages with back bar
+ * - Desktop / Tablet: top horizontal pill tab bar directly above content
+ * - Mobile (`compact`): level-1 grouped status card list -> drill-down subpages with back button + inline pill tab switcher
  * - Unified bottom floating `UnsavedChangesBar` submitting `/api/config` & `/api/ai/rpc` via `Promise.allSettled`
  */
 export function SettingsPage() {
@@ -179,55 +179,106 @@ export function SettingsPage() {
 
   return (
     <div
-      className="mx-auto flex h-full w-full max-w-6xl flex-col gap-4 p-4 pb-28 sm:p-6 sm:pb-28"
+      className="mx-auto flex w-full max-w-[1040px] flex-col gap-5 p-4 pb-28 sm:p-6 sm:pb-28"
       data-testid="settings-page"
     >
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant/60 pb-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
+      {/* Mobile Index Header vs Top Horizontal Pill Tab Bar */}
+      {showMobileIndex ? (
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="truncate text-base font-semibold text-on-surface">设置</h2>
+            <p className="mt-0.5 truncate text-xs text-on-surface-variant">
+              统一管理 AI 模型、双题库引擎、通知偏好与桌面选项
+            </p>
+          </div>
+
+          {settingsReturnTo === '/courses' && (
+            <Button
+              type="button"
+              variant="tonal"
+              size="sm"
+              onClick={handleReturnToCourses}
+              data-testid="return-to-courses-btn"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>返回选课</span>
+            </Button>
+          )}
+        </header>
+      ) : (
+        <div className="flex items-center gap-2 border-b border-outline-variant/60 pb-3">
           {isCompact && hasExplicitValidTab && (
             <Button
               type="button"
               variant="text"
               size="sm"
               onClick={() => navigate('/settings')}
-              className="-ml-2 px-2"
+              className="-ml-2 shrink-0 px-2"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span>设置</span>
             </Button>
           )}
-          <div className="min-w-0">
-            <h1 className="truncate text-lg font-semibold text-on-surface">
-              {showMobileIndex ? '设置' : activeMeta.label}
-            </h1>
-            <p className="mt-0.5 truncate text-xs text-on-surface-variant">
-              {showMobileIndex
-                ? '统一管理 AI 模型、双题库引擎、通知偏好与桌面选项'
-                : activeMeta.description}
-            </p>
-          </div>
-        </div>
 
-        {settingsReturnTo === '/courses' && (
-          <Button
-            type="button"
-            variant="tonal"
-            size="sm"
-            onClick={handleReturnToCourses}
-            data-testid="return-to-courses-btn"
+          <nav
+            aria-label="设置分类导航"
+            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
           >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>返回选课</span>
-          </Button>
-        )}
-      </header>
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              const dirty = Boolean(draft.tabDirty?.[item.id]);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => navigate(item.path)}
+                  className={`md-state-layer inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-4 text-[13.5px] transition-colors duration-150 ease-md-emphasized ${
+                    active
+                      ? 'bg-secondary-container font-semibold text-on-secondary-container'
+                      : 'bg-transparent font-medium text-on-surface-variant hover:text-on-surface'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  {dirty && (
+                    <>
+                      <span
+                        data-testid={`tab-dirty-dot-${item.id}`}
+                        className="h-2 w-2 shrink-0 rounded-full bg-warning"
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">有未保存修改</span>
+                    </>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
-      {/* Mobile Level-1 Grouped Status Cards vs Desktop Two-Column */}
+          {settingsReturnTo === '/courses' && (
+            <Button
+              type="button"
+              variant="tonal"
+              size="sm"
+              onClick={handleReturnToCourses}
+              className="ml-auto shrink-0"
+              data-testid="return-to-courses-btn"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>返回选课</span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Mobile Level-1 Grouped Status Cards vs Active Tab Content */}
       {showMobileIndex ? (
         <div className="space-y-2.5" data-testid="settings-mobile-index">
           {navItems.map((item) => {
             const Icon = item.icon;
+            const dirty = Boolean(draft.tabDirty?.[item.id]);
             return (
               <button
                 key={item.id}
@@ -240,7 +291,19 @@ export function SettingsPage() {
                     <Icon className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-on-surface">{item.label}</p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-semibold text-on-surface">{item.label}</p>
+                      {dirty && (
+                        <>
+                          <span
+                            data-testid={`tab-dirty-dot-${item.id}`}
+                            className="h-2 w-2 shrink-0 rounded-full bg-warning"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">有未保存修改</span>
+                        </>
+                      )}
+                    </div>
                     <p className="mt-0.5 text-xs text-on-surface-variant">
                       {sectionSummaries[item.id]}
                     </p>
@@ -252,44 +315,9 @@ export function SettingsPage() {
           })}
         </div>
       ) : (
-        <div className="grid flex-1 gap-6 md:grid-cols-[224px_minmax(0,1fr)]">
-          {!isCompact && (
-            <nav aria-label="设置分类导航" className="h-fit space-y-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => navigate(item.path)}
-                    className={`md-state-layer flex w-full items-center justify-between gap-2.5 rounded-full px-4 py-2.5 text-left text-[13.5px] font-medium transition-colors ${
-                      active
-                        ? 'bg-secondary-container text-on-secondary-container'
-                        : 'text-on-surface-variant hover:text-on-surface'
-                    }`}
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.id === 'models' && draft.aiDirty && (
-                      <Badge size="sm" variant="warning">已改</Badge>
-                    )}
-                    {item.id === 'engine' && (draft.chaoxingDirty || draft.aiDirty) && (
-                      <Badge size="sm" variant="warning">已改</Badge>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
-
-          <section aria-label={activeMeta.label} className="min-w-0 max-w-4xl">
-            {renderActiveSection()}
-          </section>
-        </div>
+        <section aria-label={activeMeta.label} className="min-w-0 flex-1">
+          {renderActiveSection()}
+        </section>
       )}
 
       <UnsavedChangesBar

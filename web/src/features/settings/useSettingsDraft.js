@@ -8,7 +8,37 @@ import { queryKeys } from '../../app/queryClient';
 import { useKeyboardShortcut } from '../../hooks';
 import { restoreSettings, updateTikuSettings } from '../../lib/courseSelection';
 import { useUiStore } from '../../stores';
-import { countChangedFields } from './settingsHelpers';
+import { canonicalJson, countChangedFields } from './settingsHelpers';
+
+function pickModelsSlice(ai) {
+  return {
+    platforms: ai?.platforms ?? [],
+    selectedTextModels: ai?.selectedTextModels ?? [],
+    selectedSummaryModels: ai?.selectedSummaryModels ?? [],
+    selectedVisionModel: ai?.selectedVisionModel ?? null,
+    selectedAgentModel: ai?.selectedAgentModel ?? null,
+  };
+}
+
+function pickAiEngineSlice(ai) {
+  return {
+    engine: ai?.engine ?? null,
+    search: ai?.search ?? null,
+  };
+}
+
+function pickChaoxingEngineSlice(cx) {
+  return {
+    tiku_config: cx?.tiku_config ?? null,
+  };
+}
+
+function pickPreferencesSlice(cx) {
+  return {
+    notification_config: cx?.notification_config ?? null,
+    shutdown_on_complete: Boolean(cx?.shutdown_on_complete),
+  };
+}
 
 export function shouldBlockSettingsLeave({ isDirty, currentPathname, nextPathname }) {
   if (!isDirty) return false;
@@ -103,6 +133,31 @@ export function useSettingsDraft() {
   const isDirty = chaoxingDirty || aiDirty;
   const hasInvalidFields = Object.keys(invalidFields).length > 0;
   const hasSaveErrors = Boolean(saveErrors.chaoxing || saveErrors.ai);
+
+  const tabDirty = useMemo(() => {
+    const models = Boolean(
+      aiOverride && aiBase
+      && canonicalJson(pickModelsSlice(aiBase)) !== canonicalJson(pickModelsSlice(aiOverride)),
+    );
+    const engineChaoxing = Boolean(
+      chaoxingOverride && chaoxingBase
+      && canonicalJson(pickChaoxingEngineSlice(chaoxingBase)) !== canonicalJson(pickChaoxingEngineSlice(chaoxingOverride)),
+    );
+    const engineAi = Boolean(
+      aiOverride && aiBase
+      && canonicalJson(pickAiEngineSlice(aiBase)) !== canonicalJson(pickAiEngineSlice(aiOverride)),
+    );
+    const preferences = Boolean(
+      chaoxingOverride && chaoxingBase
+      && canonicalJson(pickPreferencesSlice(chaoxingBase)) !== canonicalJson(pickPreferencesSlice(chaoxingOverride)),
+    );
+    return {
+      models,
+      engine: engineChaoxing || engineAi,
+      preferences,
+      desktop: false,
+    };
+  }, [chaoxingBase, chaoxingOverride, aiBase, aiOverride]);
 
   useEffect(() => {
     setSettingsDirty('chaoxing', chaoxingChangedCount);
@@ -333,6 +388,7 @@ export function useSettingsDraft() {
     },
     chaoxingDirty,
     aiDirty,
+    tabDirty,
     chaoxingChangedCount,
     aiChangedCount,
     totalDirtyCount,
