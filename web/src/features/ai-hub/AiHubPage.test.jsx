@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
 import { createAppQueryClient } from '../../app/queryClient';
@@ -90,12 +90,25 @@ function makeConfig(apiKey = '') {
   };
 }
 
-function renderHub() {
+function LocationProbe() {
+  const location = useLocation();
+  return (
+    <output data-testid="location-probe">
+      {JSON.stringify({ pathname: location.pathname, state: location.state })}
+    </output>
+  );
+}
+
+function renderHub({ props = {}, initialEntries = ['/companion/query'] } = {}) {
   const qc = createAppQueryClient();
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <AiHubPage />
+      <MemoryRouter
+        initialEntries={initialEntries}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <AiHubPage {...props} />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -211,5 +224,119 @@ describe('AiHubPage', () => {
       ]),
     );
     expect(uiState.copilotContext.prefillPrompt).toContain('TCP 协议建立连接需要几次握手');
+  });
+
+  it('hides standalone header/KPIs/todos in embedded mode, uses 7:5 grid, and shows compact QuickSetupCard when unconfigured', async () => {
+    aiApi.getConfig.mockResolvedValue(makeConfig(''));
+
+    renderHub({
+      props: {
+        embedded: true,
+        workspaceStats: {
+          totalQuestions: 42,
+          aiQuestions: 15,
+          todayRequests: 6,
+          pendingCorrections: 3,
+          knowledgeNodeCount: 18,
+          subjectCount: 2,
+          dueNodeCount: 2,
+          configuredPlatformCount: 0,
+        },
+      },
+    });
+
+    const quickSetup = await screen.findByTestId('quick-setup-card');
+    expect(quickSetup.getAttribute('data-compact')).toBe('true');
+    expect(quickSetup.className).toContain('rounded-[16px]');
+    expect(quickSetup.className).toContain('p-4');
+
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect(screen.queryByLabelText('今日学习待办')).toBeNull();
+    expect(screen.queryByText('本地题库')).toBeNull();
+
+    const grid = screen.getByTestId('ai-hub-main-grid');
+    expect(grid.className).toContain('xl:grid-cols-12');
+    expect(screen.getByTestId('query-tester-card')).toBeTruthy();
+    expect(screen.getByTestId('query-logs-section')).toBeTruthy();
+  });
+
+  it('collapses 7-day trend into QueryLogsSection summary header and expands on demand', async () => {
+    aiApi.getConfig.mockResolvedValue(makeConfig('sk-configured'));
+
+    renderHub({ props: { embedded: true } });
+
+    const trigger = await screen.findByTestId('trend-collapsible-trigger');
+    await waitFor(() => {
+      expect(trigger.textContent).toContain('今日 6 次');
+    });
+    expect(trigger.textContent).toContain('本地命中');
+    expect(screen.queryByTestId('seven-day-trend-chart')).toBeNull();
+
+    fireEvent.click(trigger);
+
+    expect(await screen.findByTestId('seven-day-trend-chart')).toBeTruthy();
+    expect(trigger.textContent).toContain('收起趋势');
+  });
+
+  it('prefills query form from location.state.prefill and delegates 去题库查看 to onSwitchTab or /companion/bank', async () => {
+    aiApi.getConfig.mockResolvedValue(makeConfig('sk-configured'));
+    aiApi.runQuery.mockResolvedValue({
+      ok: true,
+      source: 'local',
+      answer: '互斥、请求与保持、不可剥夺、循环等待',
+      durationMs: 25,
+    });
+    const onSwitchTab = vi.fn();
+
+    renderHub({
+      props: { embedded: true, onSwitchTab },
+      initialEntries: [
+        {
+          pathname: '/companion/query',
+          state: {
+            prefill: {
+              title: '死锁产生的四个必要条件是什么？',
+              options: 'A. 互斥\nB. 请求与保持',
+              type: 'multiple',
+            },
+          },
+        },
+      ],
+    });
+
+    const titleInput = await screen.findByLabelText(/题目题干/);
+    expect(titleInput.value).toBe('死锁产生的四个必要条件是什么？');
+    expect(screen.getByLabelText('题型').value).toBe('multiple');
+
+    fireEvent.click(screen.getByRole('button', { name: '运行查题' }));
+    expect(await screen.findByTestId('query-result-panel')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '去题库查看' }));
+    expect(onSwitchTab).toHaveBeenCalledWith('bank', {
+      keyword: '死锁产生的四个必要条件是什么？',
+    });
+
+    // Without onSwitchTab, falls back to /companion/bank with keyword state
+    cleanup();
+    renderHub({
+      props: { embedded: true },
+      initialEntries: [
+        {
+          pathname: '/companion/query',
+          state: { prefill: { title: '进程与线程的核心区别是什么？' } },
+        },
+      ],
+    });
+
+    await screen.findByLabelText(/题目题干/);
+    fireEvent.click(screen.getByRole('button', { name: '运行查题' }));
+    expect(await screen.findByTestId('query-result-panel')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '去题库查看' }));
+
+    await waitFor(() => {
+      const probe = JSON.parse(screen.getByTestId('location-probe').textContent);
+      expect(probe.pathname).toBe('/companion/bank');
+      expect(probe.state).toEqual({ keyword: '进程与线程的核心区别是什么？' });
+    });
   });
 });

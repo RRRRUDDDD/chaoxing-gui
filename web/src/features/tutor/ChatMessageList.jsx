@@ -106,6 +106,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
   prevUser,
   sending,
   onNavigate,
+  onSwitchTab,
   onReviewNode,
   onRegenerate,
   onOpenSaveToBank,
@@ -116,6 +117,7 @@ const AssistantMessageItem = memo(function AssistantMessageItem({
         <AgentToolTimeline
           toolCalls={msg.toolCalls}
           onNavigate={onNavigate}
+          onSwitchTab={onSwitchTab}
           onReviewNode={onReviewNode}
         />
       )}
@@ -207,6 +209,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   onApproveAction,
   onReviewNode,
   onNavigate,
+  onSwitchTab,
   quickPrompts = [],
   onSelectQuickPrompt,
   compact = false,
@@ -334,6 +337,7 @@ export const ChatMessageList = memo(function ChatMessageList({
                   prevUser={prevUser}
                   sending={sending}
                   onNavigate={onNavigate}
+                  onSwitchTab={onSwitchTab}
                   onReviewNode={onReviewNode}
                   onRegenerate={onRegenerate}
                   onOpenSaveToBank={onOpenSaveToBank}

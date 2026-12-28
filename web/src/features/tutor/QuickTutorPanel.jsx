@@ -118,7 +118,7 @@ export function QuickTutorPanel({
         onOpenFullPage={() => {
           if (chat.activeId) setCopilotSessionId(chat.activeId);
           handleClose();
-          navigate('/tutor');
+          navigate('/companion/chat');
         }}
         isLarge={isLarge}
         isDocked={isDocked}

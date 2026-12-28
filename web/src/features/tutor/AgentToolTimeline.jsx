@@ -16,7 +16,7 @@ function tryParseToolPreview(preview) {
 /**
  * Collapsible Agent tool timeline + rich interactive cards (due knowledge node review & course table).
  */
-export function AgentToolTimeline({ toolCalls, onNavigate, onReviewNode }) {
+export function AgentToolTimeline({ toolCalls, onNavigate, onSwitchTab, onReviewNode }) {
   const [reviewedMap, setReviewedMap] = useState({});
   const [reviewingId, setReviewingId] = useState(null);
 
@@ -138,21 +138,33 @@ export function AgentToolTimeline({ toolCalls, onNavigate, onReviewNode }) {
         </div>
       </details>
 
-      {(startedTask || bankMutated || graphTouched) && onNavigate && (
+      {(startedTask || bankMutated || graphTouched) && (onNavigate || onSwitchTab) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {startedTask && (
+          {startedTask && onNavigate && (
             <Button type="button" variant="tonal" size="sm" onClick={() => onNavigate('/monitor')} className="h-7 px-3 text-xs">
               <span>查看任务进度</span>
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </Button>
           )}
           {bankMutated && (
-            <Button type="button" variant="outlined" size="sm" onClick={() => onNavigate('/bank')} className="h-7 px-3 text-xs">
+            <Button
+              type="button"
+              variant="outlined"
+              size="sm"
+              onClick={() => (typeof onSwitchTab === 'function' ? onSwitchTab('bank') : onNavigate?.('/companion/bank'))}
+              className="h-7 px-3 text-xs"
+            >
               前往题库
             </Button>
           )}
           {graphTouched && (
-            <Button type="button" variant="outlined" size="sm" onClick={() => onNavigate('/graph')} className="h-7 px-3 text-xs">
+            <Button
+              type="button"
+              variant="outlined"
+              size="sm"
+              onClick={() => (typeof onSwitchTab === 'function' ? onSwitchTab('graph') : onNavigate?.('/companion/graph'))}
+              className="h-7 px-3 text-xs"
+            >
               查看图谱
             </Button>
           )}

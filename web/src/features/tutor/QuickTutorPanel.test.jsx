@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { aiApi } from '../../api/aiApi';
 import { createAppQueryClient, queryKeys } from '../../app/queryClient';
 import { useTaskStore, useUiStore } from '../../stores';
+import { AgentChatPage } from './AgentChatPage';
+import { AgentToolTimeline } from './AgentToolTimeline';
 import { QuickTutorPanel } from './QuickTutorPanel';
 
 vi.mock('../../api/aiApi', () => ({
@@ -20,11 +22,17 @@ vi.mock('../../api/aiApi', () => ({
   },
 }));
 
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="tutor-location-probe">{location.pathname}</output>;
+}
+
 function renderPanel(qc) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <QuickTutorPanel />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -253,5 +261,83 @@ describe('QuickTutorPanel', () => {
     fireEvent.keyDown(screen.getByRole('button', { name: '计算机网络复习' }), { key: 'Enter' });
     fireEvent.click(await screen.findByRole('menuitem', { name: /操作系统辅导/ }));
     expect(await screen.findByText('分页机制完成回答。')).toBeTruthy();
+  });
+
+  it('opens full chat at /companion/chat, syncs sessionId, and closes the copilot drawer', async () => {
+    const qc = createAppQueryClient();
+    useUiStore.getState().openCopilot();
+
+    renderPanel(qc);
+
+    const sessionMenuTrigger = await screen.findByRole('button', { name: '操作系统辅导' });
+    fireEvent.keyDown(sessionMenuTrigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '在完整对话页打开' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tutor-location-probe').textContent).toBe('/companion/chat');
+    });
+    expect(useUiStore.getState().copilotOpen).toBe(false);
+    expect(useUiStore.getState().copilotContext.sessionId).toBe('sess-1');
+  });
+});
+
+describe('AgentChatPage embedded mode & AgentToolTimeline navigation', () => {
+  it('renders 44px lightweight context bar without h1 and 248px tonal sidebar in embedded mode', async () => {
+    window.matchMedia = vi.fn(() => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const qc = createAppQueryClient();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <AgentChatPage embedded onSwitchTab={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const header = await screen.findByTestId('agent-chat-header');
+    expect(header.className).toContain('h-[44px]');
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect((await screen.findAllByText('操作系统辅导')).length).toBeGreaterThanOrEqual(1);
+    expect(header.textContent).toContain('操作系统辅导');
+
+    const sidebar = screen.getByLabelText('历史对话列表');
+    expect(sidebar.className).toContain('w-[248px]');
+    expect(sidebar.className).toContain('bg-app-card-tonal/65');
+  });
+
+  it('routes AgentToolTimeline actions via onSwitchTab when provided and /companion/* fallback otherwise', () => {
+    const toolCalls = [
+      { id: 't1', name: 'chaoxing_start_study', label: '启动刷课', ok: true, durationMs: 120 },
+      { id: 't2', name: 'ai_save_question', label: '保存题目', ok: true, durationMs: 80 },
+      { id: 't3', name: 'ai_upsert_graph_node', label: '更新图谱节点', ok: true, durationMs: 90 },
+    ];
+    const onNavigate = vi.fn();
+    const onSwitchTab = vi.fn();
+
+    const { rerender } = render(
+      <AgentToolTimeline toolCalls={toolCalls} onNavigate={onNavigate} onSwitchTab={onSwitchTab} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '查看任务进度' }));
+    expect(onNavigate).toHaveBeenCalledWith('/monitor');
+
+    fireEvent.click(screen.getByRole('button', { name: '前往题库' }));
+    expect(onSwitchTab).toHaveBeenCalledWith('bank');
+
+    fireEvent.click(screen.getByRole('button', { name: '查看图谱' }));
+    expect(onSwitchTab).toHaveBeenCalledWith('graph');
+
+    onNavigate.mockClear();
+    rerender(<AgentToolTimeline toolCalls={toolCalls} onNavigate={onNavigate} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '前往题库' }));
+    expect(onNavigate).toHaveBeenCalledWith('/companion/bank');
+
+    fireEvent.click(screen.getByRole('button', { name: '查看图谱' }));
+    expect(onNavigate).toHaveBeenCalledWith('/companion/graph');
   });
 });

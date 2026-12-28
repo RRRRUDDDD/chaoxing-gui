@@ -3,8 +3,9 @@ import { cn } from '../../lib/utils';
 
 /**
  * Clean 7-day stacked bar chart showing Local Hit vs AI Answer distribution.
+ * Supports `embedded` mode when rendered inside QueryLogsSection's collapsible header.
  */
-export function SevenDayTrendCard({ stats, logs = [] }) {
+export function SevenDayTrendCard({ stats, logs = [], embedded = false }) {
   const dailyCounts = stats?.dailyCounts;
   const stackedTrend = useMemo(() => {
     const daily = Array.isArray(dailyCounts) ? dailyCounts : [];
@@ -28,60 +29,79 @@ export function SevenDayTrendCard({ stats, logs = [] }) {
 
   const maxDaily = Math.max(1, ...stackedTrend.map((d) => d.total));
 
+  const legend = (
+    <div className="flex items-center gap-3 text-[11px] text-on-surface-variant">
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="h-2.5 w-2.5 rounded-[3px] bg-primary" />
+        <span>本地命中</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="h-2.5 w-2.5 rounded-[3px] bg-secondary-container" />
+        <span>AI 解答</span>
+      </span>
+    </div>
+  );
+
+  const chartBars = (
+    <div className={cn('grid grid-cols-7 items-end gap-2 pt-2', embedded ? 'h-24' : 'h-28 gap-2.5')}>
+      {stackedTrend.map((item) => {
+        const totalPct = item.total > 0 ? Math.max(14, Math.round((item.total / maxDaily) * 100)) : 6;
+        const localShare = item.total > 0 ? Math.round((item.localCount / item.total) * 100) : 0;
+        const aiShare = item.total > 0 ? 100 - localShare : 0;
+        return (
+          <div
+            key={item.day}
+            className="flex h-full flex-col items-center justify-end gap-1"
+            title={`${item.day}：共 ${item.total} 次（本地 ${item.localCount} / AI ${item.aiCount}）`}
+          >
+            <span className="text-[10px] font-medium text-on-surface-variant tnum">
+              {item.total > 0 ? item.total : ''}
+            </span>
+            <div className={cn('flex w-full max-w-[28px] items-end justify-center', embedded ? 'h-12' : 'h-16 max-w-[32px]')}>
+              <div
+                className={cn(
+                  'flex w-full flex-col-reverse overflow-hidden rounded-t-[6px]',
+                  item.total === 0 && 'bg-surface-container-highest',
+                )}
+                style={{ height: `${totalPct}%` }}
+              >
+                {item.localCount > 0 && (
+                  <div className="w-full bg-primary" style={{ height: `${localShare}%` }} />
+                )}
+                {item.aiCount > 0 && (
+                  <div className="w-full bg-secondary-container" style={{ height: `${aiShare}%` }} />
+                )}
+              </div>
+            </div>
+            <span className="text-[10px] text-on-surface-variant tnum">{item.day.slice(5)}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div data-testid="seven-day-trend-chart" className="rounded-[12px] bg-app-canvas p-3">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-on-surface">近 7 天查题分布</span>
+          {legend}
+        </div>
+        {chartBars}
+      </div>
+    );
+  }
+
   return (
-    <section className="rounded-[20px] bg-app-card-tonal p-5">
+    <section data-testid="seven-day-trend-chart" className="rounded-[16px] bg-app-card-tonal p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-[15px] font-semibold text-on-surface">近 7 天查题趋势</h2>
           <p className="mt-0.5 text-xs text-on-surface-variant">本地命中与 AI 解答分布</p>
         </div>
-        <div className="flex items-center gap-3 text-xs text-on-surface-variant">
-          <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden="true" className="h-2.5 w-2.5 rounded-[3px] bg-primary" />
-            <span>本地命中</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden="true" className="h-2.5 w-2.5 rounded-[3px] bg-secondary-container" />
-            <span>AI 解答</span>
-          </span>
-        </div>
+        {legend}
       </div>
-
-      <div className="grid h-28 grid-cols-7 items-end gap-2.5 pt-2">
-        {stackedTrend.map((item) => {
-          const totalPct = item.total > 0 ? Math.max(14, Math.round((item.total / maxDaily) * 100)) : 6;
-          const localShare = item.total > 0 ? Math.round((item.localCount / item.total) * 100) : 0;
-          const aiShare = item.total > 0 ? 100 - localShare : 0;
-          return (
-            <div
-              key={item.day}
-              className="flex h-full flex-col items-center justify-end gap-1.5"
-              title={`${item.day}：共 ${item.total} 次（本地 ${item.localCount} / AI ${item.aiCount}）`}
-            >
-              <span className="text-[11px] font-medium text-on-surface-variant tnum">
-                {item.total > 0 ? item.total : ''}
-              </span>
-              <div className="flex h-16 w-full max-w-[32px] items-end justify-center">
-                <div
-                  className={cn(
-                    'flex w-full flex-col-reverse overflow-hidden rounded-t-[6px]',
-                    item.total === 0 && 'bg-surface-container-highest',
-                  )}
-                  style={{ height: `${totalPct}%` }}
-                >
-                  {item.localCount > 0 && (
-                    <div className="w-full bg-primary" style={{ height: `${localShare}%` }} />
-                  )}
-                  {item.aiCount > 0 && (
-                    <div className="w-full bg-secondary-container" style={{ height: `${aiShare}%` }} />
-                  )}
-                </div>
-              </div>
-              <span className="text-[11px] text-on-surface-variant tnum">{item.day.slice(5)}</span>
-            </div>
-          );
-        })}
-      </div>
+      {chartBars}
     </section>
   );
 }

@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
 import { Button, FilterChip, Input, Label } from '../../components/ui';
+import { cn } from '../../lib/utils';
 
 const QUICK_PLATFORMS = [
   {
@@ -79,7 +80,7 @@ const QUICK_PLATFORMS = [
  * 30-second quick onboarding card displayed on `/ai/hub` when no platform API Key is configured.
  * Selects popular provider -> enters key (or local Ollama URL) -> tests connection -> saves default lineup & `local_ocs_ai`.
  */
-export function QuickSetupCard({ config, onNavigateSettings, onCompleted }) {
+export function QuickSetupCard({ config, compact = false, onNavigateSettings, onCompleted }) {
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState('deepseek');
   const [credential, setCredential] = useState('');
@@ -196,12 +197,21 @@ export function QuickSetupCard({ config, onNavigateSettings, onCompleted }) {
   return (
     <section
       data-testid="quick-setup-card"
-      className="space-y-4 rounded-[20px] bg-app-card-tonal p-5"
+      data-compact={compact ? 'true' : 'false'}
+      className={cn(
+        'rounded-[16px] bg-app-card-tonal',
+        compact ? 'space-y-3 p-4' : 'space-y-4 p-5',
+      )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
         <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] bg-primary-container text-on-primary-container">
-            <KeyRound className="h-5 w-5" aria-hidden="true" />
+          <div
+            className={cn(
+              'flex shrink-0 items-center justify-center bg-primary-container text-on-primary-container',
+              compact ? 'h-9 w-9 rounded-[12px]' : 'h-10 w-10 rounded-[14px]',
+            )}
+          >
+            <KeyRound className={cn(compact ? 'h-4 w-4' : 'h-5 w-5')} aria-hidden="true" />
           </div>
           <div className="space-y-0.5">
             <h2 className="text-[15px] font-semibold text-on-surface">

@@ -72,7 +72,7 @@ export function LogDetailSheet({ log, onClose, onRefill, onAskCopilot }) {
 
           {detailView === 'readable' ? (
             <div className="space-y-3 text-sm">
-              <div className="space-y-1.5 rounded-[14px] bg-app-canvas p-4">
+              <div className="space-y-1.5 rounded-[12px] bg-app-canvas p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-on-surface-variant">题目信息</span>
                   <Badge variant={log.status < 400 ? 'success' : 'error'} size="sm" className="tnum">
@@ -89,7 +89,7 @@ export function LogDetailSheet({ log, onClose, onRefill, onAskCopilot }) {
                 )}
               </div>
 
-              <div className="space-y-1.5 rounded-[14px] bg-app-canvas p-4">
+              <div className="space-y-1.5 rounded-[12px] bg-app-canvas p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-on-surface-variant">
                     返回结果 · {log.localSearch ? '本地命中' : (log.modelName || 'AI')}
@@ -102,7 +102,7 @@ export function LogDetailSheet({ log, onClose, onRefill, onAskCopilot }) {
               </div>
 
               {log.reasoning && (
-                <div className="space-y-1.5 rounded-[14px] bg-app-canvas p-4">
+                <div className="space-y-1.5 rounded-[12px] bg-app-canvas p-4">
                   <span className="text-xs font-medium text-on-surface-variant">推理过程</span>
                   <pre className="select-text whitespace-pre-wrap font-sans text-xs leading-relaxed text-on-surface-variant">
                     {log.reasoning}

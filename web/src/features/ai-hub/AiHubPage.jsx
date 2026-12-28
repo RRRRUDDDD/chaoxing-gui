@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -19,15 +19,42 @@ import { QueryTesterCard } from './QueryTesterCard';
 import { QuickSetupCard } from './QuickSetupCard';
 
 /**
- * `/ai/hub` — Online Query & Learning Overview Page (100% TanStack Query):
- * - Unconfigured state: 30-second QuickSetupCard
- * - Configured state: Today's Todo Assist Chips
- * - 4-column clean tonal KPI cards
- * - NotebookLM QueryTesterCard + QueryLogsSection (7-day stacked trend & log inspector sheet)
+ * `/companion/query` (legacy `/ai/hub`) — Online Query & Logs Workspace:
+ * - Embedded mode (`embedded = true`): compact workspace without hero h1 / KPI cards / todo chips
+ * - Standalone mode (`embedded = false`): retains full overview header, todo chips & KPI cards
+ * - Desktop `>=1280px`: 7:5 side-by-side split (`QueryTesterCard` + `QueryLogsSection`)
+ * - Supports `location.state.prefill` and `onSwitchTab(tab, state)` closed-loop navigation
  */
-export function AiHubPage() {
+export function AiHubPage({
+  embedded = false,
+  workspaceStats = null,
+  onSwitchTab,
+} = {}) {
   const navigate = useNavigate();
-  const [refillPayload, setRefillPayload] = useState(null);
+  const location = useLocation();
+  const [manualRefill, setManualRefill] = useState(null);
+  const [prevLocationKey, setPrevLocationKey] = useState(location.key);
+
+  if (location.key !== prevLocationKey) {
+    setPrevLocationKey(location.key);
+    if (manualRefill !== null) setManualRefill(null);
+  }
+
+  const routePrefill = useMemo(() => {
+    const prefill = location.state?.prefill;
+    if (!prefill || typeof prefill !== 'object') return null;
+    const title = String(prefill.title || '').trim();
+    const options = String(prefill.options || '');
+    if (!title && !options.trim()) return null;
+    return {
+      title: String(prefill.title || ''),
+      options,
+      type: prefill.type || 'single',
+      _ts: `route:${location.key || 'init'}:${title}:${options}:${prefill.type || ''}`,
+    };
+  }, [location.key, location.state]);
+
+  const activePrefill = manualRefill || routePrefill;
 
   const configQuery = useQuery({
     queryKey: queryKeys.aiConfig,
@@ -47,6 +74,7 @@ export function AiHubPage() {
   const subjectsQuery = useQuery({
     queryKey: queryKeys.aiSubjects,
     queryFn: () => aiApi.listSubjects(),
+    enabled: !embedded && !workspaceStats,
   });
 
   const config = configQuery.data?.config ?? null;
@@ -61,14 +89,19 @@ export function AiHubPage() {
   );
 
   const configuredPlatformCount = useMemo(() => {
-    const platforms = config?.platforms || [];
-    return platforms.filter((p) => p.enabled !== false && Boolean(p.apiKey)).length;
-  }, [config]);
+    if (config) {
+      const platforms = config.platforms || [];
+      return platforms.filter((p) => p.enabled !== false && Boolean(p.apiKey)).length;
+    }
+    return Number(workspaceStats?.configuredPlatformCount) || 0;
+  }, [config, workspaceStats]);
 
-  const dueNodeCount = useMemo(
-    () => subjects.reduce((sum, s) => sum + (Number(s.dueCount ?? s.dueNodes) || 0), 0),
-    [subjects],
-  );
+  const dueNodeCount = useMemo(() => {
+    if (workspaceStats && typeof workspaceStats.dueNodeCount === 'number') {
+      return workspaceStats.dueNodeCount;
+    }
+    return subjects.reduce((sum, s) => sum + (Number(s.dueCount ?? s.dueNodes) || 0), 0);
+  }, [subjects, workspaceStats]);
 
   const localHitRate = useMemo(() => {
     if (!logs.length) return 0;
@@ -78,19 +111,32 @@ export function AiHubPage() {
     return Math.round((localHits / okLogs.length) * 100);
   }, [logs]);
 
-  const pendingCorrections = Number(stats?.pendingCorrections) || 0;
+  const pendingCorrections = Number(stats?.pendingCorrections ?? workspaceStats?.pendingCorrections) || 0;
+  const totalQuestions = Number(stats?.totalQuestions ?? workspaceStats?.totalQuestions) || 0;
+  const aiQuestions = Number(stats?.aiQuestions ?? workspaceStats?.aiQuestions) || 0;
+  const todayRequests = Number(stats?.todayRequests ?? workspaceStats?.todayRequests) || 0;
+  const knowledgeNodeCount = Number(stats?.knowledgeNodeCount ?? workspaceStats?.knowledgeNodeCount) || 0;
+  const subjectCount = Number(stats?.subjectCount ?? workspaceStats?.subjectCount) || 0;
+
+  const switchCompanionTab = (tab, state) => {
+    if (typeof onSwitchTab === 'function') {
+      onSwitchTab(tab, state);
+    } else {
+      navigate(`/companion/${tab}`, state ? { state } : undefined);
+    }
+  };
 
   const kpiCards = [
     {
       label: '本地题库',
-      value: stats?.totalQuestions ?? 0,
-      sub: `AI 沉淀 ${stats?.aiQuestions ?? 0} 题`,
+      value: totalQuestions,
+      sub: `AI 沉淀 ${aiQuestions} 题`,
       icon: Database,
-      onClick: () => navigate('/bank'),
+      onClick: () => switchCompanionTab('bank'),
     },
     {
       label: '今日查题',
-      value: stats?.todayRequests ?? 0,
+      value: todayRequests,
       sub: logs.length > 0 ? `近期本地命中 ${localHitRate}%` : '点击查看下方日志',
       icon: SearchCheck,
       onClick: () => document.getElementById('ai-logs-section')?.scrollIntoView?.({ behavior: 'smooth' }),
@@ -101,14 +147,14 @@ export function AiHubPage() {
       sub: pendingCorrections > 0 ? '点击前往逐题核对' : '暂无待复核错题',
       icon: AlertTriangle,
       warning: pendingCorrections > 0,
-      onClick: () => navigate('/bank'),
+      onClick: () => switchCompanionTab('bank', pendingCorrections > 0 ? { openTriage: true } : undefined),
     },
     {
       label: '知识图谱',
-      value: stats?.knowledgeNodeCount ?? 0,
-      sub: `${stats?.subjectCount ?? 0} 个学科${dueNodeCount > 0 ? ` · ${dueNodeCount} 到期` : ''}`,
+      value: knowledgeNodeCount,
+      sub: `${subjectCount} 个学科${dueNodeCount > 0 ? ` · ${dueNodeCount} 到期` : ''}`,
       icon: BrainCircuit,
-      onClick: () => navigate('/graph'),
+      onClick: () => switchCompanionTab('graph', dueNodeCount > 0 ? { focusDue: true } : undefined),
     },
   ];
 
@@ -118,21 +164,21 @@ export function AiHubPage() {
       label: `${dueNodeCount} 个知识点到期需复习`,
       icon: BrainCircuit,
       tone: 'primary',
-      onClick: () => navigate('/graph'),
+      onClick: () => switchCompanionTab('graph', { focusDue: true }),
     },
     pendingCorrections > 0 && {
       id: 'pending-corrections',
       label: `${pendingCorrections} 道错题待核对`,
       icon: AlertTriangle,
       tone: 'warning',
-      onClick: () => navigate('/bank'),
+      onClick: () => switchCompanionTab('bank', { openTriage: true }),
     },
     {
       id: 'practice-weak',
       label: '去刷薄弱题',
       icon: ClipboardList,
       tone: 'neutral',
-      onClick: () => navigate('/practice'),
+      onClick: () => switchCompanionTab('practice', { mode: 'wrong' }),
     },
     {
       id: 'settings-models',
@@ -145,8 +191,60 @@ export function AiHubPage() {
 
   const showQuickSetup = Boolean(config) && configuredPlatformCount === 0;
 
+  const mainGrid = (
+    <div
+      data-testid="ai-hub-main-grid"
+      className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12"
+    >
+      <div className="min-w-0 xl:col-span-7">
+        <QueryTesterCard
+          config={config}
+          externalPrefill={activePrefill}
+          onNavigate={navigate}
+          onSwitchTab={switchCompanionTab}
+        />
+      </div>
+      <div className="min-w-0 xl:col-span-5">
+        <QueryLogsSection
+          stats={stats}
+          workspaceStats={workspaceStats}
+          logs={logs}
+          loadingLogs={logsQuery.isFetching}
+          onRefreshLogs={() => void logsQuery.refetch()}
+          onRefillQuery={setManualRefill}
+        />
+      </div>
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        data-testid="ai-hub-page"
+        data-embedded="true"
+        className="w-full space-y-4 p-4 sm:p-5"
+      >
+        {configQuery.isLoading ? (
+          <SkeletonCard />
+        ) : showQuickSetup ? (
+          <QuickSetupCard
+            compact
+            config={config}
+            onNavigateSettings={() => navigate('/settings/models')}
+          />
+        ) : null}
+
+        {mainGrid}
+      </div>
+    );
+  }
+
   return (
-    <div className="mx-auto w-full max-w-[1280px] space-y-5 p-4 sm:p-6">
+    <div
+      data-testid="ai-hub-page"
+      data-embedded="false"
+      className="mx-auto w-full max-w-[1280px] space-y-5 p-4 sm:p-6"
+    >
       <header className="space-y-1">
         <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-on-surface">
           在线查题与概览
@@ -227,20 +325,7 @@ export function AiHubPage() {
         })}
       </div>
 
-      {/* Main Content: Query Tester + Logs & 7-Day Trend */}
-      <QueryTesterCard
-        config={config}
-        externalPrefill={refillPayload}
-        onNavigate={navigate}
-      />
-
-      <QueryLogsSection
-        stats={stats}
-        logs={logs}
-        loadingLogs={logsQuery.isFetching}
-        onRefreshLogs={() => void logsQuery.refetch()}
-        onRefillQuery={setRefillPayload}
-      />
+      {mainGrid}
     </div>
   );
 }

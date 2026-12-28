@@ -1,10 +1,19 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { MessageSquare, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { BarChart3, ChevronDown, MessageSquare, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
-import { Badge, Button, ConfirmDialog, EmptyState, FilterChip } from '../../components/ui';
+import {
+  Badge,
+  Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  ConfirmDialog,
+  EmptyState,
+  FilterChip,
+} from '../../components/ui';
 import { useUiStore } from '../../stores';
 import { cn } from '../../lib/utils';
 import { LogDetailSheet } from './LogDetailSheet';
@@ -27,10 +36,12 @@ function safeParseJson(raw) {
 }
 
 /**
- * 7-day Local vs AI Stacked Trend + MD3 Query Logs Table + ResponsiveSheet Inspector.
+ * Query Logs panel with collapsible 7-day stacked trend header summary
+ * and ResponsiveSheet log inspector.
  */
 export function QueryLogsSection({
   stats,
+  workspaceStats = null,
   logs = [],
   loadingLogs = false,
   onRefreshLogs,
@@ -42,9 +53,18 @@ export function QueryLogsSection({
   const [selectedLog, setSelectedLog] = useState(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [trendOpen, setTrendOpen] = useState(false);
 
   const searchId = useId();
   const refillSeqRef = useRef(0);
+
+  const todayRequests = Number(stats?.todayRequests ?? workspaceStats?.todayRequests) || 0;
+  const localHitRate = useMemo(() => {
+    const okLogs = logs.filter((l) => l.status < 400);
+    if (!okLogs.length) return 0;
+    const localHits = okLogs.filter((l) => Boolean(l.localSearch)).length;
+    return Math.round((localHits / okLogs.length) * 100);
+  }, [logs]);
 
   const filteredLogs = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
@@ -125,11 +145,13 @@ export function QueryLogsSection({
   };
 
   return (
-    <div id="ai-logs-section" className="space-y-5">
-      <SevenDayTrendCard stats={stats} logs={logs} />
-
-      <section className="space-y-3.5 rounded-[20px] bg-app-card-tonal p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <>
+      <section
+        id="ai-logs-section"
+        data-testid="query-logs-section"
+        className="space-y-3 rounded-[16px] bg-app-card-tonal p-4 sm:p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h2 className="text-[15px] font-semibold text-on-surface">查题请求日志</h2>
             <Badge variant="neutral" size="sm" className="tnum">
@@ -137,21 +159,8 @@ export function QueryLogsSection({
             </Badge>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-44 sm:w-52">
-              <label htmlFor={searchId} className="sr-only">搜索查题日志</label>
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" aria-hidden="true" />
-              <input
-                id={searchId}
-                type="search"
-                value={logSearch}
-                onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="筛选题干、答案或模型..."
-                className="h-9 w-full rounded-full bg-app-canvas pl-9 pr-3 text-base text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:ring-2 focus:ring-primary/30 sm:text-xs"
-              />
-            </div>
-
-            <Button type="button" variant="outlined" size="sm" onClick={onRefreshLogs} disabled={loadingLogs}>
+          <div className="flex items-center gap-1.5">
+            <Button type="button" variant="outlined" size="sm" onClick={onRefreshLogs} disabled={loadingLogs} className="h-8 px-2.5 text-xs">
               <RefreshCw className={cn('h-3.5 w-3.5', loadingLogs && 'animate-spin')} aria-hidden="true" />
               <span>刷新</span>
             </Button>
@@ -162,12 +171,52 @@ export function QueryLogsSection({
               size="sm"
               disabled={!logs.length}
               onClick={() => setConfirmClear(true)}
-              className="text-error"
+              className="h-8 px-2 text-xs text-error"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>清空</span>
             </Button>
           </div>
+        </div>
+
+        <Collapsible open={trendOpen} onOpenChange={setTrendOpen}>
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              data-testid="trend-collapsible-trigger"
+              className="md-state-layer flex w-full items-center justify-between gap-2 rounded-[12px] bg-app-canvas px-3 py-2 text-xs text-on-surface transition-colors"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <BarChart3 className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span className="truncate font-medium tnum">
+                  今日 {todayRequests} 次 · 本地命中 {localHitRate}%
+                </span>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-on-surface-variant">
+                <span>{trendOpen ? '收起趋势' : '7 天趋势'}</span>
+                <ChevronDown
+                  className={cn('h-3.5 w-3.5 transition-transform duration-150', trendOpen && 'rotate-180')}
+                  aria-hidden="true"
+                />
+              </span>
+            </button>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="pt-2">
+            <SevenDayTrendCard stats={stats} logs={logs} embedded />
+          </CollapsibleContent>
+        </Collapsible>
+
+        <div className="relative">
+          <label htmlFor={searchId} className="sr-only">搜索查题日志</label>
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" aria-hidden="true" />
+          <input
+            id={searchId}
+            type="search"
+            value={logSearch}
+            onChange={(e) => setLogSearch(e.target.value)}
+            placeholder="筛选题干、答案或模型..."
+            className="h-9 w-full rounded-full bg-app-canvas pl-9 pr-3 text-base text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:ring-2 focus:ring-primary/30 sm:text-xs"
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="日志状态筛选">
@@ -183,10 +232,10 @@ export function QueryLogsSection({
             compact
             icon={Search}
             title={logs.length === 0 ? '暂无查题记录' : '没有符合当前筛选条件的日志'}
-            description={logs.length === 0 ? '可在上方查题实验室运行一次测试。' : '尝试切换状态筛选或清空搜索词。'}
+            description={logs.length === 0 ? '可在左侧查题实验室运行一次测试。' : '尝试切换状态筛选或清空搜索词。'}
           />
         ) : (
-          <div className="divide-y divide-outline-variant/45 overflow-hidden rounded-[16px] bg-app-canvas">
+          <div className="divide-y divide-outline-variant/45 overflow-hidden rounded-[12px] bg-app-canvas">
             {filteredLogs.slice(0, 40).map((log) => {
               const reqObj = safeParseJson(log.requestBody);
               const resObj = safeParseJson(log.responseBody);
@@ -197,31 +246,28 @@ export function QueryLogsSection({
               return (
                 <div
                   key={log.logId}
-                  className="flex items-center gap-2 px-4 py-3 text-xs transition-colors hover:bg-surface-container-low"
+                  className="flex items-center gap-2 px-3.5 py-2.5 text-xs transition-colors hover:bg-surface-container-low"
                 >
                   <button
                     type="button"
                     onClick={() => setSelectedLog(log)}
-                    className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                    className="min-w-0 flex-1 space-y-1 text-left"
                   >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className={cn('h-2 w-2 shrink-0 rounded-full', isOk ? 'bg-tertiary' : 'bg-error')}
-                        />
-                        <span className="truncate text-[13px] font-medium text-on-surface">{titlePreview}</span>
-                      </div>
-                      {answerPreview && (
-                        <p className="truncate pl-4 text-xs text-on-surface-variant">{answerPreview}</p>
-                      )}
+                    <div className="flex items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={cn('h-2 w-2 shrink-0 rounded-full', isOk ? 'bg-tertiary' : 'bg-error')}
+                      />
+                      <span className="truncate text-[13px] font-medium text-on-surface">{titlePreview}</span>
                     </div>
-
-                    <div className="hidden shrink-0 items-center gap-2 text-[11px] text-on-surface-variant sm:flex">
+                    {answerPreview && (
+                      <p className="truncate pl-4 text-xs text-on-surface-variant">{answerPreview}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 pl-4 text-[11px] text-on-surface-variant">
                       <Badge variant={log.localSearch ? 'success' : isOk ? 'neutral' : 'error'} size="sm">
                         {log.localSearch ? '本地命中' : (log.modelName || (isOk ? 'AI' : `错误 ${log.status}`))}
                       </Badge>
-                      <span className="w-14 text-right tnum">{log.responseTime}ms</span>
+                      <span className="tnum">{log.responseTime}ms</span>
                     </div>
                   </button>
 
@@ -273,7 +319,7 @@ export function QueryLogsSection({
         onConfirm={() => void handleClearLogs()}
         onCancel={() => setConfirmClear(false)}
       />
-    </div>
+    </>
   );
 }
 

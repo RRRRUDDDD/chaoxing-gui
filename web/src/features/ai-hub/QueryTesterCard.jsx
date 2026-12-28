@@ -37,6 +37,7 @@ export function QueryTesterCard({
   config,
   externalPrefill = null,
   onNavigate,
+  onSwitchTab,
   onQueryCompleted,
 }) {
   const queryClient = useQueryClient();
@@ -187,11 +188,21 @@ export function QueryTesterCard({
     });
   };
 
+  const handleViewBank = () => {
+    const keyword = qTitle.trim().slice(0, 20);
+    const state = keyword ? { keyword } : undefined;
+    if (typeof onSwitchTab === 'function') {
+      onSwitchTab('bank', state);
+    } else if (typeof onNavigate === 'function') {
+      onNavigate('/companion/bank', state ? { state } : undefined);
+    }
+  };
+
   return (
     <section
       id="ai-test-query"
       data-testid="query-tester-card"
-      className="space-y-4 rounded-[20px] bg-app-card-tonal p-5"
+      className="space-y-4 rounded-[16px] bg-app-card-tonal p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -211,7 +222,7 @@ export function QueryTesterCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-app-canvas px-3.5 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-app-canvas px-3.5 py-2 text-xs">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="font-medium text-on-surface-variant tnum">
             当前阵容：{selectedText.length} 基础{hasSummary ? ' · 复核已启' : ''}{hasVision ? ' · 视觉已启' : ''}{searchEnabled ? ' · 联网已启' : ''}
@@ -273,7 +284,7 @@ export function QueryTesterCard({
         )}
 
         {qImages.length > 0 && (
-          <div className="flex flex-wrap gap-2 rounded-[14px] bg-app-canvas p-2.5">
+          <div className="flex flex-wrap gap-2 rounded-[12px] bg-app-canvas p-2.5">
             {qImages.map((img, idx) => (
               <div key={img.id || idx} className="relative h-16 w-16 overflow-hidden rounded-[10px] bg-surface-container-high">
                 <img src={img.dataUrl} alt={img.name || `题目图片 ${idx + 1}`} className="h-full w-full object-cover" />
@@ -350,7 +361,7 @@ export function QueryTesterCard({
         querying={querying}
         onForceAi={() => void executeQuery({ forceAi: true })}
         onAskCopilot={handleAskCopilot}
-        onViewBank={onNavigate ? () => onNavigate('/bank') : undefined}
+        onViewBank={(onSwitchTab || onNavigate) ? handleViewBank : undefined}
       />
     </section>
   );

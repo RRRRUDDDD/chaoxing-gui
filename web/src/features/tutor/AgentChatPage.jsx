@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, Eraser, Menu, PanelLeftClose, PanelLeftOpen, RotateCcw } from 'lucide-react';
 import { Button, ConfirmDialog, Input, Label, ResponsiveSheet, SourceChip } from '../../components/ui';
 import { useMediaQuery, useVisualViewport } from '../../hooks';
+import { cn } from '../../lib/utils';
 import { useUiStore } from '../../stores';
 import { ChatComposer } from './ChatComposer';
 import { ChatMessageList } from './ChatMessageList';
@@ -12,12 +13,32 @@ import { TutorContextPopover } from './TutorContextPopover';
 import { buildQuickPrompts } from './tutorHelpers';
 import { useAgentChat } from './useAgentChat';
 
+const COMPANION_ROUTE_TO_TAB = {
+  '/ai/hub': 'query',
+  '/companion/query': 'query',
+  '/bank': 'bank',
+  '/companion/bank': 'bank',
+  '/practice': 'practice',
+  '/companion/practice': 'practice',
+  '/graph': 'graph',
+  '/companion/graph': 'graph',
+  '/tutor': 'chat',
+  '/companion/chat': 'chat',
+};
+
 /**
- * Full-page NotebookLM AI Chat (`/tutor`):
- * - Desktop (`>=1024px`): collapsible 260px session sidebar + centered frameless reading stream
+ * Full-page NotebookLM AI Chat (`/companion/chat`, legacy `/tutor`):
+ * - Embedded mode (`embedded = true`): 44px lightweight context bar (no h1), fills remaining workspace height
+ * - Desktop (`>=1024px`): collapsible 248px tonal session sidebar + centered frameless reading stream
  * - Mobile (`<1024px`): full-screen immersive chat + top-left drawer switcher + single-row compact top bar
+ * Accepts `CompanionSubPageProps`: `{ embedded, workspaceStats, onSwitchTab }`.
  */
-export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextOverride = null }) {
+export function AgentChatPage({
+  embedded = false,
+  onSwitchTab,
+  config = null,
+  chaoxingContext: chaoxingContextOverride = null,
+} = {}) {
   const navigate = useNavigate();
   const isDesktopSplit = useMediaQuery('(min-width: 1024px)', true);
   useVisualViewport({ enabled: !isDesktopSplit });
@@ -35,10 +56,23 @@ export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextO
   const renameInputId = useId();
   const textareaRef = useRef(null);
 
+  const handleChatNavigate = useCallback((path, options) => {
+    const mappedTab = COMPANION_ROUTE_TO_TAB[path];
+    if (mappedTab) {
+      if (typeof onSwitchTab === 'function') {
+        onSwitchTab(mappedTab, options?.state);
+        return;
+      }
+      navigate(`/companion/${mappedTab}`, options);
+      return;
+    }
+    navigate(path, options);
+  }, [navigate, onSwitchTab]);
+
   const chat = useAgentChat({
     config,
     chaoxingContext: chaoxingContextOverride,
-    onNavigate: navigate,
+    onNavigate: handleChatNavigate,
   });
 
   const { setActiveId } = chat;
@@ -89,18 +123,31 @@ export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextO
   );
 
   return (
-    <div className="flex h-full min-h-0 w-full overflow-hidden bg-app-canvas text-on-surface">
+    <div
+      data-testid="agent-chat-page"
+      data-embedded={embedded ? 'true' : 'false'}
+      className={cn(
+        'flex h-full min-h-0 w-full flex-1 overflow-hidden text-on-surface',
+        embedded ? 'bg-[var(--app-canvas-main)]' : 'bg-app-canvas',
+      )}
+    >
       {isDesktopSplit && sidebarOpen && (
         <aside
           aria-label="历史对话列表"
-          className="flex w-[260px] shrink-0 flex-col border-r border-outline-variant/45 bg-app-card-tonal p-3.5"
+          className="flex w-[248px] shrink-0 flex-col border-r border-outline-variant/45 bg-app-card-tonal/65 p-3"
         >
           {sidebarNode}
         </aside>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-outline-variant/45 px-3 sm:px-4">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <header
+          data-testid="agent-chat-header"
+          className={cn(
+            'flex shrink-0 items-center justify-between gap-2 border-b border-outline-variant/45 px-3 sm:px-4',
+            embedded ? 'h-[44px]' : 'h-[52px]',
+          )}
+        >
           <div className="flex min-w-0 items-center gap-1.5">
             {isDesktopSplit ? (
               <Button
@@ -128,9 +175,15 @@ export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextO
               </Button>
             )}
 
-            <h1 className="truncate text-[14.5px] font-semibold text-on-surface">
-              {chat.activeSession?.title || 'AI 对话'}
-            </h1>
+            {embedded ? (
+              <span className="truncate text-[13.5px] font-medium text-on-surface">
+                {chat.activeSession?.title || 'AI 对话'}
+              </span>
+            ) : (
+              <h1 className="truncate text-[14.5px] font-semibold text-on-surface">
+                {chat.activeSession?.title || 'AI 对话'}
+              </h1>
+            )}
 
             <div className="hidden items-center gap-1.5 pl-2 md:flex">
               {chaoxingConnected && chat.enableTools && (
@@ -235,7 +288,7 @@ export function AgentChatPage({ config = null, chaoxingContext: chaoxingContextO
           onDeleteMessage={chat.handleDeleteMessage} onRegenerate={(u) => void chat.sendMessage(u, { regenerate: true })}
           onOpenSaveToBank={chat.handleOpenSaveToBank} onStopGeneration={chat.handleStopGeneration}
           onApproveAction={chat.handleApproveAction} onReviewNode={chat.handleReviewNodeFromCard}
-          onNavigate={navigate} quickPrompts={quickPrompts}
+          onNavigate={handleChatNavigate} onSwitchTab={onSwitchTab} quickPrompts={quickPrompts}
           onSelectQuickPrompt={(prompt) => void chat.sendMessage(prompt)}
         />
 

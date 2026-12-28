@@ -68,7 +68,7 @@ export function QueryResultCard({
   const isLocalResult = result.source === 'local' || result.source === 'local_same';
 
   return (
-    <div data-testid="query-result-panel" className="space-y-3 rounded-[16px] bg-app-canvas p-4">
+    <div data-testid="query-result-panel" className="space-y-3 rounded-[12px] bg-app-canvas p-3.5 sm:p-4">
       <ol aria-label="查题管线步骤" className="flex flex-wrap items-center gap-1.5 text-xs">
         {pipelineSteps.map((step, idx) => (
           <li key={step.id} className="inline-flex items-center gap-1.5">
@@ -89,7 +89,7 @@ export function QueryResultCard({
       </ol>
 
       {result.ok ? (
-        <div className="space-y-3 rounded-[14px] bg-app-card-tonal p-4">
+        <div className="space-y-3 rounded-[12px] bg-app-card-tonal p-3.5 sm:p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant={isLocalResult ? 'success' : 'primary'} size="sm">
