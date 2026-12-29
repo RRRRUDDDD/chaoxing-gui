@@ -23,17 +23,7 @@ from requests.adapters import HTTPAdapter
 
 from api.logger import logger
 from api.privacy import redact
-from api.ai.failover import (
-    CONTENT_FILTER_RE,
-    DEFAULT_FAILOVER_COOLDOWN_S,
-    FailoverAction,
-    FailoverDecision,
-    ProviderFailoverState,
-    VISION_REFUSAL_RE,
-    classify_failover,
-    is_content_filter_error,
-    is_vision_refusal_error,
-)
+from api.ai.failover import is_content_filter_error
 from api.ai.rate_limit import (
     MAX_RATE_LIMIT_RETRIES,
     ProviderRateLimiter,

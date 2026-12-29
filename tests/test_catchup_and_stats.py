@@ -1,7 +1,5 @@
 """Unit tests for Stage 2 tasks 2.2 (catch-up pass), 2.3 (statistics route & cleanups), and 2.4 (captcha routes/wiring)."""
 
-from contextlib import nullcontext
-from copy import deepcopy
 import os
 from pathlib import Path
 import tempfile
@@ -18,7 +16,6 @@ from api.base import Account, Chaoxing, CookieSessionExpiredError, StudyResult
 from api.exceptions import InputFormatError
 from api.study_runner import (
     ChapterResult,
-    ChapterTask,
     JobProcessor,
     process_course,
     validate_catchup_rounds,

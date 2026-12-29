@@ -19,7 +19,6 @@ from unittest.mock import patch
 from api import config as config_mod
 from api import secrets_store as ss
 from api.secrets_store import (
-    DPAPI_ENTROPY,
     ENC_PREFIX,
     SecretDecryptionError,
     decrypt_secret,

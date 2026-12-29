@@ -18,14 +18,12 @@ import requests
 
 import app as app_module
 import main
-from api import cookies as cookies_mod
 from api import privacy, study_runner
 from api.base import StudyResult
 from api.config import GlobalConst as gc
 from api.cookies import (
     SSL_LOGIN_HINT,
     CookieValidationStatus,
-    classify_request_error,
     validate_cookie_session,
 )
 from api.exceptions import InputFormatError
