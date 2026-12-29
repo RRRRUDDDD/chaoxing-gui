@@ -3,6 +3,58 @@ import { sessionStore } from '../lib/sessionStore';
 import { useTaskStore } from './useTaskStore';
 import { useUiStore } from './useUiStore';
 
+export const DEFAULT_TRANSIENT_NETWORK_HINT = (
+  '网络连接或 TLS 握手异常，请排查系统代理、Watt Toolkit 或杀毒软件的 HTTPS 扫描设置后重试'
+);
+
+const TRANSIENT_ERROR_KINDS = new Set(['tls_error', 'network_error', 'http_error']);
+
+function extractErrorPayload(errorOrResponse) {
+  if (!errorOrResponse || typeof errorOrResponse !== 'object') return null;
+  if (errorOrResponse.response && typeof errorOrResponse.response.data === 'object') {
+    return errorOrResponse.response.data;
+  }
+  if (errorOrResponse.data && typeof errorOrResponse.data === 'object') {
+    return errorOrResponse.data;
+  }
+  return errorOrResponse;
+}
+
+function extractHttpStatus(errorOrResponse) {
+  if (!errorOrResponse || typeof errorOrResponse !== 'object') return null;
+  if (typeof errorOrResponse.response?.status === 'number') return errorOrResponse.response.status;
+  if (typeof errorOrResponse.status === 'number') return errorOrResponse.status;
+  return null;
+}
+
+/**
+ * Returns true when a /api/login or /api/courses failure is a transient TLS/network/upstream
+ * failure (HTTP 502 or JSON `transient: true` / transient `error_kind`) rather than expired cookies.
+ */
+export function isTransientNetworkError(errorOrResponse) {
+  if (!errorOrResponse || typeof errorOrResponse !== 'object') return false;
+  if (extractHttpStatus(errorOrResponse) === 502) return true;
+  const payload = extractErrorPayload(errorOrResponse);
+  if (!payload || typeof payload !== 'object') return false;
+  if (payload.transient === true) return true;
+  return typeof payload.error_kind === 'string' && TRANSIENT_ERROR_KINDS.has(payload.error_kind);
+}
+
+/**
+ * Extracts backend `msg` from an axios error or response object, falling back to a clear
+ * TLS/network hint for transient failures.
+ */
+export function getAuthErrorMessage(errorOrResponse, fallback = '') {
+  const payload = extractErrorPayload(errorOrResponse);
+  if (typeof payload?.msg === 'string' && payload.msg.trim()) {
+    return payload.msg.trim();
+  }
+  if (isTransientNetworkError(errorOrResponse)) {
+    return fallback || DEFAULT_TRANSIENT_NETWORK_HINT;
+  }
+  return fallback;
+}
+
 export const PREVIEW_USER = Object.freeze({
   username: '138****0000',
   display_name: '演示用户',
@@ -61,6 +113,7 @@ export const useSessionStore = create((set, get) => ({
   isRestoring: false,
   isLoggingOut: false,
   sessionError: '',
+  transientError: '',
 
   initFromPreview(search) {
     const mode = readPreviewMode(search);
@@ -77,12 +130,32 @@ export const useSessionStore = create((set, get) => ({
       isRestoring: false,
       isLoggingOut: false,
       sessionError: '',
+      transientError: '',
     });
     return mode;
   },
 
   setRestoring(isRestoring) {
     set({ isRestoring: Boolean(isRestoring) });
+  },
+
+  clearTransientError() {
+    set({ transientError: '' });
+  },
+
+  recordAuthError(errorOrResponse, fallback = '') {
+    const transient = isTransientNetworkError(errorOrResponse);
+    const message = getAuthErrorMessage(
+      errorOrResponse,
+      fallback || (transient ? DEFAULT_TRANSIENT_NETWORK_HINT : ''),
+    );
+    if (transient) {
+      // Transient 502 / network / TLS errors MUST preserve local login state and session.
+      set({ transientError: message });
+      return { transient: true, preservedSession: true, message };
+    }
+    set({ transientError: '' });
+    return { transient: false, preservedSession: false, message };
   },
 
   async setAuthenticatedUser(user, { persist = true } = {}) {
@@ -97,6 +170,7 @@ export const useSessionStore = create((set, get) => ({
       sessionGeneration: generation,
       isRestoring: false,
       sessionError: '',
+      transientError: '',
     });
 
     if (persist) {
@@ -141,6 +215,7 @@ export const useSessionStore = create((set, get) => ({
         isRestoring: false,
         isLoggingOut: false,
         sessionError: '',
+        transientError: '',
       });
       return true;
     } catch (error) {
@@ -166,6 +241,7 @@ export const useSessionStore = create((set, get) => ({
       isRestoring: false,
       isLoggingOut: false,
       sessionError: '',
+      transientError: '',
     });
   },
 }));

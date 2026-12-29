@@ -387,6 +387,74 @@ class TaskStoreTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "verified")
 
+    def test_completion_stats_and_manual_review_tasks_exposed_in_snapshots_and_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_file = Path(directory) / "tasks.json"
+            settings = {
+                "course_list": ["c1"], "jobs": 2, "speed": 1.0,
+                "retry_interval": 1, "notopen_action": "retry",
+                "tiku_config": {}, "notification_config": {},
+                "parallel_media": True,
+            }
+            store = TaskStore(state_file=state_file, ttl_seconds=60, clock=lambda: self.now, wall_time=lambda: self.now)
+            self.addCleanup(store.close)
+            task_id = store.create("alice", {"progress": 0}, {"courses": []}, resume_config=settings)
+
+            # Empty defaults present in status, details, and get_snapshot.
+            self.assertEqual(store.get_status(task_id)["completion_stats"], [])
+            self.assertEqual(store.get_details(task_id)["manual_review_tasks"], [])
+
+            store.upsert_completion_stat(task_id, {
+                "course_id": "c1", "clazz_id": "cls-1", "title": "高数",
+                "done_chapters": 3, "total_chapters": 4, "percent": 75,
+            })
+            store.upsert_completion_stat(task_id, {
+                "course_id": "c1", "clazz_id": "cls-1", "title": "高数",
+                "done_chapters": 4, "total_chapters": 4, "percent": 100,
+            })
+            store.upsert_manual_review(task_id, {
+                "course_id": "c1", "chapter_id": "ch1", "job_id": "j1", "type": "workid",
+                "title": "随堂测验", "course_title": "高数",
+                "reason": "HTTP 403 for 13812345678", "status": "pending_confirm",
+            })
+            store.upsert_manual_review(task_id, {
+                "course_id": "c1", "chapter_id": "ch1", "job_id": "j2", "type": "workid",
+                "title": "随堂测验", "course_title": "高数",
+                "reason": "captcha", "status": "manual_required",
+            })
+
+            # 4-tuple resolution resolves ONLY j1, leaving same-title j2 untouched.
+            self.assertTrue(store.resolve_manual_review(task_id, "c1", "ch1", "j1", "workid"))
+            self.assertFalse(store.resolve_manual_review(task_id, "c1", "ch1", "j1", "workid"))
+
+            snap = store.get_snapshot(task_id)
+            self.assertEqual(snap["completion_stats"], [{
+                "course_id": "c1", "clazz_id": "cls-1", "title": "高数",
+                "done_chapters": 4, "total_chapters": 4, "percent": 100,
+            }])
+            self.assertEqual(len(snap["manual_review_tasks"]), 2)
+            self.assertEqual(snap["manual_review_tasks"][0]["status"], "resolved")
+            self.assertNotIn("13812345678", snap["manual_review_tasks"][0]["reason"])
+            self.assertEqual(snap["manual_review_tasks"][1]["status"], "manual_required")
+            self.assertEqual(
+                [item["job_id"] for item in store.get_manual_review_tasks(task_id, include_resolved=False)],
+                ["j2"],
+            )
+
+            # Mutating returned snapshot must not mutate store state.
+            snap["completion_stats"][0]["percent"] = 0
+            snap["manual_review_tasks"][1]["status"] = "resolved"
+            self.assertEqual(store.get_status(task_id)["completion_stats"][0]["percent"], 100)
+            self.assertEqual(store.get_details(task_id)["manual_review_tasks"][1]["status"], "manual_required")
+
+            # Persist and reload across restart, including parallel_media resume_config.
+            store.checkpoint(task_id)
+            reloaded = TaskStore(state_file=state_file, ttl_seconds=60, clock=lambda: self.now, wall_time=lambda: self.now)
+            self.addCleanup(reloaded.close)
+            self.assertEqual(reloaded.get_status(task_id)["completion_stats"][0]["percent"], 100)
+            self.assertEqual(reloaded.get_details(task_id)["manual_review_tasks"][1]["job_id"], "j2")
+            self.assertTrue(reloaded.get_resume_config(task_id, "alice")["parallel_media"])
+
 
 if __name__ == "__main__":
     unittest.main()

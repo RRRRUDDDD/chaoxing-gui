@@ -13,6 +13,46 @@ import {
   upsertRecentTask,
 } from './taskStoreState';
 
+export function normalizeCompletionStats(raw) {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const totalChapters = Math.max(0, Number(item.total_chapters) || 0);
+      const doneChapters = Math.max(0, Number(item.done_chapters) || 0);
+      const rawPercent = Number(item.percent);
+      const fallbackPercent = totalChapters > 0 ? Math.round((doneChapters / totalChapters) * 100) : 0;
+      const percent = Number.isFinite(rawPercent)
+        ? Math.min(100, Math.max(0, Math.round(rawPercent)))
+        : Math.min(100, Math.max(0, fallbackPercent));
+      const courseId = String(item.course_id ?? '');
+      return {
+        course_id: courseId,
+        clazz_id: String(item.clazz_id ?? ''),
+        title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : (courseId || '未命名课程'),
+        done_chapters: doneChapters,
+        total_chapters: totalChapters,
+        percent,
+      };
+    });
+}
+
+export function normalizeManualReviewTasks(raw) {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      course_id: String(item.course_id ?? ''),
+      chapter_id: String(item.chapter_id ?? ''),
+      job_id: String(item.job_id ?? ''),
+      type: String(item.type ?? ''),
+      title: typeof item.title === 'string' ? item.title : '',
+      course_title: typeof item.course_title === 'string' ? item.course_title : '',
+      reason: typeof item.reason === 'string' ? item.reason : '',
+      status: typeof item.status === 'string' && item.status.trim() ? item.status.trim() : 'manual_required',
+    }));
+}
+
 export function createTaskRuntime() {
   return {
     generation: 0,
@@ -179,6 +219,14 @@ export function createPollingEngine({ runtime, get, patchState }) {
 
       patchState((state) => {
         const stableStatusData = { ...statusData };
+        const normalizedStats = normalizeCompletionStats(statusData.completion_stats);
+        if (normalizedStats !== null) {
+          stableStatusData.completion_stats = normalizedStats;
+        }
+        const normalizedReviews = normalizeManualReviewTasks(statusData.manual_review_tasks);
+        if (normalizedReviews !== null) {
+          stableStatusData.manual_review_tasks = normalizedReviews;
+        }
         if (isSameFaceVerify(state.pendingFaceVerify, stableStatusData.pending_face_verify)) {
           stableStatusData.pending_face_verify = state.pendingFaceVerify;
         }
@@ -232,9 +280,36 @@ export function createPollingEngine({ runtime, get, patchState }) {
         const logsResult = results[1];
 
         if (detailsResult.status === 'fulfilled') {
-          patchState({
-            details: detailsResult.value.data,
-            finalDetailsReady: terminal,
+          const rawDetails = detailsResult.value.data;
+          const detailCompletionStats = rawDetails && typeof rawDetails === 'object'
+            ? normalizeCompletionStats(rawDetails.completion_stats)
+            : null;
+          const detailManualReviews = rawDetails && typeof rawDetails === 'object'
+            ? normalizeManualReviewTasks(rawDetails.manual_review_tasks)
+            : null;
+          const nextDetails = (detailCompletionStats !== null || detailManualReviews !== null)
+            ? {
+              ...rawDetails,
+              ...(detailCompletionStats !== null ? { completion_stats: detailCompletionStats } : {}),
+              ...(detailManualReviews !== null ? { manual_review_tasks: detailManualReviews } : {}),
+            }
+            : rawDetails;
+          patchState((state) => {
+            const nextTaskData = (
+              state.taskData
+              && (detailCompletionStats !== null || detailManualReviews !== null)
+            )
+              ? {
+                ...state.taskData,
+                ...(detailCompletionStats !== null ? { completion_stats: detailCompletionStats } : {}),
+                ...(detailManualReviews !== null ? { manual_review_tasks: detailManualReviews } : {}),
+              }
+              : state.taskData;
+            return {
+              details: nextDetails,
+              taskData: nextTaskData,
+              finalDetailsReady: terminal,
+            };
           });
         }
 

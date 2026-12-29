@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  BookOpen, Database, Globe, Link2, SlidersHorizontal, Sparkles,
+  BookOpen, Database, Film, Globe, Link2, SlidersHorizontal, Sparkles,
 } from 'lucide-react';
-import { Button, Card, Input, Label, Select, Switch } from '../../components/ui';
+import { Badge, Button, Card, Input, Label, Select, Switch } from '../../components/ui';
 import {
   PipelineFlowBar, SettingCardFooter, SettingCardHeader, SettingToggleRow,
 } from './components';
@@ -39,6 +39,7 @@ export function EngineSection({
   folders = [],
   searchProviders = [],
   isCompact,
+  onUpdateChaoxing,
   onUpdateTiku,
   onUpdateAi,
   onSyncPersistedEngine,
@@ -48,6 +49,7 @@ export function EngineSection({
   const navigate = useNavigate();
 
   const tiku = chaoxingDraft?.tiku_config || {};
+  const parallelMedia = chaoxingDraft?.parallel_media === true;
   const engine = aiDraft?.engine || {};
   const search = aiDraft?.search || {};
   const aiEnabled = engine.enabled === true
@@ -320,7 +322,44 @@ export function EngineSection({
         onFieldValidity={onFieldValidity}
       />
 
-      {/* Card 3: Local OCS HTTP Server */}
+      {/* Card 3: Media Concurrency Protection */}
+      <Card
+        variant="tonal"
+        className="space-y-4 rounded-[20px] p-5 sm:p-6"
+        data-testid="media-concurrency-card"
+      >
+        <SettingCardHeader
+          icon={Film}
+          tone="tertiary"
+          title="媒体任务并发保护"
+          badge={
+            parallelMedia
+              ? <Badge variant="warning" size="sm">并发已开启</Badge>
+              : <Badge variant="success" size="sm">串行保护中</Badge>
+          }
+          description="控制视频、音频与直播任务在多线程学习中的执行方式"
+        />
+
+        <div className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1">
+          <SettingToggleRow
+            id="engine-parallel-media"
+            size="sm"
+            title="允许并发播放媒体任务"
+            description="默认串行播放视频/音频/直播以防止超星进度回滚，章节测验与文档仍保持并发"
+            checked={parallelMedia}
+            onCheckedChange={(checked) => {
+              const nextValue = Boolean(checked);
+              if (onUpdateChaoxing) {
+                onUpdateChaoxing({ parallel_media: nextValue });
+              } else {
+                onSyncCooperation?.({ parallelMedia: nextValue });
+              }
+            }}
+          />
+        </div>
+      </Card>
+
+      {/* Card 4: Local OCS HTTP Server */}
       <LocalOcsServerCard
         aiDraft={aiDraft}
         isCompact={isCompact}

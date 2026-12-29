@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
-import { KeyRound, QrCode } from 'lucide-react';
+import { AlertTriangle, KeyRound, QrCode, RefreshCw } from 'lucide-react';
 import { Button, LinearProgress, SegmentedButton } from '../../components/ui';
 import ThemeToggle from '../../components/ThemeToggle';
 import api from '../../api/axios';
 import { sessionStore } from '../../lib/sessionStore';
 import { loginLabels } from '../../lib/uiText';
 import { useSessionStore, useTaskStore } from '../../stores';
+import {
+  DEFAULT_TRANSIENT_NETWORK_HINT,
+  getAuthErrorMessage,
+  isTransientNetworkError,
+} from '../../stores/useSessionStore';
 import { PasswordLoginForm } from './PasswordLoginForm';
 import { QrLoginPanel } from './QrLoginPanel';
 import { isQrSavedAccount, useQrLogin } from './useQrLogin';
@@ -32,6 +37,8 @@ export function LoginPage({ onLoginSuccess }) {
   const [restoring, setRestoring] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [errorTransient, setErrorTransient] = useState(false);
+  const [transientRestore, setTransientRestore] = useState(null);
 
   const userInputRef = useRef(null);
   const requestRef = useRef(null);
@@ -68,6 +75,7 @@ export function LoginPage({ onLoginSuccess }) {
     qrImage,
     qrNickname,
     qrError,
+    qrTransient,
     qrNotice,
     setQrNotice,
     startQrLogin,
@@ -76,6 +84,9 @@ export function LoginPage({ onLoginSuccess }) {
 
   const doPasswordLogin = useCallback(async (u, p, { useCookies = false, signal }) => {
     setError('');
+    setErrorTransient(false);
+    setTransientRestore(null);
+    useSessionStore.getState().clearTransientError();
     if (!useCookies) setSubmitting(true);
 
     try {
@@ -84,7 +95,7 @@ export function LoginPage({ onLoginSuccess }) {
         { username: u, password: p, use_cookies: useCookies },
         { signal },
       );
-      if (signal.aborted) return false;
+      if (signal.aborted) return { ok: false, aborted: true };
 
       if (response.data?.status) {
         setPassword('');
@@ -102,31 +113,100 @@ export function LoginPage({ onLoginSuccess }) {
         if (!signal.aborted) {
           await completeLogin(nextUser, persistenceError);
         }
-        return true;
+        return { ok: true, transient: false };
       }
-      setError(response.data?.msg || '登录失败，请检查账号信息后重试');
-      return false;
+
+      const transient = isTransientNetworkError(response);
+      const message = getAuthErrorMessage(
+        response,
+        transient ? DEFAULT_TRANSIENT_NETWORK_HINT : '登录失败，请检查账号信息后重试',
+      );
+      if (transient) {
+        useSessionStore.getState().recordAuthError(response, DEFAULT_TRANSIENT_NETWORK_HINT);
+        if (!useCookies) {
+          setError(message);
+          setErrorTransient(true);
+        }
+        return { ok: false, transient: true, message };
+      }
+      setError(message);
+      setErrorTransient(false);
+      return { ok: false, transient: false, message };
     } catch (err) {
-      if (!signal.aborted) {
-        setError(
-          useCookies
-            ? '保存的登录会话不可用，请输入密码重新登录'
-            : err.response?.data?.msg || '网络连接异常，请确认服务已启动后重试',
-        );
+      if (signal.aborted) return { ok: false, aborted: true };
+      const transient = isTransientNetworkError(err);
+      if (transient) {
+        const message = getAuthErrorMessage(err, DEFAULT_TRANSIENT_NETWORK_HINT);
+        useSessionStore.getState().recordAuthError(err, DEFAULT_TRANSIENT_NETWORK_HINT);
+        if (!useCookies) {
+          setError(message);
+          setErrorTransient(true);
+        }
+        return { ok: false, transient: true, message };
       }
-      return false;
+      const message = useCookies
+        ? '保存的登录会话不可用，请输入密码重新登录'
+        : err.response?.data?.msg || '网络连接异常，请确认服务已启动后重试';
+      setError(message);
+      setErrorTransient(false);
+      return { ok: false, transient: false, message };
     } finally {
       if (!signal.aborted && !useCookies) setSubmitting(false);
     }
   }, [completeLogin]);
 
+  const attemptSavedSessionRestore = useCallback(async (savedUser, savedQr, signal) => {
+    const result = await doPasswordLogin(savedUser, '', {
+      useCookies: true,
+      signal,
+    });
+    if (result.ok || result.aborted || signal.aborted) {
+      return result;
+    }
+    if (result.transient) {
+      setError('');
+      setErrorTransient(false);
+      setQrNotice('');
+      setTransientRestore({
+        username: savedUser,
+        isQr: savedQr,
+        message: result.message || DEFAULT_TRANSIENT_NETWORK_HINT,
+      });
+      return result;
+    }
+    if (savedQr) {
+      setError('');
+      setErrorTransient(false);
+      setQrNotice('保存的扫码登录会话已失效，请重新扫码或切换密码登录');
+      setLoginMode('qr');
+      void startQrLogin();
+    }
+    return result;
+  }, [doPasswordLogin, setQrNotice, startQrLogin]);
+
   const handlePasswordSubmit = async (event) => {
-    event.preventDefault();
+    event?.preventDefault?.();
     if (restoring || submitting) return;
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
     await doPasswordLogin(username.trim(), password, { signal: controller.signal });
+  };
+
+  const handleRetryRestore = async () => {
+    if (!transientRestore || restoring || submitting) return;
+    const { username: savedUser, isQr: savedQr } = transientRestore;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setRestoring(true);
+    try {
+      await attemptSavedSessionRestore(savedUser, savedQr, controller.signal);
+    } finally {
+      if (!controller.signal.aborted) {
+        setRestoring(false);
+      }
+    }
   };
 
   const handleCancelRestore = () => {
@@ -135,6 +215,8 @@ export function LoginPage({ onLoginSuccess }) {
     setRestoring(false);
     setSubmitting(false);
     setError('');
+    setErrorTransient(false);
+    setTransientRestore(null);
     setQrNotice('');
     requestAnimationFrame(() => userInputRef.current?.focus());
   };
@@ -142,6 +224,7 @@ export function LoginPage({ onLoginSuccess }) {
   const handleModeChange = (nextMode) => {
     if (nextMode === loginMode || restoring || submitting || qrState === 'confirmed') return;
     setError('');
+    setErrorTransient(false);
     setQrNotice('');
     if (nextMode === 'qr') {
       setLoginMode('qr');
@@ -164,20 +247,12 @@ export function LoginPage({ onLoginSuccess }) {
           const savedUser = saved.login.username;
           const savedQr = isQrSavedAccount(savedUser);
           if (!savedQr) setUsername(savedUser);
-          const ok = await doPasswordLogin(savedUser, '', {
-            useCookies: true,
-            signal: controller.signal,
-          });
-          if (!ok && !controller.signal.aborted && savedQr) {
-            setError('');
-            setQrNotice('保存的扫码登录会话已失效，请重新扫码或切换密码登录');
-            setLoginMode('qr');
-            void startQrLogin();
-          }
+          await attemptSavedSessionRestore(savedUser, savedQr, controller.signal);
         }
       } catch {
         if (!controller.signal.aborted) {
           setError('读取保存的账号失败，请手动登录');
+          setErrorTransient(false);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -192,7 +267,7 @@ export function LoginPage({ onLoginSuccess }) {
       if (requestRef.current === controller) requestRef.current = null;
       stopQrSession({ resetState: false });
     };
-  }, [doPasswordLogin, startQrLogin, stopQrSession, setQrNotice]);
+  }, [attemptSavedSessionRestore, stopQrSession]);
 
   const modeOptions = useMemo(() => [
     {
@@ -257,6 +332,36 @@ export function LoginPage({ onLoginSuccess }) {
             </div>
           ) : (
             <>
+              {transientRestore && (
+                <div
+                  role="alert"
+                  className="mb-5 space-y-2.5 rounded-[16px] bg-warning-container px-4 py-3.5 text-[13px] leading-relaxed text-on-warning-container"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="font-medium">网络或加密连接暂时异常</p>
+                      <p className="break-words">{transientRestore.message}</p>
+                      <p className="text-xs opacity-90">
+                        已保留本地登录状态，排查代理、Watt Toolkit 或杀软 HTTPS 扫描后可点击重试。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="tonal"
+                      size="sm"
+                      onClick={() => void handleRetryRestore()}
+                      disabled={submitting}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>重试</span>
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               <div className="mb-6">
                 <SegmentedButton
                   options={modeOptions}
@@ -277,6 +382,8 @@ export function LoginPage({ onLoginSuccess }) {
                   onSubmit={handlePasswordSubmit}
                   loading={submitting}
                   error={error}
+                  isTransientError={errorTransient}
+                  onRetry={errorTransient ? () => void handlePasswordSubmit() : undefined}
                   inputRef={userInputRef}
                 />
               ) : (
@@ -285,6 +392,7 @@ export function LoginPage({ onLoginSuccess }) {
                   qrImage={qrImage}
                   qrNickname={qrNickname}
                   qrError={qrError}
+                  qrTransient={qrTransient}
                   qrNotice={qrNotice}
                   onRefresh={() => void startQrLogin()}
                 />

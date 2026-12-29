@@ -33,6 +33,7 @@ export function QrLoginPanel({
   qrImage,
   qrNickname,
   qrError,
+  qrTransient = false,
   qrNotice,
   onRefresh,
 }) {
@@ -183,7 +184,11 @@ export function QrLoginPanel({
           onClick={onRefresh}
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{qrState === 'error' ? '重新获取二维码' : loginLabels.qrRefresh}</span>
+          <span>
+            {qrState === 'error'
+              ? (qrTransient ? '重试' : '重新获取二维码')
+              : loginLabels.qrRefresh}
+          </span>
         </Button>
       )}
     </div>

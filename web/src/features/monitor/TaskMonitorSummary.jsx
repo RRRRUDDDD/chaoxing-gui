@@ -20,6 +20,12 @@ import {
 } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { formatToolAmount } from './CourseToolResults';
+import {
+  CourseCompletionStatsCard,
+  ManualReviewTaskList,
+  resolveCompletionStats,
+  resolveManualReviewTasks,
+} from './TaskCompletionSummaryCards';
 import { MobileCompactProgressCard, StopTaskButton } from './TaskMonitorHeaderCards';
 
 export { MobileCompactProgressCard };
@@ -63,6 +69,8 @@ export const TaskMonitorSummary = memo(function TaskMonitorSummary({
     : 0;
 
   const { shutdownArmed, shutdownScheduled, shutdownCancelled, shutdownFailed, shutdownInfo } = shutdownFlags;
+  const completionStats = resolveCompletionStats(taskStatus, taskDetails);
+  const manualReviewTasks = resolveManualReviewTasks(taskStatus, taskDetails);
 
   return (
     <aside
@@ -195,6 +203,9 @@ export const TaskMonitorSummary = memo(function TaskMonitorSummary({
           </button>
         </div>
       )}
+
+      {!isToolTask && <CourseCompletionStatsCard completionStats={completionStats} />}
+      <ManualReviewTaskList manualReviewTasks={manualReviewTasks} />
 
       <Collapsible open={metaOpen} onOpenChange={setMetaOpen}>
         <CollapsibleTrigger asChild>

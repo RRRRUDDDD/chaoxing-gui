@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionStore } from '../lib/sessionStore';
-import { useSessionStore, PREVIEW_USER, readPreviewMode, getAccountCredentials } from './useSessionStore';
+import {
+  useSessionStore,
+  PREVIEW_USER,
+  DEFAULT_TRANSIENT_NETWORK_HINT,
+  readPreviewMode,
+  getAccountCredentials,
+  isTransientNetworkError,
+  getAuthErrorMessage,
+} from './useSessionStore';
 import { useTaskStore } from './useTaskStore';
 import { useUiStore } from './useUiStore';
 
@@ -112,5 +120,41 @@ describe('useSessionStore', () => {
     expect(useSessionStore.getState().sessionGeneration).toBe(genBefore + 1);
     expect(useSessionStore.getState().isLoggingOut).toBe(false);
     expect(useSessionStore.getState().sessionError).toContain('清除保存的账号失败');
+  });
+
+  it('classifies HTTP 502 and transient: true errors without clearing active session or local storage', async () => {
+    const clearSpy = vi.spyOn(sessionStore, 'clear');
+    await useSessionStore.getState().setAuthenticatedUser(
+      { username: 'alice', display_name: '爱丽丝', use_cookies: true },
+      { persist: false },
+    );
+
+    const tlsHint = '无法建立到超星的加密连接（SSL/TLS 错误）。请关闭 Watt Toolkit 或杀软 HTTPS 扫描后重试。';
+    const err502 = { response: { status: 502, data: { status: false, msg: tlsHint } } };
+    const errTransient = { response: { status: 401, data: { status: false, transient: true, msg: tlsHint } } };
+    const err401Expired = { response: { status: 401, data: { status: false, msg: 'cookies 已失效' } } };
+
+    expect(isTransientNetworkError(err502)).toBe(true);
+    expect(isTransientNetworkError(errTransient)).toBe(true);
+    expect(isTransientNetworkError({ status: 502 })).toBe(true);
+    expect(isTransientNetworkError({ data: { status: false, transient: true } })).toBe(true);
+    expect(isTransientNetworkError(err401Expired)).toBe(false);
+
+    expect(getAuthErrorMessage(err502)).toBe(tlsHint);
+    expect(getAuthErrorMessage({ response: { status: 502, data: {} } })).toBe(DEFAULT_TRANSIENT_NETWORK_HINT);
+
+    const outcome = useSessionStore.getState().recordAuthError(err502);
+    expect(outcome).toEqual({
+      transient: true,
+      preservedSession: true,
+      message: tlsHint,
+    });
+    expect(useSessionStore.getState().isAuthenticated).toBe(true);
+    expect(useSessionStore.getState().userInfo?.username).toBe('alice');
+    expect(useSessionStore.getState().transientError).toBe(tlsHint);
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    useSessionStore.getState().clearTransientError();
+    expect(useSessionStore.getState().transientError).toBe('');
   });
 });

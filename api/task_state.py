@@ -22,14 +22,98 @@ from api.privacy import redact, sanitize_errors
 
 
 TERMINAL_STATES = frozenset({"completed", "error", "partial", "cancelled"})
+MANUAL_REVIEW_STATUSES = frozenset({"pending_confirm", "manual_required", "resolved"})
 RESUME_FIELDS = frozenset({
     "course_list", "jobs", "speed", "retry_interval", "notopen_action",
     "tiku_config", "notification_config",
 })
-OPTIONAL_RESUME_FIELDS = frozenset({"include_homework"})
+OPTIONAL_RESUME_FIELDS = frozenset({"include_homework", "parallel_media"})
 # Records written before OCR / standalone force_video_time removal still carry these keys.
 LEGACY_RESUME_FIELDS = RESUME_FIELDS | {"ocr_config", "force_video_time"}
 TOOL_RESUME_FIELDS = frozenset({"task_type", "course_list", "tool_options"})
+
+
+def manual_review_key(
+    course_id,
+    chapter_id,
+    job_id,
+    job_type="workid",
+) -> tuple[str, str, str, str]:
+    """Canonical 4-tuple identity `(course_id, chapter_id, job_id, type)`."""
+    return (
+        "" if course_id is None else str(course_id),
+        "" if chapter_id is None else str(chapter_id),
+        "" if job_id is None else str(job_id),
+        str(job_type or "workid"),
+    )
+
+
+def normalize_completion_stat(item: dict) -> dict:
+    """Validate and normalize one course completion stat record."""
+    if not isinstance(item, dict):
+        raise ValueError("completion_stats 条目必须为对象")
+    raw_done = item.get("done_chapters", 0)
+    raw_total = item.get("total_chapters", 0)
+    done = 0 if isinstance(raw_done, bool) else max(0, int(raw_done or 0))
+    total = 0 if isinstance(raw_total, bool) else max(0, int(raw_total or 0))
+    raw_percent = item.get("percent")
+    if raw_percent is None or isinstance(raw_percent, bool):
+        percent = (done * 100 // total) if total > 0 else 100
+    else:
+        percent = max(0, min(100, int(raw_percent)))
+    return {
+        "course_id": "" if item.get("course_id") is None else str(item.get("course_id")),
+        "clazz_id": "" if item.get("clazz_id") is None else str(item.get("clazz_id")),
+        "title": "" if item.get("title") is None else str(item.get("title")),
+        "done_chapters": done,
+        "total_chapters": total,
+        "percent": percent,
+    }
+
+
+def normalize_manual_review_task(item: dict) -> dict:
+    """Validate and normalize one manual review task entry."""
+    if not isinstance(item, dict):
+        raise ValueError("manual_review_tasks 条目必须为对象")
+    raw_status = item.get("status", "pending_confirm")
+    status = "pending_confirm" if raw_status is None else str(raw_status).strip()
+    if status not in MANUAL_REVIEW_STATUSES:
+        raise ValueError(f"无效的人工复核状态: {status}")
+    job_type = item.get("type") if item.get("type") is not None else item.get("job_type")
+    return {
+        "course_id": "" if item.get("course_id") is None else str(item.get("course_id")),
+        "chapter_id": "" if item.get("chapter_id") is None else str(item.get("chapter_id")),
+        "job_id": "" if item.get("job_id") is None else str(item.get("job_id")),
+        "type": str(job_type or "workid"),
+        "title": "" if item.get("title") is None else str(item.get("title")),
+        "course_title": "" if item.get("course_title") is None else str(item.get("course_title")),
+        "reason": redact("" if item.get("reason") is None else str(item.get("reason"))),
+        "status": status,
+    }
+
+
+def _normalize_completion_stats_list(items) -> list[dict]:
+    if not isinstance(items, list):
+        return []
+    return [normalize_completion_stat(item) for item in items if isinstance(item, dict)]
+
+
+def _normalize_manual_review_list(items) -> list[dict]:
+    if not isinstance(items, list):
+        return []
+    deduped: list[dict] = []
+    index_by_key: dict[tuple[str, str, str, str], int] = {}
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        entry = normalize_manual_review_task(raw)
+        key = manual_review_key(entry["course_id"], entry["chapter_id"], entry["job_id"], entry["type"])
+        if key in index_by_key:
+            deduped[index_by_key[key]] = entry
+        else:
+            index_by_key[key] = len(deduped)
+            deduped.append(entry)
+    return deduped
 
 
 class TaskAlreadyRunning(Exception):
@@ -127,10 +211,25 @@ class TaskStore:
             state = deepcopy(status)
             state["status"] = "running"
             state.setdefault("start_time", self._wall_time())
+            detail_state = deepcopy(details)
+            completion_stats = _normalize_completion_stats_list(
+                state.get("completion_stats")
+                if "completion_stats" in state
+                else detail_state.get("completion_stats")
+            )
+            manual_review_tasks = _normalize_manual_review_list(
+                state.get("manual_review_tasks")
+                if "manual_review_tasks" in state
+                else detail_state.get("manual_review_tasks")
+            )
+            state["completion_stats"] = deepcopy(completion_stats)
+            state["manual_review_tasks"] = deepcopy(manual_review_tasks)
+            detail_state["completion_stats"] = deepcopy(completion_stats)
+            detail_state["manual_review_tasks"] = deepcopy(manual_review_tasks)
             task = _Task(
                 account=account,
                 status=state,
-                details=deepcopy(details),
+                details=detail_state,
                 resume_config=self._resume_settings(resume_config),
                 logs=deque(maxlen=self._max_logs),
             )
@@ -216,6 +315,20 @@ class TaskStore:
             task.status = deepcopy(status)
             task.status.update(status="running", start_time=self._wall_time())
             task.details = deepcopy(details)
+            completion_stats = _normalize_completion_stats_list(
+                task.status.get("completion_stats")
+                if "completion_stats" in task.status
+                else task.details.get("completion_stats")
+            )
+            manual_review_tasks = _normalize_manual_review_list(
+                task.status.get("manual_review_tasks")
+                if "manual_review_tasks" in task.status
+                else task.details.get("manual_review_tasks")
+            )
+            task.status["completion_stats"] = deepcopy(completion_stats)
+            task.status["manual_review_tasks"] = deepcopy(manual_review_tasks)
+            task.details["completion_stats"] = deepcopy(completion_stats)
+            task.details["manual_review_tasks"] = deepcopy(manual_review_tasks)
             task.logs = deque(maxlen=self._max_logs)
             task.sequence = 0
             try:
@@ -639,6 +752,20 @@ class TaskStore:
         resume_config = self._resume_settings(record["resume_config"])
         if resume_config is None:
             raise ValueError("missing recovery settings")
+        completion_stats = _normalize_completion_stats_list(
+            status.get("completion_stats")
+            if "completion_stats" in status
+            else details.get("completion_stats")
+        )
+        manual_review_tasks = _normalize_manual_review_list(
+            status.get("manual_review_tasks")
+            if "manual_review_tasks" in status
+            else details.get("manual_review_tasks")
+        )
+        status["completion_stats"] = deepcopy(completion_stats)
+        status["manual_review_tasks"] = deepcopy(manual_review_tasks)
+        details["completion_stats"] = deepcopy(completion_stats)
+        details["manual_review_tasks"] = deepcopy(manual_review_tasks)
         return _Task(
             account=account, status=status, details=details, resume_config=resume_config,
             logs=deque(logs[-self._max_logs:], maxlen=self._max_logs),
@@ -842,6 +969,8 @@ class TaskStore:
             if task is None:
                 raise TaskNotFound(task_id)
             snapshot = deepcopy(task.status)
+        snapshot.setdefault("completion_stats", [])
+        snapshot.setdefault("manual_review_tasks", [])
         sanitize_errors(snapshot)
         return snapshot
 
@@ -852,8 +981,159 @@ class TaskStore:
             if task is None:
                 raise TaskNotFound(task_id)
             snapshot = deepcopy(task.details)
+        snapshot.setdefault("completion_stats", [])
+        snapshot.setdefault("manual_review_tasks", [])
         sanitize_errors(snapshot)
         return snapshot
+
+    def get_snapshot(self, task_id: str) -> dict:
+        """Return an atomic combined snapshot of status, details, completion_stats, and manual_review_tasks."""
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            status_snap = deepcopy(task.status)
+            details_snap = deepcopy(task.details)
+        status_snap.setdefault("completion_stats", [])
+        status_snap.setdefault("manual_review_tasks", [])
+        details_snap.setdefault("completion_stats", deepcopy(status_snap["completion_stats"]))
+        details_snap.setdefault("manual_review_tasks", deepcopy(status_snap["manual_review_tasks"]))
+        sanitize_errors(status_snap)
+        sanitize_errors(details_snap)
+        return {
+            "status": status_snap,
+            "details": details_snap,
+            "completion_stats": deepcopy(status_snap["completion_stats"]),
+            "manual_review_tasks": deepcopy(status_snap["manual_review_tasks"]),
+        }
+
+    def set_completion_stats(self, task_id: str, stats: list[dict]) -> list[dict]:
+        """Replace structured per-course completion_stats in both status and details."""
+        normalized = _normalize_completion_stats_list(stats)
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            task.status["completion_stats"] = deepcopy(normalized)
+            task.details["completion_stats"] = deepcopy(normalized)
+        return deepcopy(normalized)
+
+    def upsert_completion_stat(self, task_id: str, stat: dict) -> dict:
+        """Insert or update one course completion stat keyed by `(course_id, clazz_id)`."""
+        entry = normalize_completion_stat(stat)
+        target_key = (entry["course_id"], entry["clazz_id"])
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            items = list(task.status.get("completion_stats") or [])
+            updated = False
+            for idx, existing in enumerate(items):
+                if (
+                    isinstance(existing, dict)
+                    and str(existing.get("course_id", "")) == target_key[0]
+                    and str(existing.get("clazz_id", "")) == target_key[1]
+                ):
+                    items[idx] = deepcopy(entry)
+                    updated = True
+                    break
+            if not updated:
+                items.append(deepcopy(entry))
+            task.status["completion_stats"] = deepcopy(items)
+            task.details["completion_stats"] = deepcopy(items)
+        return deepcopy(entry)
+
+    def get_completion_stats(self, task_id: str) -> list[dict]:
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            snapshot = deepcopy(task.status.get("completion_stats") or [])
+        return snapshot
+
+    def upsert_manual_review(self, task_id: str, item: dict) -> dict:
+        """Insert or update a manual review entry keyed strictly by 4-tuple `(course_id, chapter_id, job_id, type)`."""
+        entry = normalize_manual_review_task(item)
+        target_key = manual_review_key(
+            entry["course_id"], entry["chapter_id"], entry["job_id"], entry["type"]
+        )
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            items = list(task.status.get("manual_review_tasks") or [])
+            updated = False
+            for idx, existing in enumerate(items):
+                if not isinstance(existing, dict):
+                    continue
+                existing_key = manual_review_key(
+                    existing.get("course_id"),
+                    existing.get("chapter_id"),
+                    existing.get("job_id"),
+                    existing.get("type"),
+                )
+                if existing_key == target_key:
+                    items[idx] = deepcopy(entry)
+                    updated = True
+                    break
+            if not updated:
+                items.append(deepcopy(entry))
+            task.status["manual_review_tasks"] = deepcopy(items)
+            task.details["manual_review_tasks"] = deepcopy(items)
+        return deepcopy(entry)
+
+    def resolve_manual_review(
+        self,
+        task_id: str,
+        course_id: str,
+        chapter_id: str,
+        job_id: str,
+        job_type: str = "workid",
+    ) -> bool:
+        """Resolve ONLY the manual review entry matching the exact 4-tuple key."""
+        target_key = manual_review_key(course_id, chapter_id, job_id, job_type)
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            items = list(task.status.get("manual_review_tasks") or [])
+            changed = False
+            for existing in items:
+                if not isinstance(existing, dict):
+                    continue
+                existing_key = manual_review_key(
+                    existing.get("course_id"),
+                    existing.get("chapter_id"),
+                    existing.get("job_id"),
+                    existing.get("type"),
+                )
+                if existing_key == target_key:
+                    if existing.get("status") != "resolved":
+                        existing["status"] = "resolved"
+                        changed = True
+                    break
+            if changed:
+                task.status["manual_review_tasks"] = deepcopy(items)
+                task.details["manual_review_tasks"] = deepcopy(items)
+        return changed
+
+    def get_manual_review_tasks(self, task_id: str, *, include_resolved: bool = True) -> list[dict]:
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            items = deepcopy(task.status.get("manual_review_tasks") or [])
+        sanitize_errors(items)
+        if include_resolved:
+            return items
+        return [item for item in items if item.get("status") != "resolved"]
 
     def finish(self, task_id: str, status: str, *, error: str | None = None) -> None:
         if status not in TERMINAL_STATES:

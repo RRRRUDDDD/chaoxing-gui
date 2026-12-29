@@ -5,6 +5,7 @@ import { useWindowSizeClass } from '../../hooks';
 import { configSnapshot, defaultSettings } from '../../lib/courseSelection';
 import { cn } from '../../lib/utils';
 import { useSessionStore, useTaskStore, useUiStore } from '../../stores';
+import { getAuthErrorMessage, isTransientNetworkError } from '../../stores/useSessionStore';
 import { CourseListPanel } from './CourseListPanel';
 import { MobileCoursesBar } from './MobileCoursesBar';
 import { StudyConfigPanel } from './StudyConfigPanel';
@@ -187,7 +188,12 @@ function CoursesPageContent({
         setSavedSnapshot(configSnapshot(result.settings, username, result.selectedIds));
       } catch (err) {
         if (!controller.signal.aborted) {
-          setLoadError(err.response?.data?.msg || err.message || '获取课程失败，请重试');
+          if (isTransientNetworkError(err)) {
+            const { message } = useSessionStore.getState().recordAuthError(err);
+            setLoadError(message);
+          } else {
+            setLoadError(getAuthErrorMessage(err, err.message || '获取课程失败，请重试'));
+          }
         }
       } finally {
         if (!controller.signal.aborted) {

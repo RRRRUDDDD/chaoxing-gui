@@ -723,6 +723,7 @@ class PrivacyAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 502)
         data = resp.get_json()
         self.assertFalse(data["status"])
+        self.assertTrue(data.get("transient"))
         self.assertIn("SSL/TLS", data["msg"])
         self.assertNotIn("cookies 已失效", data["msg"])
 

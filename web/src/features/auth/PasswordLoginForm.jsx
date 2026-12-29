@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, Eye, EyeOff, Loader2, LogIn } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Loader2, LogIn, RefreshCw } from 'lucide-react';
 import { Button, Input, Label } from '../../components/ui';
 import { loginLabels } from '../../lib/uiText';
 
@@ -11,6 +11,8 @@ export function PasswordLoginForm({
   onSubmit,
   loading = false,
   error = '',
+  isTransientError = false,
+  onRetry,
   inputRef,
 }) {
   const [showPassword, setShowPassword] = useState(false);
@@ -75,10 +77,30 @@ export function PasswordLoginForm({
         <div
           id={errId}
           role="alert"
-          className="flex items-start gap-2.5 rounded-[12px] bg-error-container px-3.5 py-2.5 text-[13px] leading-relaxed text-on-error-container"
+          className="flex flex-col gap-2.5 rounded-[12px] bg-error-container px-3.5 py-2.5 text-[13px] leading-relaxed text-on-error-container"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{error}</span>
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+          </div>
+          {isTransientError && onRetry && (
+            <div className="flex items-center justify-between gap-2 pl-6">
+              <span className="text-xs opacity-90">
+                可排查 Watt Toolkit、代理或杀软 HTTPS 扫描后重试
+              </span>
+              <Button
+                type="button"
+                variant="outlined"
+                size="sm"
+                onClick={onRetry}
+                disabled={loading}
+                className="shrink-0"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>重试</span>
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

@@ -30,7 +30,17 @@ function pickAiEngineSlice(ai) {
 function pickChaoxingEngineSlice(cx) {
   return {
     tiku_config: cx?.tiku_config ?? null,
+    parallel_media: Boolean(cx?.parallel_media),
   };
+}
+
+function normalizeParallelMedia(value) {
+  if (value === true || value === 1) return true;
+  if (typeof value === 'string') {
+    const low = value.trim().toLowerCase();
+    return low === 'true' || low === '1' || low === 'yes';
+  }
+  return false;
 }
 
 function pickPreferencesSlice(cx) {
@@ -87,8 +97,13 @@ export function useSettingsDraft() {
         throw new Error(response?.data?.msg || '读取学习通配置失败');
       }
       const payload = response.data.data || {};
+      const restored = restoreSettings(payload.settings, payload.aiEngine);
+      const rawParallelMedia = payload.settings?.parallel_media ?? payload.settings?.common?.parallel_media;
       return {
-        settings: restoreSettings(payload.settings, payload.aiEngine),
+        settings: {
+          ...restored,
+          parallel_media: normalizeParallelMedia(rawParallelMedia),
+        },
         aiEngine: payload.aiEngine || null,
       };
     },
@@ -246,19 +261,28 @@ export function useSettingsDraft() {
   }, [queryClient]);
 
   const syncCooperation = useCallback((patch) => {
+    if (patch.parallelMedia !== undefined) {
+      updateChaoxing({ parallel_media: Boolean(patch.parallelMedia) });
+    }
     if (patch.enabled !== undefined) updateTiku('ai_enabled', Boolean(patch.enabled));
     if (patch.priority !== undefined) updateTiku('ai_priority', patch.priority);
     if (patch.batchSize !== undefined) updateTiku('batch_size', patch.batchSize);
-    updateAi((prev) => ({
-      ...prev,
-      engine: {
-        ...(prev.engine || {}),
-        ...(patch.enabled !== undefined ? { enabled: Boolean(patch.enabled) } : {}),
-        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-        ...(patch.batchSize !== undefined ? { batchSize: patch.batchSize } : {}),
-      },
-    }));
-  }, [updateTiku, updateAi]);
+    if (
+      patch.enabled !== undefined
+      || patch.priority !== undefined
+      || patch.batchSize !== undefined
+    ) {
+      updateAi((prev) => ({
+        ...prev,
+        engine: {
+          ...(prev.engine || {}),
+          ...(patch.enabled !== undefined ? { enabled: Boolean(patch.enabled) } : {}),
+          ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+          ...(patch.batchSize !== undefined ? { batchSize: patch.batchSize } : {}),
+        },
+      }));
+    }
+  }, [updateChaoxing, updateTiku, updateAi]);
 
   const resetAll = useCallback(() => {
     setChaoxingOverride(null);

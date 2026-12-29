@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../../api/axios';
 import { sessionStore } from '../../lib/sessionStore';
+import {
+  DEFAULT_TRANSIENT_NETWORK_HINT,
+  getAuthErrorMessage,
+  isTransientNetworkError,
+  useSessionStore,
+} from '../../stores/useSessionStore';
 
 export const QR_POLL_INTERVAL_MS = 2000;
 export const QR_SCANNED_POLL_INTERVAL_MS = 1500;
@@ -22,6 +28,7 @@ export function useQrLogin({ onLoginSuccess } = {}) {
   const [qrImage, setQrImage] = useState('');
   const [qrNickname, setQrNickname] = useState('');
   const [qrError, setQrError] = useState('');
+  const [qrTransient, setQrTransient] = useState(false);
   const [qrNotice, setQrNotice] = useState('');
 
   const successRef = useRef(onLoginSuccess);
@@ -59,6 +66,7 @@ export function useQrLogin({ onLoginSuccess } = {}) {
       setQrImage('');
       setQrNickname('');
       setQrError('');
+      setQrTransient(false);
     }
   }, [cancelQrToken]);
 
@@ -73,6 +81,7 @@ export function useQrLogin({ onLoginSuccess } = {}) {
     setQrState('loading');
     setQrNickname('');
     setQrError('');
+    setQrTransient(false);
 
     let token = '';
     try {
@@ -83,8 +92,18 @@ export function useQrLogin({ onLoginSuccess } = {}) {
         return;
       }
       if (!response.data?.status || !payload?.qr_token || !payload?.qr_image) {
+        const transient = isTransientNetworkError(response);
+        if (transient) {
+          useSessionStore.getState().recordAuthError(response, DEFAULT_TRANSIENT_NETWORK_HINT);
+        }
         setQrState('error');
-        setQrError(response.data?.msg || '获取登录二维码失败，请稍后重试');
+        setQrTransient(transient);
+        setQrError(
+          getAuthErrorMessage(
+            response,
+            transient ? DEFAULT_TRANSIENT_NETWORK_HINT : '获取登录二维码失败，请稍后重试',
+          ),
+        );
         return;
       }
       token = payload.qr_token;
@@ -93,8 +112,18 @@ export function useQrLogin({ onLoginSuccess } = {}) {
       setQrState('waiting');
     } catch (err) {
       if (!isCurrent()) return;
+      const transient = isTransientNetworkError(err);
+      if (transient) {
+        useSessionStore.getState().recordAuthError(err, DEFAULT_TRANSIENT_NETWORK_HINT);
+      }
       setQrState('error');
-      setQrError(err.response?.data?.msg || '无法获取登录二维码，请检查网络连接后重试');
+      setQrTransient(transient);
+      setQrError(
+        getAuthErrorMessage(
+          err,
+          transient ? DEFAULT_TRANSIENT_NETWORK_HINT : '无法获取登录二维码，请检查网络连接后重试',
+        ),
+      );
       return;
     }
 
@@ -186,8 +215,18 @@ export function useQrLogin({ onLoginSuccess } = {}) {
         const activeToken = qrTokenRef.current;
         qrTokenRef.current = null;
         cancelQrToken(activeToken);
+        const transient = isTransientNetworkError(err);
+        if (transient) {
+          useSessionStore.getState().recordAuthError(err, DEFAULT_TRANSIENT_NETWORK_HINT);
+        }
         setQrState('error');
-        setQrError(err.response?.data?.msg || '检查扫码状态失败，请刷新二维码重试');
+        setQrTransient(transient);
+        setQrError(
+          getAuthErrorMessage(
+            err,
+            transient ? DEFAULT_TRANSIENT_NETWORK_HINT : '检查扫码状态失败，请刷新二维码重试',
+          ),
+        );
       }
     };
 
@@ -203,6 +242,7 @@ export function useQrLogin({ onLoginSuccess } = {}) {
     qrImage,
     qrNickname,
     qrError,
+    qrTransient,
     qrNotice,
     setQrNotice,
     startQrLogin,

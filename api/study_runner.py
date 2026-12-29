@@ -20,9 +20,9 @@ from typing import Any, Sequence
 import requests
 
 from api.answer import Tiku
-from api.base import Account, Chaoxing, StudyResult, _is_cancelled
+from api.base import Account, Chaoxing, CookieSessionExpiredError, StudyResult, _is_cancelled
 from api.config import GlobalConst as gc
-from api.exceptions import InputFormatError
+from api.exceptions import InputFormatError, LoginError
 from api.live import Live
 from api.live_process import LiveProcessor
 from api.logger import logger
@@ -42,6 +42,360 @@ NETWORK_CIRCUIT_OPEN_MESSAGE = "网络连接持续中断，已提前中止剩余
 MEDIA_JOB_TYPES = frozenset({"video", "audio", "live"})
 MEDIA_LOCK = threading.Lock()
 CAPTCHA_PAGE_REASON = "超星要求输入图片验证码"
+MANUAL_REVIEW_RELOGIN_COOLDOWN_SECONDS = 600.0
+MANUAL_REVIEW_STATUSES = frozenset({"pending_confirm", "manual_required", "resolved"})
+
+
+def manual_review_key(
+    course_id: Any,
+    chapter_id: Any,
+    job_id: Any,
+    job_type: Any = "workid",
+) -> tuple[str, str, str, str]:
+    """Canonical 4-tuple key `(course_id, chapter_id, job_id, type)` for manual reviews."""
+    return (
+        "" if course_id is None else str(course_id),
+        "" if chapter_id is None else str(chapter_id),
+        "" if job_id is None else str(job_id),
+        str(job_type or "workid"),
+    )
+
+
+def _extract_job_id_type(job: dict[str, Any]) -> tuple[str, str]:
+    if not isinstance(job, dict):
+        return "", "workid"
+    job_id = str(job.get("jobid") or job.get("objectid") or job.get("id") or "")
+    job_type = str(job.get("type") or "workid")
+    return job_id, job_type
+
+
+def make_manual_review_entry(
+    course: dict[str, Any],
+    point: dict[str, Any],
+    job: dict[str, Any] | None,
+    *,
+    reason: str = "",
+    status: str = "pending_confirm",
+) -> dict[str, Any]:
+    """Build a structured manual review record using the shared 4-tuple contract."""
+    if status not in MANUAL_REVIEW_STATUSES:
+        raise ValueError(f"无效的人工复核状态: {status}")
+    job_dict = job if isinstance(job, dict) else {}
+    job_id, job_type = _extract_job_id_type(job_dict)
+    title = (
+        str(job_dict.get("name") or "").strip()
+        or str(job_dict.get("title") or "").strip()
+        or str(point.get("title") or "").strip()
+        or job_id
+        or "章节测验"
+    )
+    course_id = str(course.get("courseId", ""))
+    course_title = str(course.get("title") or course_id)
+    return {
+        "course_id": course_id,
+        "chapter_id": str(point.get("id", "")),
+        "job_id": job_id,
+        "type": job_type,
+        "title": title,
+        "course_title": course_title,
+        "reason": redact(str(reason or "")),
+        "status": status,
+    }
+
+
+def resolve_manual_review(
+    records: Any,
+    course_id: Any,
+    chapter_id: Any,
+    job_id: Any,
+    job_type: Any = "workid",
+) -> bool:
+    """Resolve ONLY the manual review matching exact 4-tuple `(course_id, chapter_id, job_id, type)`.
+
+    Accepts a `list[dict]`, a `dict[tuple, dict]`, or an object exposing `resolve_manual_review(...)`.
+    Never matches solely by title so identically-named quizzes remain isolated.
+    """
+    if hasattr(records, "resolve_manual_review") and callable(records.resolve_manual_review):
+        return bool(records.resolve_manual_review(course_id, chapter_id, job_id, job_type))
+    target_key = manual_review_key(course_id, chapter_id, job_id, job_type)
+    if isinstance(records, dict):
+        entry = records.get(target_key)
+        if isinstance(entry, dict) and entry.get("status") != "resolved":
+            entry["status"] = "resolved"
+            return True
+        return False
+    if isinstance(records, list):
+        for entry in records:
+            if not isinstance(entry, dict):
+                continue
+            entry_key = manual_review_key(
+                entry.get("course_id"),
+                entry.get("chapter_id"),
+                entry.get("job_id"),
+                entry.get("type"),
+            )
+            if entry_key == target_key:
+                if entry.get("status") != "resolved":
+                    entry["status"] = "resolved"
+                    return True
+                return False
+    return False
+
+
+def _is_session_expired_error(exc: BaseException | None) -> bool:
+    if exc is None:
+        return False
+    if isinstance(exc, (CookieSessionExpiredError, LoginError)):
+        return True
+    if isinstance(exc, requests.exceptions.HTTPError):
+        response = getattr(exc, "response", None)
+        if response is not None and getattr(response, "status_code", None) in (401, 403):
+            return True
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in ("cookies 已失效", "cookie 已失效", "session expired", "fanyalogin", "passport2", "登录已过期", "登录会话已失效")
+    )
+
+
+def _attempt_supplemental_relogin(chaoxing: Any, config: dict[str, Any] | None = None) -> bool:
+    """Try one supplemental re-login when card re-check hits an expired session."""
+    relogin_fn = getattr(chaoxing, "relogin", None)
+    if callable(relogin_fn):
+        try:
+            res = relogin_fn()
+            return bool(res.get("status")) if isinstance(res, dict) else bool(res)
+        except Exception as exc:
+            logger.warning("二次复核补登失败: {}", redact(exc))
+            return False
+    login_fn = getattr(chaoxing, "login", None)
+    if not callable(login_fn):
+        return False
+    account = getattr(chaoxing, "account", None)
+    has_password = bool(
+        account is not None
+        and getattr(account, "username", "")
+        and getattr(account, "password", "")
+    )
+    use_cookies = (
+        bool(config.get("use_cookies"))
+        if isinstance(config, dict) and "use_cookies" in config
+        else not has_password
+    )
+    if use_cookies and has_password:
+        # When cookies expired and password is available, prefer password login.
+        use_cookies = False
+    try:
+        res = login_fn(login_with_cookies=use_cookies)
+        return bool(res.get("status")) if isinstance(res, dict) else bool(res)
+    except Exception as exc:
+        logger.warning("二次复核补登失败: {}", redact(exc))
+        return False
+
+
+def settle_manual_reviews(
+    chaoxing: Any,
+    course: dict[str, Any],
+    pending_items: Sequence[dict[str, Any]],
+    *,
+    points_by_id: dict[str, dict[str, Any]] | None = None,
+    tasks_by_chapter_id: dict[str, "ChapterTask"] | None = None,
+    cancel_check=None,
+    relogin_state: dict[str, Any] | None = None,
+    relogin_cooldown: float = MANUAL_REVIEW_RELOGIN_COOLDOWN_SECONDS,
+    clock=time.monotonic,
+    config: dict[str, Any] | None = None,
+    on_update=None,
+    on_resolve=None,
+    notify_callback=None,
+    task_store=None,
+    task_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Two-phase settlement for `pending_confirm` manual review entries.
+
+    Re-reads card/chapter job status once per affected chapter before escalating to
+    `manual_required` and emitting manual review notifications. If session expired,
+    attempts at most 1 supplemental re-login + re-check within `relogin_cooldown`
+    (default 10 minutes). Passed entries are resolved strictly by 4-tuple key.
+    """
+    settled = [dict(item) for item in pending_items if isinstance(item, dict)]
+    pending_by_chapter: dict[str, list[dict[str, Any]]] = {}
+    for entry in settled:
+        if entry.get("status") == "pending_confirm":
+            pending_by_chapter.setdefault(str(entry.get("chapter_id", "")), []).append(entry)
+
+    if not pending_by_chapter:
+        return settled
+
+    state = relogin_state if isinstance(relogin_state, dict) else {}
+    escalated: list[dict[str, Any]] = []
+
+    def _sync_resolved(item: dict[str, Any]) -> None:
+        item["status"] = "resolved"
+        if task_store is not None and task_id:
+            try:
+                task_store.resolve_manual_review(
+                    task_id, item["course_id"], item["chapter_id"], item["job_id"], item["type"]
+                )
+            except Exception as exc:
+                logger.debug("同步核销人工复核记录失败: {}", redact(exc))
+        if callable(on_resolve):
+            try:
+                on_resolve(item["course_id"], item["chapter_id"], item["job_id"], item["type"])
+            except Exception as exc:
+                logger.debug("调用人工复核核销回调失败: {}", redact(exc))
+        if callable(on_update):
+            try:
+                on_update(dict(item))
+            except Exception as exc:
+                logger.debug("调用人工复核更新回调失败: {}", redact(exc))
+
+    def _sync_escalated(item: dict[str, Any]) -> None:
+        item["status"] = "manual_required"
+        if task_store is not None and task_id:
+            try:
+                task_store.upsert_manual_review(task_id, item)
+            except Exception as exc:
+                logger.debug("同步升级人工复核记录失败: {}", redact(exc))
+        if callable(on_update):
+            try:
+                on_update(dict(item))
+            except Exception as exc:
+                logger.debug("调用人工复核更新回调失败: {}", redact(exc))
+        escalated.append(dict(item))
+
+    for chapter_id, group in pending_by_chapter.items():
+        if _is_cancelled(cancel_check):
+            break
+        point = (
+            (points_by_id or {}).get(chapter_id)
+            or {"id": chapter_id, "title": group[0].get("title", "")}
+        )
+        fetch_ok = False
+        jobs: list[dict[str, Any]] = []
+        job_info: dict[str, Any] = {}
+
+        try:
+            with _session_context(chaoxing):
+                jobs, job_info = chaoxing.get_job_list(course, point, cancel_check=cancel_check)
+            fetch_ok = True
+        except Exception as exc:
+            if _is_cancelled(cancel_check):
+                break
+            if _is_session_expired_error(exc):
+                now = float(clock())
+                last_relogin = state.get("last_relogin_at")
+                if last_relogin is None or (now - float(last_relogin)) >= float(relogin_cooldown):
+                    state["last_relogin_at"] = now
+                    state["relogin_count"] = int(state.get("relogin_count", 0)) + 1
+                    logger.info(
+                        "章节「{}」人工复核二次确认时会话失效，尝试补登复查（10 分钟内最多 1 次）",
+                        point.get("title", chapter_id),
+                    )
+                    if _attempt_supplemental_relogin(chaoxing, config=config):
+                        try:
+                            with _session_context(chaoxing):
+                                jobs, job_info = chaoxing.get_job_list(
+                                    course, point, cancel_check=cancel_check
+                                )
+                            fetch_ok = True
+                        except Exception as retry_exc:
+                            logger.warning(
+                                "章节「{}」补登后二次复核仍失败: {}",
+                                point.get("title", chapter_id),
+                                redact(retry_exc),
+                            )
+                else:
+                    logger.info(
+                        "章节「{}」人工复核复查遇到会话失效，10 分钟内已补登过，跳过重复补登",
+                        point.get("title", chapter_id),
+                    )
+            else:
+                logger.warning(
+                    "章节「{}」人工复核二次确认读取卡片失败: {}",
+                    point.get("title", chapter_id),
+                    redact(exc),
+                )
+
+        if _is_cancelled(cancel_check):
+            break
+
+        if not fetch_ok:
+            for item in group:
+                _sync_escalated(item)
+            continue
+
+        not_open = bool((job_info or {}).get("notOpen", False))
+        passed_keys = {
+            _extract_job_id_type(j)
+            for j in (job_info or {}).get("passed_jobs", [])
+            if isinstance(j, dict)
+        }
+        unfinished_keys = {
+            _extract_job_id_type(j)
+            for j in (jobs or [])
+            if isinstance(j, dict)
+        }
+
+        chapter_resolved_keys: list[tuple[str, str]] = []
+        chapter_still_unresolved = False
+
+        for item in group:
+            jt = (str(item.get("job_id", "")), str(item.get("type") or "workid"))
+            if jt in passed_keys:
+                is_passed = True
+            elif not_open or jt in unfinished_keys:
+                is_passed = False
+            else:
+                # decode_course_card omits passed cards from unfinished `jobs`.
+                is_passed = True
+
+            if is_passed:
+                logger.info(
+                    "章节测验「{}」(job_id={}) 二次复核已通过，按四元组精确核销人工提醒",
+                    item.get("title", ""),
+                    item.get("job_id", ""),
+                )
+                _sync_resolved(item)
+                chapter_resolved_keys.append((jt[1], jt[0]))
+            else:
+                chapter_still_unresolved = True
+                _sync_escalated(item)
+
+        if chapter_resolved_keys and tasks_by_chapter_id and chapter_id in tasks_by_chapter_id:
+            ch_task = tasks_by_chapter_id[chapter_id]
+            outcomes = ch_task.point.get("_job_results")
+            if isinstance(outcomes, dict):
+                for outcome_key in chapter_resolved_keys:
+                    if outcome_key in outcomes:
+                        outcomes[outcome_key] = StudyResult.SUCCESS
+                _record_job_counts(ch_task.point)
+                if (
+                    not chapter_still_unresolved
+                    and ch_task.point["_task_stats"]["failed"] == 0
+                    and ch_task.point["_task_stats"]["skipped"] == 0
+                ):
+                    ch_task.point["_manual_review"] = False
+                    ch_task.point.pop("_manual_review_reason", None)
+                    ch_task.result = ChapterResult.SUCCESS
+
+    if escalated:
+        summary = "、".join(
+            f"{item.get('course_title', '')}/{item.get('title', '')}"
+            for item in escalated
+        )
+        logger.warning(
+            "二阶段复核确认 {} 项章节测验仍需人工处理：{}",
+            len(escalated),
+            summary,
+        )
+        if callable(notify_callback):
+            try:
+                notify_callback(escalated)
+            except Exception as exc:
+                logger.warning("发送人工复核提醒回调失败: {}", redact(exc))
+
+    return settled
 
 
 def is_media_job(job: dict[str, Any] | None) -> bool:
@@ -350,6 +704,8 @@ class ChapterTask:
 class CourseResult:
     tasks: tuple[ChapterTask, ...]
     verification: dict | None = None
+    manual_reviews: tuple[dict[str, Any], ...] = ()
+    completion_stat: dict[str, Any] | None = None
 
     @property
     def completed(self):
@@ -478,6 +834,8 @@ class JobProcessor:
         self.failed_tasks: list[ChapterTask] = []
         self.blocked_tasks: list[ChapterTask] = []
         self.manual_review_tasks: list[ChapterTask] = []
+        self._manual_review_lock = threading.Lock()
+        self._manual_review_entries: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self.serial_mode = any(bool(task.point.get("need_unlock")) for task in tasks)
         self._pending_serial: list[ChapterTask] = sorted(tasks) if self.serial_mode else []
         self._serial_lock = threading.Lock()
@@ -488,6 +846,7 @@ class JobProcessor:
         self.retry_queue: PriorityQueue[ChapterTask] = PriorityQueue()
         self.threads: list[threading.Thread] = []
         self.worker_num = validate_jobs(config.get("jobs", 4))
+        self.parallel_media = bool(config.get("parallel_media", gc.PARALLEL_MEDIA))
         self.config = config
         self.retry_interval = float(config.get("retry_interval", 1.0))
         if not math.isfinite(self.retry_interval) or not 0 <= self.retry_interval <= 300:
@@ -964,6 +1323,131 @@ class JobProcessor:
         first_keys = [cls.failure_key(item) for item in recent[0]]
         return all([cls.failure_key(item) for item in attempt] == first_keys for attempt in recent[1:])
 
+    @property
+    def manual_review_entries(self) -> list[dict[str, Any]]:
+        with self._manual_review_lock:
+            return [dict(item) for item in self._manual_review_entries.values()]
+
+    def record_manual_review(
+        self,
+        point: dict[str, Any],
+        job: dict[str, Any] | None,
+        reason: str,
+        *,
+        status: str = "pending_confirm",
+    ) -> dict[str, Any]:
+        entry = make_manual_review_entry(self.course, point, job, reason=reason, status=status)
+        key = manual_review_key(
+            entry["course_id"], entry["chapter_id"], entry["job_id"], entry["type"]
+        )
+        with self._manual_review_lock:
+            self._manual_review_entries[key] = dict(entry)
+        task_store = self.config.get("task_store")
+        task_id = self.config.get("task_id")
+        if task_store is not None and task_id:
+            try:
+                task_store.upsert_manual_review(task_id, entry)
+            except Exception as exc:
+                logger.debug("写入任务状态人工复核记录失败: {}", redact(exc))
+        callback = self.config.get("manual_review_callback")
+        if callable(callback):
+            try:
+                callback(dict(entry))
+            except Exception as exc:
+                logger.debug("调用人工复核回调失败: {}", redact(exc))
+        return entry
+
+    def resolve_manual_review(
+        self,
+        course_id: Any,
+        chapter_id: Any,
+        job_id: Any,
+        job_type: Any = "workid",
+    ) -> bool:
+        key = manual_review_key(course_id, chapter_id, job_id, job_type)
+        with self._manual_review_lock:
+            changed = resolve_manual_review(
+                self._manual_review_entries, course_id, chapter_id, job_id, job_type
+            )
+            entry = dict(self._manual_review_entries[key]) if key in self._manual_review_entries else None
+        task_store = self.config.get("task_store")
+        task_id = self.config.get("task_id")
+        if task_store is not None and task_id:
+            try:
+                store_changed = task_store.resolve_manual_review(
+                    task_id, key[0], key[1], key[2], key[3]
+                )
+                changed = changed or bool(store_changed)
+            except Exception as exc:
+                logger.debug("核销任务状态人工复核记录失败: {}", redact(exc))
+        callback = self.config.get("manual_review_resolve_callback")
+        if callable(callback) and (changed or entry is not None):
+            try:
+                callback(key[0], key[1], key[2], key[3])
+            except Exception as exc:
+                logger.debug("调用人工复核核销回调失败: {}", redact(exc))
+        return changed
+
+    def settle_manual_reviews(
+        self,
+        *,
+        relogin_state: dict[str, Any] | None = None,
+        relogin_cooldown: float | None = None,
+        clock=None,
+    ) -> list[dict[str, Any]]:
+        pending = self.manual_review_entries
+        if not pending:
+            return []
+        points_by_id = {
+            str(task.point.get("id", "")): task.point
+            for task in self.tasks
+            if task.point.get("id") is not None
+        }
+        tasks_by_chapter_id = {
+            str(task.point.get("id", "")): task
+            for task in self.tasks
+            if task.point.get("id") is not None
+        }
+        effective_relogin_state = (
+            relogin_state
+            if relogin_state is not None
+            else self.config.setdefault("_manual_review_relogin_state", {})
+        )
+        effective_cooldown = (
+            float(relogin_cooldown)
+            if relogin_cooldown is not None
+            else float(self.config.get("manual_review_relogin_cooldown", MANUAL_REVIEW_RELOGIN_COOLDOWN_SECONDS))
+        )
+        effective_clock = clock or self.config.get("manual_review_clock") or time.monotonic
+
+        def _on_update(updated: dict[str, Any]) -> None:
+            key = manual_review_key(
+                updated["course_id"], updated["chapter_id"], updated["job_id"], updated["type"]
+            )
+            with self._manual_review_lock:
+                self._manual_review_entries[key] = dict(updated)
+            cb = self.config.get("manual_review_callback")
+            if callable(cb):
+                cb(dict(updated))
+
+        return settle_manual_reviews(
+            self.chaoxing,
+            self.course,
+            pending,
+            points_by_id=points_by_id,
+            tasks_by_chapter_id=tasks_by_chapter_id,
+            cancel_check=self.cancelled,
+            relogin_state=effective_relogin_state,
+            relogin_cooldown=effective_cooldown,
+            clock=effective_clock,
+            config=self.config,
+            on_update=_on_update,
+            on_resolve=self.config.get("manual_review_resolve_callback"),
+            notify_callback=self.config.get("manual_review_notify_callback"),
+            task_store=self.config.get("task_store"),
+            task_id=self.config.get("task_id"),
+        )
+
     def _isolate_work_failure(self, task: ChapterTask) -> None:
         """Isolate an unrecoverable chapter test for manual review so other chapters proceed."""
         failed_work = task.point.get("_failed_work")
@@ -980,7 +1464,7 @@ class JobProcessor:
             or str(task.point.get("title") or "").strip()
         )
         logger.warning(
-            "章节检测「{}」连续 {} 次因同样原因失败（{}），已标记为需手动处理；其他章节继续",
+            "章节检测「{}」连续 {} 次因同样原因失败（{}），已标记为待二次确认人工处理；其他章节继续",
             name,
             self.max_tries,
             redact(detail),
@@ -991,6 +1475,7 @@ class JobProcessor:
         _skip_unfinished_jobs(task.point)
         task.result = ChapterResult.SKIPPED
         self.manual_review_tasks.append(task)
+        self.record_manual_review(task.point, job, detail, status="pending_confirm")
         self._finish_task(task)
 
     def _try_hold_not_open(self, task: ChapterTask) -> bool:
@@ -1183,10 +1668,19 @@ class JobProcessor:
                                 task.result = ChapterResult.ERROR
                         else:
                             executed_chapter = True
+                            chapter_config = {
+                                **self.config,
+                                "_on_work_failure": lambda _pt, _job, _reason: self.record_manual_review(
+                                    _pt, _job, _reason, status="pending_confirm"
+                                ),
+                                "_on_job_passed": lambda _cid, _chid, _jid, _jtype: self.resolve_manual_review(
+                                    _cid, _chid, _jid, _jtype
+                                ),
+                            }
                             with _session_context(self.chaoxing):
                                 task.result = process_chapter(
                                     self.chaoxing, self.course, task.point,
-                                    self.speed, self.config,
+                                    self.speed, chapter_config,
                                     job_executor=self._job_executor,
                                 )
                             chapter_network_exc = task.point.pop("_network_error", None)
@@ -1361,12 +1855,67 @@ def process_chapter(
             logger.info("章节：{} 显示已完成，但仍有 {} 个测验任务点未完成", point["title"], len(jobs))
 
     outcomes = point.setdefault("_job_results", {})
+    on_work_failure = config.get("_on_work_failure")
+    on_job_passed = config.get("_on_job_passed")
+    manual_review_resolve_cb = config.get("manual_review_resolve_callback")
+    task_store_cfg = config.get("task_store")
+    task_id_cfg = config.get("task_id")
+
+    def _notify_job_passed(passed_job: dict[str, Any]) -> None:
+        jid, jtype = _extract_job_id_type(passed_job)
+        if not jid:
+            return
+        cid = str(course.get("courseId", ""))
+        chid = str(point.get("id", ""))
+        if callable(on_job_passed):
+            try:
+                on_job_passed(cid, chid, jid, jtype)
+            except Exception as exc:
+                logger.debug("通知任务通过核销失败: {}", redact(exc))
+            return
+        if task_store_cfg is not None and task_id_cfg:
+            try:
+                task_store_cfg.resolve_manual_review(task_id_cfg, cid, chid, jid, jtype)
+            except Exception as exc:
+                logger.debug("同步任务通过核销失败: {}", redact(exc))
+        if callable(manual_review_resolve_cb):
+            try:
+                manual_review_resolve_cb(cid, chid, jid, jtype)
+            except Exception as exc:
+                logger.debug("调用人工复核核销回调失败: {}", redact(exc))
+
+    def _notify_work_failure(failed_job: dict[str, Any], raw_err: str) -> None:
+        if ":" in raw_err:
+            _, detail_msg = raw_err.split(":", 1)
+            detail_msg = detail_msg or raw_err
+        else:
+            detail_msg = raw_err or "章节检测临时失败"
+        if callable(on_work_failure):
+            try:
+                on_work_failure(point, failed_job, detail_msg)
+            except Exception as exc:
+                logger.debug("记录待确认人工复核失败: {}", redact(exc))
+            return
+        entry = make_manual_review_entry(course, point, failed_job, reason=detail_msg, status="pending_confirm")
+        if task_store_cfg is not None and task_id_cfg:
+            try:
+                task_store_cfg.upsert_manual_review(task_id_cfg, entry)
+            except Exception as exc:
+                logger.debug("同步待确认人工复核失败: {}", redact(exc))
+        cb = config.get("manual_review_callback")
+        if callable(cb):
+            try:
+                cb(entry)
+            except Exception as exc:
+                logger.debug("调用人工复核回调失败: {}", redact(exc))
+
     # The upstream parser filters passed attachments. Keep their identities so
     # a shrinking pending list cannot discard earlier successful work.
     for job in job_info.get("passed_jobs", []):
         key = _job_key(job)
         if key is not None:
             outcomes[key] = StudyResult.SUCCESS
+            _notify_job_passed(job)
     pending = {}
     for job in jobs:
         key = _job_key(job)
@@ -1425,17 +1974,21 @@ def process_chapter(
                 work_err = str(job.get("_work_err") or f"exception:{type(exc).__name__}")
                 attempt_failures.append(f"workid|{job_id}|{work_err}")
                 point["_failed_work"] = dict(job)
+                _notify_work_failure(job, work_err)
             else:
                 attempt_failures.append(f"exception|{type(exc).__name__}")
             return
         outcomes[key] = res
-        if res.is_failure():
+        if res == StudyResult.SUCCESS:
+            _notify_job_passed(job)
+        elif res.is_failure():
             kind = str(job.get("type", ""))
             job_id = str(job.get("jobid") or job.get("objectid") or job.get("id") or "")
             work_err = str(job.get("_work_err") or "")
             attempt_failures.append(f"{kind}|{job_id}|{work_err}")
             if kind == "workid":
                 point["_failed_work"] = dict(job)
+                _notify_work_failure(job, work_err)
 
     if pending:
         if job_executor is not None:
@@ -1496,6 +2049,19 @@ def course_completion_stats(course: dict[str, Any], result: CourseResult) -> tup
     return title, done, total, pct
 
 
+def course_completion_stat_dict(course: dict[str, Any], result: CourseResult) -> dict[str, Any]:
+    """Return structured completion stat dict matching the TaskStore snapshot schema."""
+    title, done, total, pct = course_completion_stats(course, result)
+    return {
+        "course_id": str(course.get("courseId", "")),
+        "clazz_id": str(course.get("clazzId", "")),
+        "title": title,
+        "done_chapters": done,
+        "total_chapters": total,
+        "percent": pct,
+    }
+
+
 def format_completion_summary(course_results: Sequence[tuple[dict[str, Any], CourseResult]]) -> str:
     """Format a human-readable per-course & overall completion percentage summary."""
     if not course_results:
@@ -1531,8 +2097,30 @@ def process_course(
     tasks = [ChapterTask(index=i, point=point) for i, point in enumerate(point_list["points"])]
     processor = JobProcessor(chaoxing, course, tasks, config)
     result = processor.run()
-    title, done, total, pct = course_completion_stats(course, result)
-    logger.info("课程完成情况：{} {}/{} 章（{}%）", title, done, total, pct)
+    settled_reviews: list[dict[str, Any]] = processor.manual_review_entries
+    if not processor.cancelled() and not processor.network_circuit_open and settled_reviews:
+        settled_reviews = processor.settle_manual_reviews()
+    completion_stat = course_completion_stat_dict(course, result)
+    task_store_cfg = config.get("task_store")
+    task_id_cfg = config.get("task_id")
+    if task_store_cfg is not None and task_id_cfg:
+        try:
+            task_store_cfg.upsert_completion_stat(task_id_cfg, completion_stat)
+        except Exception as exc:
+            logger.debug("写入任务状态课程完成率失败: {}", redact(exc))
+    stats_cb = config.get("completion_stats_callback")
+    if callable(stats_cb):
+        try:
+            stats_cb(course, completion_stat)
+        except Exception as exc:
+            logger.debug("调用课程完成率回调失败: {}", redact(exc))
+    logger.info(
+        "课程完成情况：{} {}/{} 章（{}%）",
+        completion_stat["title"],
+        completion_stat["done_chapters"],
+        completion_stat["total_chapters"],
+        completion_stat["percent"],
+    )
     if processor.network_circuit_open:
         verification = {
             "status": "unknown",
@@ -1542,9 +2130,19 @@ def process_course(
             "pending": 0,
             "reason": processor.network_circuit_error or NETWORK_CIRCUIT_OPEN_MESSAGE,
         }
-        return replace(result, verification=verification)
+        return replace(
+            result,
+            verification=verification,
+            manual_reviews=tuple(settled_reviews),
+            completion_stat=completion_stat,
+        )
     verification = verify_course(chaoxing, course, config.get("cancel_check"))
-    return replace(result, verification=verification)
+    return replace(
+        result,
+        verification=verification,
+        manual_reviews=tuple(settled_reviews),
+        completion_stat=completion_stat,
+    )
 
 
 def _dedupe_courses(courses):

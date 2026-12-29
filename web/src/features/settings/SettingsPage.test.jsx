@@ -5,6 +5,12 @@ import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import api from '../../api/axios';
 import { aiApi } from '../../api/aiApi';
+import {
+  buildGitHubIssueUrl,
+  GITHUB_NEW_ISSUE_URL,
+  MAX_GITHUB_ISSUE_URL_LENGTH,
+  sanitizeDiagnosticText,
+} from '../../api/diagnosticsApi';
 import { createAppQueryClient } from '../../app/queryClient';
 import { desktopBridge, isTauriDesktop } from '../../lib/desktopBridge';
 import { DesktopUpdateContext } from '../../lib/updateContext';
@@ -679,5 +685,221 @@ describe('SettingsPage (Unified Settings Center)', () => {
     expect(within(detailPanel).getByDisplayValue('sk-quick-setup-123')).toBeTruthy();
     expect(screen.getByTestId('role-overview-card').textContent).toContain('基础并发答题 (1/5)');
     expect(await screen.findByTestId('unsaved-changes-bar')).toBeTruthy();
+  });
+
+  it('loads parallel_media default false, toggles and saves it cleanly via /api/config without dirtying AI config', async () => {
+    renderSettings('/settings/engine');
+
+    const mediaCard = await screen.findByTestId('media-concurrency-card');
+    expect(mediaCard.textContent).toContain('默认串行播放视频/音频/直播以防止超星进度回滚，章节测验与文档仍保持并发');
+    expect(mediaCard.textContent).toContain('串行保护中');
+
+    const toggle = within(mediaCard).getByRole('switch', { name: '允许并发播放媒体任务' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(mediaCard.textContent).toContain('并发已开启');
+    expect(screen.getByTestId('tab-dirty-dot-engine')).toBeTruthy();
+    expect(screen.queryByTestId('tab-dirty-dot-models')).toBeNull();
+    expect(screen.queryByTestId('tab-dirty-dot-preferences')).toBeNull();
+    expect(useUiStore.getState().settingsDirtyDomains).toEqual({ chaoxing: true, ai: false });
+
+    const saveBar = await screen.findByTestId('unsaved-changes-bar');
+    fireEvent.click(within(saveBar).getByRole('button', { name: /保存全部设置/ }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(aiApi.saveConfig).not.toHaveBeenCalled();
+    expect(api.post).toHaveBeenCalledWith(
+      '/config',
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          speed: 1.5,
+          jobs: 2,
+          notopen_action: 'retry',
+          parallel_media: true,
+        }),
+      }),
+    );
+
+    // Reloading with persisted parallel_media: true reflects enabled state
+    const persistedConfig = makeChaoxingConfig();
+    persistedConfig.settings.parallel_media = true;
+    api.get.mockResolvedValue({ data: { status: true, data: persistedConfig } });
+
+    cleanup();
+    renderSettings('/settings/engine');
+    const reloadedCard = await screen.findByTestId('media-concurrency-card');
+    const reloadedToggle = within(reloadedCard).getByRole('switch', { name: '允许并发播放媒体任务' });
+    expect(reloadedToggle.getAttribute('aria-checked')).toBe('true');
+    expect(reloadedCard.textContent).toContain('并发已开启');
+  });
+
+  it('fetches sanitized diagnostic report, shows privacy preview modal, copies to clipboard, and builds GitHub Issue URL without leaking secrets', async () => {
+    isTauriDesktop.mockReturnValue(true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const toastSuccessSpy = vi.spyOn(toast, 'success').mockImplementation(() => {});
+
+    const mockReport = {
+      title: '学习视频卡住问题',
+      markdown: [
+        '### 问题描述',
+        '',
+        '视频播放卡在 80%',
+        '',
+        '### 运行环境',
+        '- 应用版本：1.6.0',
+        '- 操作系统：Windows 11 (AMD64)',
+        '- Python 版本：3.12.1',
+        '',
+        '### 最近 40 条警告与错误日志',
+        '```text',
+        '12:00:01 WARNING 登录重试 password=SuperSecretPwd123 api_key=sk-live-secret1234567890',
+        '12:00:02 ERROR 代理失败 http://proxyuser:proxypass@127.0.0.1:7890 Cookie: SESSION=rawcookie999; _uid=8888',
+        '```',
+      ].join('\n'),
+      environment: {
+        version: '1.6.0',
+        os: 'Windows 11 (AMD64)',
+        python: '3.12.1',
+      },
+      config_summary: { speed: 1.5, jobs: 2, parallel_media: false },
+      recent_problems: [],
+      has_log_file: true,
+    };
+
+    api.get.mockImplementation(async (url) => {
+      if (url === '/diagnostics/report') {
+        return { data: { status: true, data: mockReport } };
+      }
+      return { data: { status: true, data: makeChaoxingConfig() } };
+    });
+
+    renderSettings('/settings/desktop');
+    const diagCard = await screen.findByTestId('diagnostics-card');
+    expect(diagCard.textContent).toContain('账号密码');
+    expect(diagCard.textContent).toContain('Cookie');
+    expect(diagCard.textContent).toContain('API Key');
+    expect(diagCard.textContent).toContain('代理凭据');
+
+    fireEvent.click(within(diagCard).getByRole('button', { name: '复制脱敏诊断报告' }));
+
+    const dialog = await screen.findByTestId('diagnostics-preview-dialog');
+    expect(api.get).toHaveBeenCalledWith(
+      '/diagnostics/report',
+      expect.objectContaining({ params: { include_logs: 'true' } }),
+    );
+    expect(dialog.textContent).toContain('不包含账号密码、Cookie、API Key、代理凭据');
+    expect(within(dialog).queryByTestId('diagnostics-truncation-notice')).toBeNull();
+
+    const preview = within(dialog).getByTestId('diagnostics-report-preview');
+    expect(preview.value).toContain('视频播放卡在 80%');
+    // Sensitive values must be redacted before rendering or URL building
+    expect(preview.value).not.toContain('SuperSecretPwd123');
+    expect(preview.value).not.toContain('sk-live-secret1234567890');
+    expect(preview.value).not.toContain('proxyuser');
+    expect(preview.value).not.toContain('proxypass');
+    expect(preview.value).not.toContain('rawcookie999');
+
+    // One-click clipboard copy
+    fireEvent.click(within(dialog).getByRole('button', { name: '一键复制报告' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copiedText = writeText.mock.calls[0][0];
+    expect(copiedText).toBe(preview.value);
+    expect(copiedText).not.toContain('SuperSecretPwd123');
+    expect(toastSuccessSpy).toHaveBeenCalledWith('脱敏诊断报告已复制到剪贴板');
+
+    // Pre-filled GitHub New Issue link
+    const issueLink = within(dialog).getByTestId('diagnostics-github-issue-link');
+    const href = issueLink.getAttribute('href');
+    expect(href).toBeTruthy();
+    expect(href.startsWith(GITHUB_NEW_ISSUE_URL)).toBe(true);
+    const parsedUrl = new URL(href);
+    expect(parsedUrl.searchParams.get('title')).toBe('学习视频卡住问题');
+    expect(parsedUrl.searchParams.get('body')).toBe(preview.value);
+    expect(href).not.toContain('SuperSecretPwd123');
+    expect(href).not.toContain('sk-live-secret1234567890');
+    expect(href).not.toContain('proxypass');
+    expect(href).not.toContain('rawcookie999');
+  });
+
+  it('truncates oversized diagnostic report in GitHub Issue URL and prompts user to copy first', async () => {
+    isTauriDesktop.mockReturnValue(true);
+
+    const longLogLines = Array.from(
+      { length: 220 },
+      (_, idx) => `12:00:${String(idx % 60).padStart(2, '0')} ERROR 第 ${idx + 1} 条超长网络超时诊断日志记录，用于测试链接自动截断`,
+    ).join('\n');
+
+    api.get.mockImplementation(async (url) => {
+      if (url === '/diagnostics/report') {
+        return {
+          data: {
+            status: true,
+            data: {
+              title: '超长日志反馈',
+              markdown: `### 问题描述\n\n超时\n\n### 日志\n\`\`\`text\n${longLogLines}\n\`\`\``,
+              environment: { version: '1.6.0', os: 'Windows 11', python: '3.12.1' },
+              config_summary: {},
+              recent_problems: [],
+              has_log_file: true,
+            },
+          },
+        };
+      }
+      return { data: { status: true, data: makeChaoxingConfig() } };
+    });
+
+    renderSettings('/settings/desktop');
+    const diagCard = await screen.findByTestId('diagnostics-card');
+    fireEvent.click(within(diagCard).getByRole('button', { name: '前往 GitHub 反馈' }));
+
+    const dialog = await screen.findByTestId('diagnostics-preview-dialog');
+    const notice = within(dialog).getByTestId('diagnostics-truncation-notice');
+    expect(notice.textContent).toContain('自动截断');
+    expect(notice.textContent).toContain('一键复制报告');
+
+    const issueLink = within(dialog).getByTestId('diagnostics-github-issue-link');
+    const href = issueLink.getAttribute('href');
+    expect(href.length).toBeLessThanOrEqual(MAX_GITHUB_ISSUE_URL_LENGTH);
+    const parsedUrl = new URL(href);
+    expect(parsedUrl.searchParams.get('body')).toContain('复制脱敏诊断报告');
+
+    // Direct helper verification: guarantees URL bound and redaction
+    const helperRes = buildGitHubIssueUrl({
+      title: 'Bearer raw-bearer-token-999',
+      body: `password=TopSecret99\n${longLogLines}`,
+      maxUrlLength: 2000,
+    });
+    expect(helperRes.truncated).toBe(true);
+    expect(helperRes.url.length).toBeLessThanOrEqual(2000);
+    expect(helperRes.url).not.toContain('raw-bearer-token-999');
+    expect(helperRes.url).not.toContain('TopSecret99');
+    expect(sanitizeDiagnosticText('Authorization: Bearer secret_abc123')).toBe('Authorization: [redacted]');
+  });
+
+  it('surfaces error alert cleanly when diagnostic report fetch fails', async () => {
+    isTauriDesktop.mockReturnValue(true);
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => {});
+
+    api.get.mockImplementation(async (url) => {
+      if (url === '/diagnostics/report') {
+        throw new Error('后端诊断服务暂不可用');
+      }
+      return { data: { status: true, data: makeChaoxingConfig() } };
+    });
+
+    renderSettings('/settings/desktop');
+    const diagCard = await screen.findByTestId('diagnostics-card');
+    fireEvent.click(within(diagCard).getByRole('button', { name: '复制脱敏诊断报告' }));
+
+    const alert = await within(diagCard).findByTestId('diagnostics-error');
+    expect(alert.textContent).toContain('后端诊断服务暂不可用');
+    expect(screen.queryByTestId('diagnostics-preview-dialog')).toBeNull();
+    expect(toastErrorSpy).toHaveBeenCalledWith('后端诊断服务暂不可用');
   });
 });

@@ -210,4 +210,137 @@ describe('LoginPage QR code & session migration flows', () => {
     expect(await screen.findByText('张同学')).toBeTruthy();
     expect(screen.queryByText('UID:20481234')).toBeNull();
   });
+
+  it('surfaces backend TLS/network hint on 502 during saved cookie restore without clearing session and recovers on retry', async () => {
+    const tlsHint = '无法建立到超星的加密连接（SSL/TLS 错误）。请排查 Watt Toolkit、系统代理或杀软 HTTPS 扫描后重试。';
+    await sessionStore.rememberLogin('13800138000');
+    const clearSpy = vi.spyOn(sessionStore, 'clear');
+
+    let attempts = 0;
+    api.post.mockImplementation(async (url, body) => {
+      if (url === '/login') {
+        attempts += 1;
+        if (attempts === 1) {
+          throw { response: { status: 502, data: { status: false, transient: true, msg: tlsHint } } };
+        }
+        return ok({ username: body.username, display_name: '王小明' });
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    });
+
+    const onLoginSuccess = vi.fn();
+    render(<LoginPage onLoginSuccess={onLoginSuccess} />);
+
+    expect(await screen.findByText(tlsHint)).toBeTruthy();
+    expect(screen.queryByText(/保存的登录会话不可用/)).toBeNull();
+    expect(screen.queryByText(/Cookies 已失效/i)).toBeNull();
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect((await sessionStore.read()).login).toEqual({ username: '13800138000', use_cookies: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledOnce());
+    expect(attempts).toBe(2);
+    expect(api.post.mock.calls[1][1]).toEqual({ username: '13800138000', password: '', use_cookies: true });
+    expect(onLoginSuccess).toHaveBeenCalledWith(
+      { username: '13800138000', display_name: '王小明', password: '', use_cookies: true },
+      '',
+    );
+  });
+
+  it('keeps remembered QR session intact on transient: true error without switching to expired QR notice and recovers on retry', async () => {
+    const networkHint = '网络连接异常，无法校验登录状态，请检查网络或代理后重试';
+    await sessionStore.rememberLogin('UID:20481234');
+
+    let attempts = 0;
+    api.post.mockImplementation(async (url, body) => {
+      if (url === '/login') {
+        attempts += 1;
+        if (attempts === 1) {
+          return { data: { status: false, transient: true, msg: networkHint } };
+        }
+        return ok({ username: body.username, display_name: '张同学' });
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    });
+
+    const onLoginSuccess = vi.fn();
+    render(<LoginPage onLoginSuccess={onLoginSuccess} />);
+
+    expect(await screen.findByText(networkHint)).toBeTruthy();
+    expect(screen.queryByText(/保存的扫码登录会话已失效/)).toBeNull();
+    expect(screen.queryByText(/Cookies 已失效/i)).toBeNull();
+    expect(api.post.mock.calls.filter(([url]) => url === '/login/qr/create')).toHaveLength(0);
+    expect((await sessionStore.read()).login).toEqual({ username: 'UID:20481234', use_cookies: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledOnce());
+    expect(attempts).toBe(2);
+  });
+
+  it('surfaces backend hint and provides working retry button on manual login 502 error', async () => {
+    const tlsHint = '无法建立到超星的加密连接（SSL/TLS 错误）。常见原因是系统代理或杀软 HTTPS 扫描。';
+    let attempts = 0;
+    api.post.mockImplementation(async (url, body) => {
+      if (url === '/login') {
+        attempts += 1;
+        if (attempts === 1) {
+          throw { response: { status: 502, data: { status: false, msg: tlsHint } } };
+        }
+        return ok({ username: body.username, display_name: '李同学' });
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    });
+
+    const onLoginSuccess = vi.fn();
+    render(<LoginPage onLoginSuccess={onLoginSuccess} />);
+
+    fireEvent.change(await screen.findByLabelText(loginLabels.phone), { target: { value: '13900139000' } });
+    fireEvent.change(screen.getByLabelText(loginLabels.password), { target: { value: 'pass123' } });
+    fireEvent.click(screen.getByRole('button', { name: loginLabels.submit }));
+
+    expect(await screen.findByText(tlsHint)).toBeTruthy();
+    expect(screen.queryByText(/Cookies 已失效/i)).toBeNull();
+    expect(screen.getByLabelText(loginLabels.phone).value).toBe('13900139000');
+    expect(screen.getByLabelText(loginLabels.password).value).toBe('pass123');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledOnce());
+    expect(attempts).toBe(2);
+  });
+
+  it('keeps user authenticated on /courses 502 TLS error without clearing session and recovers on reload', async () => {
+    const tlsHint = '无法建立到超星的加密连接（SSL/TLS 错误）。请关闭 Watt Toolkit 或杀毒软件 HTTPS 扫描后重试。';
+    await sessionStore.rememberLogin('13800138000');
+    const clearSpy = vi.spyOn(sessionStore, 'clear');
+
+    let courseAttempts = 0;
+    api.get.mockImplementation(async (url) => {
+      if (url === '/config') return ok({});
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    api.post.mockImplementation(async (url, body) => {
+      if (url === '/login') return ok({ username: body.username, display_name: '王小明' });
+      if (url === '/courses') {
+        courseAttempts += 1;
+        if (courseAttempts === 1) {
+          throw { response: { status: 502, data: { status: false, transient: true, msg: tlsHint } } };
+        }
+        return ok([{ courseId: 'c1', title: '高等数学' }]);
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText(tlsHint)).toBeTruthy();
+    expect(screen.getByText('王小明')).toBeTruthy();
+    expect(screen.queryByText(/Cookies 已失效/i)).toBeNull();
+    expect(screen.queryByLabelText(loginLabels.password)).toBeNull();
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect((await sessionStore.read()).login).toEqual({ username: '13800138000', use_cookies: true });
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    expect(await screen.findByRole('button', { name: /高等数学/ })).toBeTruthy();
+    expect(courseAttempts).toBe(2);
+  });
 });

@@ -86,6 +86,8 @@ def initial_study_status(
         "shutdown_on_complete": bool(shutdown_on_complete),
         "include_homework": bool(include_homework),
         "homework_submit_mode": normalize_submit_mode(homework_submit_mode),
+        "completion_stats": [],
+        "manual_review_tasks": [],
         "stats": {
             "total_courses": 0, "completed_courses": 0, "failed_courses": 0,
             "skipped_courses": 0, "partial_courses": 0,
@@ -167,6 +169,54 @@ class StudyProgress:
                  "chapters": [], "homeworks": [], "start_time": None, "end_time": None}
                 for course in courses
             ]
+        for course in courses:
+            self.store.upsert_completion_stat(self.task_id, {
+                "course_id": str(course["courseId"]),
+                "clazz_id": str(course.get("clazzId", "")),
+                "title": str(course.get("title") or course["courseId"]),
+                "done_chapters": 0,
+                "total_chapters": 0,
+                "percent": 0,
+            })
+
+    def _sync_course_completion_stat(self, course, stat=None):
+        if isinstance(stat, dict):
+            self.store.upsert_completion_stat(self.task_id, stat)
+            return
+        details = self.store.get_details(self.task_id)
+        course_id, clazz_id = self._course_key(course)
+        detail = None
+        for item in details.get("courses") or []:
+            if str(item.get("id")) == course_id and str(item.get("clazz_id", "")) == clazz_id:
+                detail = item
+                break
+        if detail is None:
+            for item in details.get("courses") or []:
+                if str(item.get("id")) == course_id:
+                    detail = item
+                    break
+        if detail is None:
+            return
+        chapters = detail.get("chapters") or []
+        total = len(chapters)
+        done = sum(1 for ch in chapters if ch.get("status") in {"completed", "empty"})
+        percent = (done * 100 // total) if total > 0 else 100
+        self.store.upsert_completion_stat(self.task_id, {
+            "course_id": course_id,
+            "clazz_id": clazz_id,
+            "title": str(detail.get("title") or course.get("title") or course_id),
+            "done_chapters": done,
+            "total_chapters": total,
+            "percent": percent,
+        })
+
+    def record_manual_review(self, item):
+        return self.store.upsert_manual_review(self.task_id, item)
+
+    def resolve_manual_review(self, course_id, chapter_id, job_id, job_type="workid"):
+        return self.store.resolve_manual_review(
+            self.task_id, course_id, chapter_id, job_id, job_type
+        )
 
     def begin_course(self, course, index):
         with self.store.edit(self.task_id) as task:
@@ -195,6 +245,7 @@ class StudyProgress:
                 self._replace_chapter(task, chapter, "completed" if finished else "pending", {
                     "total": count, "completed": count if finished else 0, "failed": 0, "skipped": 0,
                 })
+        self._sync_course_completion_stat(course)
 
     def chapter_start(self, course, point):
         with self.store.edit(self.task_id) as task:
@@ -204,9 +255,10 @@ class StudyProgress:
                     chapter["status"] = "running"
                     break
 
-    def chapter_result(self, course, point, result):
+    def chapter_result(self, course, point, result, *, allow_upgrade=False):
         result_name = getattr(result, "name", "ERROR")
         course_key = self._course_key(course)
+        updated = False
         with self.store.edit(self.task_id) as task:
             detail = self._course(task, course)
             for index, chapter in enumerate(detail["chapters"]):
@@ -214,7 +266,12 @@ class StudyProgress:
                     continue
                 key = (*course_key, index)
                 if key in self._finalized:
-                    return
+                    if not (
+                        allow_upgrade
+                        and result_name == "SUCCESS"
+                        and chapter.get("status") == "skipped"
+                    ):
+                        return
                 state = {"SUCCESS": "completed", "EMPTY": "empty", "SKIPPED": "skipped"}.get(result_name, "error")
                 counts = _chapter_task_stats(point, result_name)
                 if counts["failed"]:
@@ -223,8 +280,12 @@ class StudyProgress:
                     state = "skipped"
                 self._replace_chapter(task, chapter, state, counts)
                 self._finalized.add(key)
-                return
-            raise ValueError("章节结果不属于当前课程快照")
+                updated = True
+                break
+            else:
+                raise ValueError("章节结果不属于当前课程快照")
+        if updated:
+            self._sync_course_completion_stat(course)
 
     @staticmethod
     def _replace_homework(task, entry, state, fields=None):
@@ -355,7 +416,9 @@ class StudyProgress:
         if result is None:
             raise RuntimeError("课程未返回有效学习结果")
         for chapter_task in result.tasks:
-            self.chapter_result(course, chapter_task.point, chapter_task.result)
+            self.chapter_result(
+                course, chapter_task.point, chapter_task.result, allow_upgrade=True
+            )
         with self.store.edit(self.task_id) as task:
             detail = self._course(task, course)
             if any(chapter["status"] in {"pending", "running"} for chapter in detail["chapters"]):
@@ -384,6 +447,10 @@ class StudyProgress:
                 unconfirmed=verification.get("status") != "confirmed",
                 has_partial=hw_partial,
             )
+        for item in getattr(result, "manual_reviews", ()) or ():
+            if isinstance(item, dict):
+                self.record_manual_review(item)
+        self._sync_course_completion_stat(course, getattr(result, "completion_stat", None))
 
     def fail_course(self, course, error):
         course_key = self._course_key(course)
@@ -398,6 +465,7 @@ class StudyProgress:
             detail["error"] = redact(error)
             skipped = any(chapter["task_stats"]["skipped"] or chapter["status"] == "skipped" for chapter in detail["chapters"])
             self._end_course(task, detail, failed=True, skipped=skipped)
+        self._sync_course_completion_stat(course)
 
     def video_progress(self, course, job, current_time, duration):
         now = time.time()
@@ -470,7 +538,20 @@ _StudyProgress = StudyProgress
 
 
 def _notification_message(store, task_id, outcome, error):
-    stats = store.get_status(task_id)["stats"]
+    status_snapshot = store.get_status(task_id)
+    stats = status_snapshot["stats"]
+    manual_items = [
+        item for item in (status_snapshot.get("manual_review_tasks") or [])
+        if isinstance(item, dict) and item.get("status") == "manual_required"
+    ]
+    manual_suffix = ""
+    if manual_items:
+        titles = "、".join(
+            f"{item.get('course_title', '')}/{item.get('title', '')}".strip("/")
+            for item in manual_items[:5]
+        )
+        more = f" 等 {len(manual_items)} 项" if len(manual_items) > 5 else ""
+        manual_suffix = f"\n需人工处理的章节测验（{len(manual_items)} 项）：{titles}{more}"
     processed_hw = stats.get("saved_homeworks", 0) + stats.get("partial_homeworks", 0)
     submitted_hw = stats.get("submitted_homeworks", 0)
     saved_only_hw = max(0, processed_hw - submitted_hw)
@@ -483,16 +564,16 @@ def _notification_message(store, task_id, outcome, error):
     else:
         hw_suffix = ""
     if outcome == "completed":
-        return f"超星学习通: 所有课程学习任务已完成{hw_suffix}"
+        return f"超星学习通: 所有课程学习任务已完成{hw_suffix}{manual_suffix}"
     if outcome == "cancelled":
         return (
             f"超星学习通: 学习任务已手动停止，已完成课程 {stats['completed_courses']}，"
-            f"已完成任务 {stats['completed_tasks']}{hw_suffix}"
+            f"已完成任务 {stats['completed_tasks']}{hw_suffix}{manual_suffix}"
         )
     message = (
         f"超星学习通: 学习任务结束，完成课程 {stats['completed_courses']}，"
         f"失败课程 {stats['failed_courses']}，跳过课程 {stats['skipped_courses']}，"
-        f"失败任务 {stats['failed_tasks']}，跳过任务 {stats['skipped_tasks']}{hw_suffix}"
+        f"失败任务 {stats['failed_tasks']}，跳过任务 {stats['skipped_tasks']}{hw_suffix}{manual_suffix}"
     )
     return f"{message}\n{error}" if error else message
 
@@ -640,10 +721,32 @@ def run_study_task(
 
                         if cancelled():
                             return
+                        manual_relogin_state = {}
+
+                        def _notify_manual_reviews(items):
+                            if not items or notification is None:
+                                return
+                            lines = [
+                                f"- {entry.get('course_title', '')} / {entry.get('title', '')}：{entry.get('reason', '')}"
+                                for entry in items[:10]
+                            ]
+                            msg = f"超星学习通: 以下 {len(items)} 项章节测验需人工处理\n" + "\n".join(lines)
+                            try:
+                                notification.send(msg)
+                            except Exception as exc:
+                                logger.warning("发送人工复核提醒通知失败: {}", redact(exc))
+
                         common_config.update(
                             chapter_start_callback=progress.chapter_start,
                             chapter_result_callback=progress.chapter_result,
                             video_progress_callback=progress.video_progress,
+                            manual_review_callback=progress.record_manual_review,
+                            manual_review_resolve_callback=progress.resolve_manual_review,
+                            manual_review_notify_callback=_notify_manual_reviews,
+                            completion_stats_callback=lambda _c, stat: store.upsert_completion_stat(task_id, stat),
+                            task_store=store,
+                            task_id=task_id,
+                            _manual_review_relogin_state=manual_relogin_state,
                             cancel_check=cancelled,
                             quiz_review_handler=lambda payload: store.wait_for_quiz_review(task_id, payload),
                             face_verify_handler=lambda payload: store.wait_for_face_verify(task_id, payload),
@@ -766,6 +869,9 @@ def build_study_config(data):
     include_homework = data.get("include_homework", False)
     if not isinstance(include_homework, bool):
         raise ValueError("include_homework 必须为布尔值")
+    parallel_media = data.get("parallel_media", False)
+    if not isinstance(parallel_media, bool):
+        raise ValueError("parallel_media 必须为布尔值")
     # Older front ends and recovery records may still send force_video_time; merged into video_time tool.
     if not isinstance(data.get("force_video_time", False), bool):
         raise ValueError("force_video_time 必须为布尔值")
@@ -775,6 +881,7 @@ def build_study_config(data):
         "retry_interval": retry_interval, "notopen_action": notopen_action, "interactive": False,
         "shutdown_on_complete": shutdown_on_complete,
         "include_homework": include_homework,
+        "parallel_media": parallel_media,
     }
     return common_config, configs
 
@@ -872,8 +979,9 @@ def start_study_task(store, common_config, configs, *, launch_study=None) -> str
         key: common_config[key]
         for key in (
             "course_list", "jobs", "speed", "retry_interval", "notopen_action",
-            "include_homework",
+            "include_homework", "parallel_media",
         )
+        if key in common_config
     }
     resume_config.update(zip(("tiku_config", "notification_config"), configs))
     task_id = store.create(
@@ -1076,8 +1184,11 @@ def enrich_web_config_with_ai_engine(data: dict, *, get_ai_config_fn=None) -> di
 
 
 def parse_web_config_update(data: dict) -> dict:
-    if "settings" in data and not isinstance(data["settings"], dict):
-        raise ValueError("settings 必须为对象")
+    if "settings" in data:
+        if not isinstance(data["settings"], dict):
+            raise ValueError("settings 必须为对象")
+        if "parallel_media" in data["settings"] and not isinstance(data["settings"]["parallel_media"], bool):
+            raise ValueError("parallel_media 必须为布尔值")
     selections = data.get("selectedCoursesByAccount", {})
     if not isinstance(selections, dict):
         raise ValueError("selectedCoursesByAccount 必须为对象")

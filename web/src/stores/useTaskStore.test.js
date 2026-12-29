@@ -585,4 +585,95 @@ describe('useTaskStore (singleton TaskEngine)', () => {
     expect(useTaskStore.getState().pendingFaceVerify.poll_count).toBe(2);
     expect(useTaskStore.getState().pendingQuizReview).toBe(firstQuiz);
   });
+
+  it('carries and normalizes completion_stats and manual_review_tasks from task snapshots and details', async () => {
+    let round = 0;
+    api.get.mockImplementation((url) => {
+      if (url === '/task/task-stats') {
+        round += 1;
+        return Promise.resolve(ok({
+          status: round >= 2 ? 'completed' : 'running',
+          progress: round >= 2 ? 2 : 1,
+          total: 2,
+          completion_stats: [
+            {
+              course_id: 'c1',
+              clazz_id: 'cl1',
+              title: '高等数学',
+              done_chapters: round >= 2 ? 10 : 5,
+              total_chapters: 10,
+              percent: round >= 2 ? 100 : 50,
+            },
+          ],
+          manual_review_tasks: [
+            {
+              course_id: 'c1',
+              chapter_id: 'ch1',
+              job_id: 'job1',
+              type: 'work',
+              title: '第一章测验',
+              course_title: '高等数学',
+              reason: '题库覆盖率不足',
+              status: 'pending_confirm',
+            },
+          ],
+        }));
+      }
+      if (url === '/task/task-stats/details') {
+        return Promise.resolve(ok({
+          courses: [{ id: 'c1', title: '高等数学', status: round >= 2 ? 'completed' : 'running', chapters: [] }],
+          completion_stats: [
+            {
+              course_id: 'c1',
+              clazz_id: 'cl1',
+              title: '高等数学',
+              done_chapters: round >= 2 ? 10 : 6,
+              total_chapters: 10,
+              percent: round >= 2 ? 100 : 60,
+            },
+          ],
+          manual_review_tasks: [
+            {
+              course_id: 'c1',
+              chapter_id: 'ch1',
+              job_id: 'job1',
+              type: 'work',
+              title: '第一章测验',
+              course_title: '高等数学',
+              reason: '题库覆盖率不足',
+              status: round >= 2 ? 'resolved' : 'manual_required',
+            },
+          ],
+        }));
+      }
+      if (url === '/logs/task-stats') {
+        return Promise.resolve(logPage([{ seq: round, message: `round-${round}` }], round));
+      }
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+
+    useTaskStore.getState().setDetailSubscription(true);
+    useTaskStore.getState().attachTask('task-stats', { username: 'alice', taskType: 'study' });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTaskStore.getState().details.completion_stats).toEqual([
+      {
+        course_id: 'c1',
+        clazz_id: 'cl1',
+        title: '高等数学',
+        done_chapters: 6,
+        total_chapters: 10,
+        percent: 60,
+      },
+    ]);
+    expect(useTaskStore.getState().taskData.completion_stats[0].percent).toBe(60);
+    expect(useTaskStore.getState().details.manual_review_tasks[0].status).toBe('manual_required');
+    expect(useTaskStore.getState().taskData.manual_review_tasks[0].status).toBe('manual_required');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useTaskStore.getState().status).toBe('completed');
+    expect(useTaskStore.getState().details.completion_stats[0].percent).toBe(100);
+    expect(useTaskStore.getState().details.manual_review_tasks[0].status).toBe('resolved');
+    expect(useTaskStore.getState().taskData.manual_review_tasks[0].status).toBe('resolved');
+  });
 });

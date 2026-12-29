@@ -556,6 +556,90 @@ class WebAppTests(unittest.TestCase):
         self.assertNotIn("13812345678", msg)
         self.assertIn("[redacted]", msg)
 
+    def test_parallel_media_config_roundtrip_validation_and_runner_passthrough(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(web, "CONFIG_FILE", str(Path(directory) / "config.json")):
+            # Reject non-boolean parallel_media in /api/config
+            bad = self.client.post("/api/config", json={"settings": {"speed": 1.5, "parallel_media": "yes"}})
+            self.assertEqual(bad.status_code, 400)
+
+            # Save True -> reload -> matches True
+            resp = self.client.post("/api/config", json={"settings": {"speed": 1.5, "jobs": 4, "notopen_action": "retry", "parallel_media": True}})
+            self.assertEqual(resp.status_code, 200)
+            loaded = self.client.get("/api/config").get_json()["data"]
+            self.assertIs(loaded["settings"]["parallel_media"], True)
+
+            # Save False -> reload -> matches False
+            resp = self.client.post("/api/config", json={"settings": {"speed": 1.5, "jobs": 4, "notopen_action": "retry", "parallel_media": False}})
+            self.assertEqual(resp.status_code, 200)
+            loaded = self.client.get("/api/config").get_json()["data"]
+            self.assertIs(loaded["settings"]["parallel_media"], False)
+
+        # Reject non-boolean parallel_media in /api/start
+        self.assertEqual(self.start(parallel_media="true").status_code, 400)
+
+        # Default omitted -> False passed through to process_course
+        _, status_default = self.state(self.start())
+        self.assertEqual(status_default["status"], "completed")
+        self.assertIs(self.process.call_args.args[2]["parallel_media"], False)
+
+        # Explicit True -> True passed through to JobProcessor & process_job
+        seen_parallel = []
+        self.process.side_effect = REAL_PROCESS_COURSE
+        self.chaoxing.get_job_list.return_value = ([{"type": "video", "jobid": "v-1"}], {})
+        with patch(
+            "api.study_runner.process_job",
+            side_effect=lambda *_a, **kw: (seen_parallel.append(kw.get("parallel_media")), StudyResult.SUCCESS)[1],
+        ):
+            _, status_true = self.state(self.start(parallel_media=True))
+        self.assertEqual(status_true["status"], "completed")
+        self.assertEqual(seen_parallel, [True])
+
+    def test_task_snapshots_expose_completion_stats_and_settled_manual_review_tasks(self):
+        self.process.side_effect = REAL_PROCESS_COURSE
+        self.snapshot["points"] = [
+            {"id": "ch-1", "title": "第一章", "jobCount": 1, "has_finished": False},
+            {"id": "ch-2", "title": "第二章", "jobCount": 1, "has_finished": False},
+        ]
+
+        def get_jobs(_course, pt, cancel_check=None):
+            if pt["id"] == "ch-1":
+                return ([{"type": "workid", "jobid": "w-1", "name": "第一章测验"}], {})
+            return ([{"type": "read", "jobid": "r-2"}], {})
+
+        def run_job(_cx, _course, job, *_args, **_kwargs):
+            if job["jobid"] == "w-1":
+                job["_work_err"] = "fetch:HTTP 403"
+                return StudyResult.ERROR
+            return StudyResult.SUCCESS
+
+        self.chaoxing.get_job_list.side_effect = get_jobs
+        with patch("api.study_runner.process_job", side_effect=run_job):
+            task_id, status = self.state(self.start())
+
+        details = self.client.get(f"/api/task/{task_id}/details").get_json()["data"]
+        expected_stat = [{
+            "course_id": "course-1",
+            "clazz_id": "class-1",
+            "title": "课程一",
+            "done_chapters": 1,
+            "total_chapters": 2,
+            "percent": 50,
+        }]
+        self.assertEqual(status["completion_stats"], expected_stat)
+        self.assertEqual(details["completion_stats"], expected_stat)
+
+        for snapshot in (status, details):
+            self.assertEqual(len(snapshot["manual_review_tasks"]), 1)
+            item = snapshot["manual_review_tasks"][0]
+            self.assertEqual(item["course_id"], "course-1")
+            self.assertEqual(item["chapter_id"], "ch-1")
+            self.assertEqual(item["job_id"], "w-1")
+            self.assertEqual(item["type"], "workid")
+            self.assertEqual(item["title"], "第一章测验")
+            self.assertEqual(item["course_title"], "课程一")
+            self.assertIn("403", item["reason"])
+            self.assertEqual(item["status"], "manual_required")
+
 
 if __name__ == "__main__":
     unittest.main()

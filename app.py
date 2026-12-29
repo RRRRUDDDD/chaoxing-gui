@@ -292,7 +292,7 @@ def create_app(
         except requests.exceptions.RequestException as exc:
             _, message = classify_request_error(exc)
             logger.warning(f"登录网络/TLS异常: {redact(exc)}")
-            return jsonify({"status": False, "msg": message}), 502
+            return jsonify({"status": False, "transient": True, "msg": message}), 502
         except Exception as exc:
             logger.error(f"登录错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
@@ -355,7 +355,7 @@ def create_app(
         except requests.exceptions.RequestException as exc:
             _, message = classify_request_error(exc)
             logger.warning(f"获取课程列表网络/TLS异常: {redact(exc)}")
-            return jsonify({"status": False, "msg": message}), 502
+            return jsonify({"status": False, "transient": True, "msg": message}), 502
         except Exception as exc:
             logger.error(f"获取课程列表错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
