@@ -41,6 +41,7 @@ from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
 from api.answer import CacheDAO, Tiku
 from api.base import Account, Chaoxing, CookieSessionExpiredError
 from api.cookies import classify_request_error
+from api.course_tools import CourseTools
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
 from api.notification import Notification
@@ -360,6 +361,52 @@ def create_app(
             logger.error(f"获取课程列表错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
+    @flask_app.route("/api/course/statistics", methods=["POST"])
+    def get_course_statistics():
+        """Fetch visits and watched/total minutes for a single course via CourseTools.get_statistics."""
+        try:
+            username, password, use_cookies, course = web_tasks.parse_course_statistics_request(_json_body())
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        try:
+            with _login_client(username, password) as chaoxing:
+                result = chaoxing.login(login_with_cookies=use_cookies)
+                if not result["status"]:
+                    if result.get("transient"):
+                        return jsonify({
+                            "status": False,
+                            "transient": True,
+                            "msg": result.get("msg", "网络连接异常，请稍后重试"),
+                        }), 502
+                    return jsonify({"status": False, "msg": result.get("msg", "登录失败")}), 401
+                target_course = dict(course)
+                if not target_course.get("cpi"):
+                    enrolled = chaoxing.get_course_list()
+                    matched = next(
+                        (
+                            item for item in enrolled
+                            if str(item.get("courseId", "")) == target_course["courseId"]
+                            and str(item.get("clazzId", "")) == target_course["clazzId"]
+                        ),
+                        None,
+                    )
+                    if matched is None:
+                        return jsonify({"status": False, "msg": "未找到对应的课程或班级"}), 404
+                    target_course = matched
+                stats = CourseTools(chaoxing).get_statistics(target_course)
+                return jsonify({"status": True, "data": stats})
+        except CookieSessionExpiredError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 401
+        except requests.exceptions.RequestException as exc:
+            _, message = classify_request_error(exc)
+            logger.warning(f"获取课程统计网络/TLS异常: {redact(exc)}")
+            return jsonify({"status": False, "transient": True, "msg": message}), 502
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error(f"获取课程统计错误: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
     @flask_app.route("/api/config", methods=["GET", "POST"])
     def web_config():
         if request.method == "GET":
@@ -559,6 +606,35 @@ def create_app(
             return jsonify({"status": False, "msg": redact(exc)}), 400
         except Exception as exc:
             logger.error(f"处理人脸验证操作失败: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/task/<task_id>/captcha", methods=["GET"])
+    def get_task_captcha(task_id):
+        """Return the active interactive captcha prompt for a task, or null."""
+        try:
+            prompt = task_store.get_captcha_prompt(task_id)
+            return jsonify({"status": True, "data": prompt})
+        except (TaskNotFound, KeyError):
+            return jsonify({"status": False, "msg": "任务不存在或已过期"}), 404
+        except Exception as exc:
+            logger.error(f"获取验证码提示失败: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/task/<task_id>/captcha", methods=["POST"])
+    def resolve_task_captcha(task_id):
+        """Submit, refresh, or skip an active interactive captcha prompt."""
+        try:
+            username, action, code, captcha_id = web_tasks.parse_captcha_action(_json_body())
+            result = task_store.resolve_captcha(
+                task_id, username, action, code=code, captcha_id=captcha_id
+            )
+            return jsonify({"status": True, "data": result})
+        except TaskNotFound:
+            return jsonify({"status": False, "msg": "任务不存在或已过期"}), 404
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error(f"处理验证码操作失败: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
     @flask_app.route("/api/task/<task_id>", methods=["GET"])

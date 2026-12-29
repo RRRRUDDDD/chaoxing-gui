@@ -296,4 +296,176 @@ describe('TaskInterruptHost site-wide penetration', () => {
       expect(screen.queryByTestId('global-shutdown-banner')).toBeNull();
     });
   });
+
+  it('penetrates /courses with CaptchaModal (z-[56]), refreshes image in place, submits code, and supports skip', async () => {
+    const refreshedPrompt = {
+      captcha_id: 'cap-303',
+      image_data_url: 'data:image/png;base64,cmVmcmVzaGVk',
+      mime_type: 'image/png',
+      reason: '验证码自动识别连续 3 次失败，请手动输入图片验证码',
+      course_title: '操作系统',
+      chapter_title: '第 2 章 进程管理',
+      attempt: 1,
+      max_attempts: 3,
+      expires_at: Math.floor(Date.now() / 1000) + 180,
+      status: 'waiting',
+      refresh_count: 1,
+    };
+
+    const postSpy = vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        data: {
+          status: true,
+          data: {
+            task_id: 'task-cap-4',
+            captcha_id: 'cap-303',
+            action: 'refresh',
+            refreshed: true,
+            captcha_prompt: refreshedPrompt,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          status: true,
+          data: {
+            task_id: 'task-cap-4',
+            captcha_id: 'cap-303',
+            action: 'submit',
+          },
+        },
+      });
+
+    renderShellAt('/courses');
+    expect(screen.getByTestId('page-courses')).toBeTruthy();
+
+    const initialPrompt = {
+      captcha_id: 'cap-303',
+      image_data_url: 'data:image/png;base64,aW5pdGlhbA==',
+      mime_type: 'image/png',
+      reason: '验证码自动识别连续 3 次失败，请手动输入图片验证码',
+      course_title: '操作系统',
+      chapter_title: '第 2 章 进程管理',
+      attempt: 1,
+      max_attempts: 3,
+      expires_at: Math.floor(Date.now() / 1000) + 180,
+      status: 'waiting',
+      refresh_count: 0,
+    };
+
+    act(() => {
+      useTaskStore.setState({
+        taskId: 'task-cap-4',
+        username: '13800000004',
+        status: 'running',
+        isRunning: true,
+        isTerminal: false,
+        taskData: {
+          status: 'running',
+          current_course: '操作系统',
+          captcha_prompt: initialPrompt,
+        },
+        captchaPrompt: initialPrompt,
+      });
+    });
+
+    const host = await screen.findByTestId('global-captcha-host');
+    expect(host).toBeTruthy();
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.className).toContain('z-[56]');
+    expect(screen.getByAltText('图片验证码').getAttribute('src')).toBe(initialPrompt.image_data_url);
+
+    // Click refresh ("换一张") -> POST /task/task-cap-4/captcha with action=refresh and updates image
+    fireEvent.click(screen.getByRole('button', { name: '换一张' }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/task/task-cap-4/captcha',
+        expect.objectContaining({
+          username: '13800000004',
+          action: 'refresh',
+          captcha_id: 'cap-303',
+        }),
+        expect.anything(),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByAltText('图片验证码').getAttribute('src')).toBe(refreshedPrompt.image_data_url);
+    });
+
+    // Enter code and submit ("提交验证") -> POST action=submit and clears modal
+    fireEvent.change(screen.getByLabelText('验证码字符'), { target: { value: 'k7m9' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交验证' }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/task/task-cap-4/captcha',
+        expect.objectContaining({
+          username: '13800000004',
+          action: 'submit',
+          code: 'k7m9',
+          captcha_id: 'cap-303',
+        }),
+        expect.anything(),
+      );
+    });
+    await waitFor(() => expect(screen.queryByTestId('global-captcha-host')).toBeNull());
+  });
+
+  it('supports skipping an active captcha prompt via POST /task/<id>/captcha', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: {
+        status: true,
+        data: {
+          task_id: 'task-cap-5',
+          captcha_id: 'cap-404',
+          action: 'skip',
+        },
+      },
+    });
+
+    renderShellAt('/courses');
+
+    const prompt = {
+      captcha_id: 'cap-404',
+      image_data_url: 'data:image/png;base64,aW5pdGlhbA==',
+      mime_type: 'image/png',
+      reason: '验证码 OCR 引擎不可用，请手动输入图片验证码',
+      course_title: '高等数学',
+      chapter_title: '第 1 章',
+      attempt: 1,
+      max_attempts: 3,
+      expires_at: Math.floor(Date.now() / 1000) + 120,
+      status: 'waiting',
+    };
+
+    act(() => {
+      useTaskStore.setState({
+        taskId: 'task-cap-5',
+        username: '13800000005',
+        status: 'running',
+        isRunning: true,
+        isTerminal: false,
+        taskData: {
+          status: 'running',
+          captcha_prompt: prompt,
+        },
+        captchaPrompt: prompt,
+      });
+    });
+
+    await screen.findByTestId('global-captcha-host');
+    fireEvent.click(screen.getByRole('button', { name: '跳过转人工' }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/task/task-cap-5/captcha',
+        expect.objectContaining({
+          username: '13800000005',
+          action: 'skip',
+          captcha_id: 'cap-404',
+        }),
+        expect.anything(),
+      );
+    });
+    await waitFor(() => expect(screen.queryByTestId('global-captcha-host')).toBeNull());
+  });
 });

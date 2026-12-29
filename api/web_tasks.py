@@ -11,11 +11,11 @@ import threading
 import time
 from contextvars import copy_context
 
-from api import course_tool_tasks, study_runner
+from api import course_tool_tasks, study_runner, task_state
 from api.ai import get_ai_config
 from api.ai.config import VALID_PRIORITIES
 from api.answer import normalize_submit_mode
-from api.exceptions import LoginError
+from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
 from api.notification import Notification
 from api.privacy import redact, sanitize_errors
@@ -268,8 +268,8 @@ class StudyProgress:
                 if key in self._finalized:
                     if not (
                         allow_upgrade
-                        and result_name == "SUCCESS"
-                        and chapter.get("status") == "skipped"
+                        and result_name in {"SUCCESS", "EMPTY"}
+                        and chapter.get("status") in {"skipped", "error"}
                     ):
                         return
                 state = {"SUCCESS": "completed", "EMPTY": "empty", "SKIPPED": "skipped"}.get(result_name, "error")
@@ -751,6 +751,14 @@ def run_study_task(
                             quiz_review_handler=lambda payload: store.wait_for_quiz_review(task_id, payload),
                             face_verify_handler=lambda payload: store.wait_for_face_verify(task_id, payload),
                         )
+                        request_captcha_fn = getattr(store, "request_captcha", None)
+                        if callable(request_captcha_fn):
+                            def _captcha_handler(payload=None, **kwargs):
+                                params = dict(payload) if isinstance(payload, dict) else {}
+                                params.update(kwargs)
+                                params.setdefault("cancel_check", cancelled)
+                                return request_captcha_fn(task_id, **params)
+                            common_config["captcha_handler"] = _captcha_handler
                         chaoxing = study_runner.init_chaoxing(common_config, tiku_config)
                         if cancelled():
                             return
@@ -872,6 +880,9 @@ def build_study_config(data):
     parallel_media = data.get("parallel_media", False)
     if not isinstance(parallel_media, bool):
         raise ValueError("parallel_media 必须为布尔值")
+    catchup_rounds = study_runner.validate_catchup_rounds(
+        data.get("catchup_rounds", study_runner.DEFAULT_CATCHUP_ROUNDS)
+    )
     # Older front ends and recovery records may still send force_video_time; merged into video_time tool.
     if not isinstance(data.get("force_video_time", False), bool):
         raise ValueError("force_video_time 必须为布尔值")
@@ -882,6 +893,7 @@ def build_study_config(data):
         "shutdown_on_complete": shutdown_on_complete,
         "include_homework": include_homework,
         "parallel_media": parallel_media,
+        "catchup_rounds": catchup_rounds,
     }
     return common_config, configs
 
@@ -975,12 +987,15 @@ class TaskLaunchError(RuntimeError):
 
 
 def start_study_task(store, common_config, configs, *, launch_study=None) -> str:
+    resume_keys = [
+        "course_list", "jobs", "speed", "retry_interval", "notopen_action",
+        "include_homework", "parallel_media",
+    ]
+    if "catchup_rounds" in getattr(task_state, "OPTIONAL_RESUME_FIELDS", ()):
+        resume_keys.append("catchup_rounds")
     resume_config = {
         key: common_config[key]
-        for key in (
-            "course_list", "jobs", "speed", "retry_interval", "notopen_action",
-            "include_homework", "parallel_media",
-        )
+        for key in resume_keys
         if key in common_config
     }
     resume_config.update(zip(("tiku_config", "notification_config"), configs))
@@ -1189,6 +1204,14 @@ def parse_web_config_update(data: dict) -> dict:
             raise ValueError("settings 必须为对象")
         if "parallel_media" in data["settings"] and not isinstance(data["settings"]["parallel_media"], bool):
             raise ValueError("parallel_media 必须为布尔值")
+        if "catchup_rounds" in data["settings"]:
+            raw_catchup = data["settings"]["catchup_rounds"]
+            if raw_catchup is None or isinstance(raw_catchup, bool):
+                raise ValueError("catchup_rounds 必须为非负整数")
+            try:
+                data["settings"]["catchup_rounds"] = study_runner.validate_catchup_rounds(raw_catchup)
+            except InputFormatError as exc:
+                raise ValueError(str(exc)) from exc
     selections = data.get("selectedCoursesByAccount", {})
     if not isinstance(selections, dict):
         raise ValueError("selectedCoursesByAccount 必须为对象")
@@ -1246,3 +1269,82 @@ def parse_face_verify_action(data: dict) -> tuple[str, str, str | None]:
         raise ValueError("verify_id 格式错误")
     normalized_id = verify_id.strip() if isinstance(verify_id, str) and verify_id.strip() else None
     return username.strip(), action.strip().lower(), normalized_id
+
+
+def parse_captcha_action(payload: dict) -> tuple[str, str, str, str]:
+    """Validate POST /api/task/<task_id>/captcha payload -> (username, action, code, captcha_id)."""
+    if not isinstance(payload, dict):
+        raise ValueError("请求必须为 JSON 对象")
+    username = payload.get("username")
+    if not isinstance(username, str) or not username.strip():
+        raise ValueError("处理验证码需要当前账号")
+    raw_action = payload.get("action")
+    if not isinstance(raw_action, str):
+        raise ValueError("action 必须为 submit、refresh 或 skip")
+    action = raw_action.strip().lower()
+    if action not in ("submit", "refresh", "skip"):
+        raise ValueError("action 必须为 submit、refresh 或 skip")
+    raw_code = payload.get("code")
+    if raw_code is None:
+        code = ""
+    elif isinstance(raw_code, str):
+        code = raw_code.strip()
+    else:
+        raise ValueError("code 必须为字符串")
+    if action == "submit" and not code:
+        raise ValueError("提交验证码时 code 不能为空")
+    raw_captcha_id = payload.get("captcha_id")
+    if raw_captcha_id is None:
+        captcha_id = ""
+    elif isinstance(raw_captcha_id, str):
+        captcha_id = raw_captcha_id.strip()
+    else:
+        raise ValueError("captcha_id 格式错误")
+    return username.strip(), action, code, captcha_id
+
+
+def _parse_required_id(value, label: str) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(f"{label}格式无效")
+    cleaned = str(value).strip()
+    if not cleaned:
+        raise ValueError(f"{label}不能为空")
+    return cleaned
+
+
+def _parse_optional_id(value, label: str) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(f"{label}格式无效")
+    return str(value).strip()
+
+
+def parse_course_statistics_request(data: dict) -> tuple[str, str, bool, dict]:
+    """Validate POST /api/course/statistics payload -> (username, password, use_cookies, course_spec)."""
+    username, password, use_cookies = parse_credentials(data)
+    raw_course = data.get("course")
+    if raw_course is not None:
+        if not isinstance(raw_course, dict):
+            raise ValueError("course 必须为对象")
+        raw_course_id = raw_course.get("courseId") if "courseId" in raw_course else raw_course.get("course_id")
+        raw_clazz_id = raw_course.get("clazzId") if "clazzId" in raw_course else raw_course.get("clazz_id")
+        raw_cpi = raw_course.get("cpi")
+        raw_title = raw_course.get("title", "")
+    else:
+        raw_course_id = data.get("course_id") if "course_id" in data else data.get("courseId")
+        raw_clazz_id = data.get("clazz_id") if "clazz_id" in data else data.get("clazzId")
+        raw_cpi = data.get("cpi")
+        raw_title = data.get("title", "")
+
+    course_id = _parse_required_id(raw_course_id, "course_id")
+    clazz_id = _parse_required_id(raw_clazz_id, "clazz_id")
+    cpi = _parse_optional_id(raw_cpi, "cpi")
+    title = str(raw_title).strip() if isinstance(raw_title, str) else ""
+    course_spec = {
+        "courseId": course_id,
+        "clazzId": clazz_id,
+        "cpi": cpi,
+        "title": title,
+    }
+    return username, password, use_cookies, course_spec

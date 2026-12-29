@@ -455,6 +455,197 @@ class TaskStoreTests(unittest.TestCase):
             self.assertEqual(reloaded.get_details(task_id)["manual_review_tasks"][1]["job_id"], "j2")
             self.assertTrue(reloaded.get_resume_config(task_id, "alice")["parallel_media"])
 
+    def test_captcha_prompt_defaults_none_and_supports_refresh_and_submit(self):
+        task_id = self.create()
+        self.assertIsNone(self.store.get_captcha_prompt(task_id))
+        self.assertIsNone(self.store.get_status(task_id)["captcha_prompt"])
+        self.assertIsNone(self.store.get_details(task_id)["captcha_prompt"])
+        self.assertIsNone(self.store.get_snapshot(task_id)["captcha_prompt"])
+
+        with self.assertRaises(TaskNotFound):
+            self.store.get_captcha_prompt("missing-task")
+
+        result_box = []
+        refreshed_calls = []
+
+        def refresh_cb():
+            refreshed_calls.append(1)
+            return ("bmV3LWltZw==", "image/jpeg")
+
+        def worker():
+            result_box.append(
+                self.store.request_captcha(
+                    task_id,
+                    image_base64="b2xkLWltZw==",
+                    mime_type="image/png",
+                    reason="OCR failed for 13812345678",
+                    course_title="线性代数",
+                    chapter_title="第 3 章",
+                    attempt=1,
+                    max_attempts=3,
+                    timeout_seconds=120.0,
+                    refresh_image_cb=refresh_cb,
+                    wait_step=0.02,
+                )
+            )
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            prompt = None
+            for _ in range(100):
+                prompt = self.store.get_captcha_prompt(task_id)
+                if prompt is not None:
+                    break
+                threading.Event().wait(0.01)
+
+            self.assertIsNotNone(prompt)
+            self.assertEqual(prompt["image_data_url"], "data:image/png;base64,b2xkLWltZw==")
+            self.assertEqual(prompt["mime_type"], "image/png")
+            self.assertEqual(prompt["course_title"], "线性代数")
+            self.assertEqual(prompt["chapter_title"], "第 3 章")
+            self.assertEqual(prompt["status"], "waiting")
+            self.assertNotIn("13812345678", prompt["reason"])
+            self.assertEqual(self.store.get_status(task_id)["captcha_prompt"]["captcha_id"], prompt["captcha_id"])
+            self.assertEqual(self.store.get_details(task_id)["captcha_prompt"]["captcha_id"], prompt["captcha_id"])
+            self.assertEqual(self.store.get_snapshot(task_id)["captcha_prompt"]["captcha_id"], prompt["captcha_id"])
+
+            # Validation errors: wrong owner, bad action, empty submit code, wrong captcha_id.
+            with self.assertRaises(TaskNotFound):
+                self.store.resolve_captcha(task_id, "bob", "skip")
+            with self.assertRaises(TaskNotFound):
+                self.store.resolve_captcha("unknown-task", "alice", "skip")
+            with self.assertRaises(ValueError):
+                self.store.resolve_captcha(task_id, "alice", "bogus")
+            with self.assertRaises(ValueError):
+                self.store.resolve_captcha(task_id, "alice", "submit", code="   ")
+            with self.assertRaises(ValueError):
+                self.store.resolve_captcha(task_id, "alice", "submit", code="1234", captcha_id="wrong-id")
+
+            # Refresh updates image_data_url and mime_type in place while continuing to wait.
+            refresh_res = self.store.resolve_captcha(
+                task_id, "alice", "refresh", captcha_id=prompt["captcha_id"]
+            )
+            self.assertTrue(refresh_res["refreshed"])
+            self.assertEqual(len(refreshed_calls), 1)
+            self.assertEqual(
+                refresh_res["captcha_prompt"]["image_data_url"],
+                "data:image/jpeg;base64,bmV3LWltZw==",
+            )
+            self.assertEqual(self.store.get_captcha_prompt(task_id)["refresh_count"], 1)
+
+            # Submit resumes worker with trimmed code.
+            submit_res = self.store.resolve_captcha(
+                task_id, "alice", "submit", code=" ab12 ", captcha_id=prompt["captcha_id"]
+            )
+            self.assertEqual(submit_res["action"], "submit")
+            self.assertEqual(submit_res["captcha_id"], prompt["captcha_id"])
+        finally:
+            thread.join(timeout=3)
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result_box, [{"action": "submit", "code": "ab12", "captcha_id": prompt["captcha_id"]}])
+        self.assertIsNone(self.store.get_captcha_prompt(task_id))
+        self.assertIsNone(self.store.get_status(task_id)["captcha_prompt"])
+
+    def test_captcha_prompt_skip_timeout_and_cancel_paths(self):
+        # 1. Skip action
+        task_skip = self.create("alice")
+        skip_result = []
+        t1 = threading.Thread(
+            target=lambda: skip_result.append(
+                self.store.request_captcha(task_skip, image_base64="aW1n", timeout_seconds=30.0, wait_step=0.02)
+            )
+        )
+        t1.start()
+        try:
+            for _ in range(100):
+                if self.store.get_captcha_prompt(task_skip) is not None:
+                    break
+                threading.Event().wait(0.01)
+            self.store.resolve_captcha(task_skip, "alice", "skip")
+        finally:
+            t1.join(timeout=3)
+        self.assertEqual(skip_result[0]["action"], "skip")
+        self.assertIsNone(self.store.get_captcha_prompt(task_skip))
+
+        # 2. Timeout path using controllable clock
+        task_timeout = self.create("bob")
+        timeout_result = []
+        t2 = threading.Thread(
+            target=lambda: timeout_result.append(
+                self.store.request_captcha(task_timeout, image_base64="aW1n", timeout_seconds=5.0, wait_step=0.02)
+            )
+        )
+        t2.start()
+        try:
+            for _ in range(100):
+                if self.store.get_captcha_prompt(task_timeout) is not None:
+                    break
+                threading.Event().wait(0.01)
+            self.now += 6.0
+        finally:
+            t2.join(timeout=3)
+        self.assertEqual(timeout_result[0]["action"], "timeout")
+        self.assertIsNone(self.store.get_captcha_prompt(task_timeout))
+
+        # 3. Cancel via request_cancel wakes waiting worker immediately
+        task_cancel = self.create("charlie")
+        cancel_result = []
+        t3 = threading.Thread(
+            target=lambda: cancel_result.append(
+                self.store.request_captcha(task_cancel, image_base64="aW1n", timeout_seconds=60.0, wait_step=0.02)
+            )
+        )
+        t3.start()
+        try:
+            for _ in range(100):
+                if self.store.get_captcha_prompt(task_cancel) is not None:
+                    break
+                threading.Event().wait(0.01)
+            self.store.request_cancel(task_cancel, "charlie")
+        finally:
+            t3.join(timeout=3)
+        self.assertEqual(cancel_result[0]["action"], "cancelled")
+        self.assertIsNone(self.store.get_captcha_prompt(task_cancel))
+
+        # Resolving when no captcha prompt is active raises ValueError
+        with self.assertRaises(ValueError):
+            self.store.resolve_captcha(task_skip, "alice", "skip")
+
+    def test_resume_config_persists_and_normalizes_catchup_rounds(self):
+        base_resume = {
+            "course_list": ["101"],
+            "jobs": 2,
+            "speed": 1.0,
+            "retry_interval": 1.0,
+            "notopen_action": "retry",
+            "tiku_config": {},
+            "notification_config": {},
+        }
+        for idx, (raw, expected) in enumerate([(0, 0), (1, 1), (3, 1), ("0", 0), (None, 1)]):
+            with self.subTest(raw=raw):
+                account = f"u-{idx}"
+                tid = self.store.create(
+                    account,
+                    {"progress": 0, "total": 1},
+                    {"courses": [], "active_jobs": {}},
+                    resume_config={**base_resume, "catchup_rounds": raw},
+                )
+                self.store.interrupt(tid, "interrupted")
+                saved = self.store.get_resume_config(tid, account)
+                self.assertEqual(saved["catchup_rounds"], expected)
+
+        for invalid in (True, False, -1, "bad", 1.5):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    self.store.create(
+                        f"bad-{invalid}",
+                        {"progress": 0, "total": 1},
+                        {"courses": [], "active_jobs": {}},
+                        resume_config={**base_resume, "catchup_rounds": invalid},
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

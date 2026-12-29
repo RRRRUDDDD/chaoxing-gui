@@ -11,6 +11,7 @@ pub enum ApiOperation {
     LoginQrStatus,
     LoginQrCancel,
     Courses,
+    CourseStatistics,
     ConfigRead,
     ConfigWrite,
     Start,
@@ -21,6 +22,8 @@ pub enum ApiOperation {
     TaskCancelShutdown,
     TaskQuizReview,
     TaskFaceVerify,
+    TaskCaptcha,
+    TaskCaptchaResolve,
     TaskDetails,
     TaskLogs,
     HomeworkList,
@@ -188,6 +191,7 @@ impl ApiOperation {
             ApiOperation::LoginQrStatus => ("POST", "/api/login/qr/status"),
             ApiOperation::LoginQrCancel => ("POST", "/api/login/qr/cancel"),
             ApiOperation::Courses => ("POST", "/api/courses"),
+            ApiOperation::CourseStatistics => ("POST", "/api/course/statistics"),
             ApiOperation::ConfigRead => ("GET", "/api/config"),
             ApiOperation::ConfigWrite => ("POST", "/api/config"),
             ApiOperation::Start => ("POST", "/api/start"),
@@ -198,6 +202,8 @@ impl ApiOperation {
             ApiOperation::TaskCancelShutdown => ("POST", "/api/task/{id}/cancel-shutdown"),
             ApiOperation::TaskQuizReview => ("POST", "/api/task/{id}/quiz-review"),
             ApiOperation::TaskFaceVerify => ("POST", "/api/task/{id}/face-verify"),
+            ApiOperation::TaskCaptcha => ("GET", "/api/task/{id}/captcha"),
+            ApiOperation::TaskCaptchaResolve => ("POST", "/api/task/{id}/captcha"),
             ApiOperation::TaskDetails => ("GET", "/api/task/{id}/details"),
             ApiOperation::TaskLogs => ("GET", "/api/logs/{id}"),
             ApiOperation::HomeworkList => ("POST", "/api/homework/list"),
@@ -218,6 +224,8 @@ impl ApiOperation {
                 | ApiOperation::TaskCancelShutdown
                 | ApiOperation::TaskQuizReview
                 | ApiOperation::TaskFaceVerify
+                | ApiOperation::TaskCaptcha
+                | ApiOperation::TaskCaptchaResolve
                 | ApiOperation::TaskDetails
                 | ApiOperation::TaskLogs
         )
@@ -588,6 +596,7 @@ mod tests {
             "loginQrStatus",
             "loginQrCancel",
             "courses",
+            "courseStatistics",
             "configRead",
             "configWrite",
             "start",
@@ -598,6 +607,8 @@ mod tests {
             "taskCancelShutdown",
             "taskQuizReview",
             "taskFaceVerify",
+            "taskCaptcha",
+            "taskCaptchaResolve",
             "taskDetails",
             "taskLogs",
             "homeworkList",
@@ -614,6 +625,7 @@ mod tests {
                     | "loginQrStatus"
                     | "loginQrCancel"
                     | "courses"
+                    | "courseStatistics"
                     | "configWrite"
                     | "start"
                     | "taskResume"
@@ -622,6 +634,7 @@ mod tests {
                     | "taskCancelShutdown"
                     | "taskQuizReview"
                     | "taskFaceVerify"
+                    | "taskCaptchaResolve"
                     | "homeworkList"
                     | "homeworkRun"
                     | "aiRpc"
@@ -638,6 +651,8 @@ mod tests {
                     | "taskCancelShutdown"
                     | "taskQuizReview"
                     | "taskFaceVerify"
+                    | "taskCaptcha"
+                    | "taskCaptchaResolve"
                     | "taskDetails"
                     | "taskLogs"
             ) {
@@ -778,5 +793,59 @@ mod tests {
             scan.build_request_path().unwrap(),
             "/api/ai/local-models/scan"
         );
+    }
+
+    #[test]
+    fn stage2_course_statistics_and_task_captcha_boundaries() {
+        let stats: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "courseStatistics",
+            "requestId": 12,
+            "payload": {"username": "u", "use_cookies": true, "course_id": "1", "clazz_id": "2"}
+        }))
+        .unwrap();
+        stats.validate().unwrap();
+        assert_eq!(
+            stats.build_request_path().unwrap(),
+            "/api/course/statistics"
+        );
+
+        let get_captcha: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "taskCaptcha",
+            "requestId": 13,
+            "payload": null,
+            "taskId": "t-1_2"
+        }))
+        .unwrap();
+        get_captcha.validate().unwrap();
+        assert_eq!(
+            get_captcha.build_request_path().unwrap(),
+            "/api/task/t-1_2/captcha"
+        );
+
+        let resolve_captcha: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "taskCaptchaResolve",
+            "requestId": 14,
+            "payload": {"username": "u", "action": "submit", "code": "ABCD", "captcha_id": "c-1"},
+            "taskId": "t-1_2"
+        }))
+        .unwrap();
+        resolve_captcha.validate().unwrap();
+        assert_eq!(
+            resolve_captcha.build_request_path().unwrap(),
+            "/api/task/t-1_2/captcha"
+        );
+
+        for invalid in [
+            serde_json::json!({"operation": "courseStatistics", "requestId": 15, "payload": null}),
+            serde_json::json!({"operation": "courseStatistics", "requestId": 16, "payload": {}, "taskId": "t-1"}),
+            serde_json::json!({"operation": "taskCaptcha", "requestId": 17, "payload": {}, "taskId": "t-1"}),
+            serde_json::json!({"operation": "taskCaptcha", "requestId": 18, "payload": null}),
+            serde_json::json!({"operation": "taskCaptcha", "requestId": 19, "payload": null, "taskId": "../bad"}),
+            serde_json::json!({"operation": "taskCaptchaResolve", "requestId": 20, "payload": null, "taskId": "t-1"}),
+            serde_json::json!({"operation": "taskCaptchaResolve", "requestId": 21, "payload": {}}),
+        ] {
+            let req: ApiRequest = serde_json::from_value(invalid).unwrap();
+            assert!(req.validate().is_err());
+        }
     }
 }

@@ -32,7 +32,12 @@ from api.answer_check import (
 )
 from api.logger import logger, truncated
 from api.ocr import ocr_image_to_text
+from api.paths import data_dir
 from api.privacy import redact, register_config
+
+
+_DEFAULT_CONFIG_FILENAME = "config.ini"
+_DEFAULT_CONFIG_PATH = os.path.join(data_dir(), _DEFAULT_CONFIG_FILENAME)
 
 
 VALID_SUBMIT_MODES = ("save", "review", "auto")
@@ -323,7 +328,7 @@ class CacheDAO:
 
 
 class Tiku:
-    CONFIG_PATH = os.path.join(os.getcwd(), "config.ini")  # TODO: 从运行参数中获取config路径
+    CONFIG_PATH = _DEFAULT_CONFIG_PATH
     DISABLE = False     # 停用标志
     SUBMIT = False      # 提交标志（仅 auto 模式为 True；review 模式保持 False 以防误提交）
     SUBMIT_MODE: Optional[str] = None  # 'save' | 'review' | 'auto'
@@ -333,16 +338,33 @@ class Tiku:
     MAX_RETRY_ATTEMPTS = 1
     BATCH_SIZE = 5
 
-    def __init__(self) -> None:
+    def __init__(self, *, config_path: Optional[str] = None) -> None:
         self._diagnostics_local = threading.local()
         self.query_diagnostics = []
         self._name = None
         self._conf = None
+        self._config_path: Optional[str] = (
+            str(config_path).strip() if isinstance(config_path, (str, os.PathLike)) and str(config_path).strip() else None
+        )
         self._cache_dao: Optional[CacheDAO] = None
         self._close_lock = threading.Lock()
         # 判断题映射表由 init_tiku() 按配置填充；放实例属性避免各题库实例共享可变默认值。
         self.true_list: list[str] = []
         self.false_list: list[str] = []
+
+    def resolve_config_path(self) -> str:
+        """Resolve config.ini path: explicit arg > class/instance CONFIG_PATH override > env > data_dir()."""
+        if self._config_path:
+            return self._config_path
+        configured = getattr(self, "CONFIG_PATH", None)
+        if isinstance(configured, (str, os.PathLike)):
+            configured_str = str(configured).strip()
+            if configured_str and configured_str != _DEFAULT_CONFIG_PATH:
+                return configured_str
+        env_path = os.environ.get("CHAOXING_CONFIG_PATH", "").strip()
+        if env_path:
+            return env_path
+        return os.path.join(data_dir(), _DEFAULT_CONFIG_FILENAME)
 
     @property
     def query_diagnostics(self) -> list:
@@ -441,10 +463,10 @@ class Tiku:
         self._conf = config
 
     def _get_conf(self):
-        """从默认配置文件查询配置, 如果未能查到, 停用题库"""
+        """从配置文件查询 tiku 配置, 如果未能查到, 停用题库"""
         try:
-            config = configparser.ConfigParser()
-            config.read(self.CONFIG_PATH, encoding="utf8")
+            config = configparser.ConfigParser(interpolation=None)
+            config.read(self.resolve_config_path(), encoding="utf8")
             return config["tiku"]
         except (KeyError, FileNotFoundError):
             logger.info("未找到tiku配置, 已忽略题库功能")

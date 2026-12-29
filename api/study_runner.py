@@ -44,6 +44,8 @@ MEDIA_LOCK = threading.Lock()
 CAPTCHA_PAGE_REASON = "超星要求输入图片验证码"
 MANUAL_REVIEW_RELOGIN_COOLDOWN_SECONDS = 600.0
 MANUAL_REVIEW_STATUSES = frozenset({"pending_confirm", "manual_required", "resolved"})
+DEFAULT_CATCHUP_ROUNDS = 1
+MAX_CATCHUP_ROUNDS = 1
 
 
 def manual_review_key(
@@ -445,6 +447,21 @@ def validate_jobs(value):
     return jobs
 
 
+def validate_catchup_rounds(value) -> int:
+    """Validate post-run catch-up rounds: default 1, 0 disables, clamped to 0..MAX_CATCHUP_ROUNDS."""
+    if value is None:
+        return DEFAULT_CATCHUP_ROUNDS
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise InputFormatError("补漏轮数必须为非负整数")
+    try:
+        rounds = int(value.strip()) if isinstance(value, str) else int(value)
+    except ValueError as exc:
+        raise InputFormatError("补漏轮数必须为非负整数") from exc
+    if rounds < 0:
+        raise InputFormatError("补漏轮数必须为非负整数")
+    return min(rounds, MAX_CATCHUP_ROUNDS)
+
+
 def init_chaoxing(common_config, tiku_config):
     """初始化超星实例"""
     username = common_config.get("username", "")
@@ -480,6 +497,8 @@ def init_chaoxing(common_config, tiku_config):
     extra_kwargs = {}
     if callable(common_config.get("quiz_review_handler")):
         extra_kwargs["quiz_review_handler"] = common_config["quiz_review_handler"]
+    if callable(common_config.get("captcha_handler")):
+        extra_kwargs["captcha_handler"] = common_config["captcha_handler"]
     chaoxing = Chaoxing(account=account, tiku=tiku, query_delay=query_delay, **extra_kwargs)
 
     return chaoxing
@@ -775,6 +794,7 @@ def _cancel_chapter(point):
     """Keep proven completions and mark the remaining work as skipped."""
     point.pop("_error", None)
     point.pop("_network_error", None)
+    point.pop("_not_open", None)
     if point.get("_job_results"):
         _skip_unfinished_jobs(point)
         return ChapterResult.SKIPPED if point["_task_stats"]["skipped"] else ChapterResult.SUCCESS
@@ -831,6 +851,7 @@ class JobProcessor:
             task.point.pop("_failed_work", None)
             task.point.pop("_manual_review", None)
             task.point.pop("_manual_review_reason", None)
+            task.point.pop("_not_open", None)
         self.failed_tasks: list[ChapterTask] = []
         self.blocked_tasks: list[ChapterTask] = []
         self.manual_review_tasks: list[ChapterTask] = []
@@ -1257,6 +1278,7 @@ class JobProcessor:
                     len(blocked_to_finish),
                 )
                 for task in blocked_to_finish:
+                    task.point["_not_open"] = True
                     task.result = ChapterResult.SKIPPED
                     _skip_unfinished_jobs(task.point)
                     self.blocked_tasks.append(task)
@@ -1268,6 +1290,7 @@ class JobProcessor:
                     len(blocked_to_finish),
                 )
                 for task in blocked_to_finish:
+                    task.point["_not_open"] = True
                     task.point["_error"] = "前置章节未完成或解锁条件未满足，章节仍处于锁定状态"
                     task.result = ChapterResult.ERROR
                     self.blocked_tasks.append(task)
@@ -1530,6 +1553,7 @@ class JobProcessor:
                 len(dropped),
             )
             for item in dropped:
+                item.point["_not_open"] = True
                 item.result = ChapterResult.SKIPPED
                 _skip_unfinished_jobs(item.point)
                 self.blocked_tasks.append(item)
@@ -1542,6 +1566,7 @@ class JobProcessor:
                 len(dropped),
             )
             for item in dropped:
+                item.point["_not_open"] = True
                 item.point["_error"] = f"前置章节「{blocker_title}」未开放，后续锁定章节无法解锁"
                 item.result = ChapterResult.ERROR
                 self.blocked_tasks.append(item)
@@ -1717,6 +1742,7 @@ class JobProcessor:
                         continue
 
                     if task.result == ChapterResult.NOT_OPEN and self.config.get("notopen_action") == "continue":
+                        task.point["_not_open"] = True
                         task.result = ChapterResult.SKIPPED
                         _skip_unfinished_jobs(task.point)
                         blocked_not_open = True
@@ -1816,6 +1842,7 @@ def process_chapter(
         point.pop("_task_stats", None)
     point.pop("_error", None)
     point.pop("_network_error", None)
+    point.pop("_not_open", None)
 
     start_callback = config.get("chapter_start_callback")
     if callable(start_callback):
@@ -2081,6 +2108,209 @@ def format_completion_summary(course_results: Sequence[tuple[dict[str, Any], Cou
     return f"完成情况：{'、'.join(parts)}（共 {overall_pct}%）"
 
 
+def _run_catchup_pass(
+    chaoxing: Chaoxing,
+    course: dict[str, Any],
+    tasks: list[ChapterTask],
+    processor: JobProcessor,
+    config: dict[str, Any],
+    *,
+    catchup_rounds: int,
+) -> tuple[bool, bool]:
+    """Run at most 1 bounded post-run catch-up pass over incomplete / `_unconfirmed` chapters.
+
+    Returns `(cancelled, network_circuit_open)`. Mutates `tasks` and `processor` manual-review
+    state in place when catch-up resolves chapters or 4-tuple quiz reviews.
+    """
+    cancel_check = config.get("cancel_check")
+    if catchup_rounds <= 0:
+        return False, False
+    if processor.cancelled() or _is_cancelled(cancel_check):
+        return True, False
+    if processor.network_circuit_open:
+        return False, True
+
+    blocked_indices = {t.index for t in processor.blocked_tasks}
+    needs_catchup = any(
+        bool(t.point.get("_unconfirmed"))
+        or t.result in {ChapterResult.ERROR, ChapterResult.NOT_OPEN, ChapterResult.PENDING}
+        or t.index in blocked_indices
+        or bool(t.point.get("_not_open"))
+        or bool(t.point.get("_manual_review"))
+        for t in tasks
+    )
+    if not needs_catchup:
+        return False, False
+
+    get_course_point = getattr(chaoxing, "get_course_point", None)
+    if not callable(get_course_point):
+        return False, False
+
+    if _is_cancelled(cancel_check):
+        return True, False
+
+    try:
+        with _session_context(chaoxing):
+            refreshed = get_course_point(course["courseId"], course["clazzId"], course["cpi"])
+    except Exception as exc:
+        if _is_cancelled(cancel_check):
+            return True, False
+        logger.warning(
+            "课程 {} 补漏前重新获取章节列表失败，跳过补漏: {}",
+            course.get("title", ""),
+            redact(exc),
+        )
+        return False, False
+
+    if _is_cancelled(cancel_check):
+        return True, False
+
+    refreshed_points = refreshed.get("points") if isinstance(refreshed, dict) else None
+    if not isinstance(refreshed_points, list):
+        logger.warning("课程 {} 补漏获取的章节列表格式无效，跳过补漏", course.get("title", ""))
+        return False, False
+
+    tasks_by_id: dict[str, ChapterTask] = {
+        str(t.point.get("id")): t
+        for t in tasks
+        if isinstance(t.point, dict) and t.point.get("id") is not None
+    }
+    attempted_ids: set[str] = set()
+    catchup_tasks: list[ChapterTask] = []
+    catchup_orig_map: dict[int, ChapterTask | None] = {}
+
+    for idx, raw_pt in enumerate(refreshed_points):
+        if _is_cancelled(cancel_check):
+            return True, False
+        if not isinstance(raw_pt, dict):
+            continue
+        pid_raw = raw_pt.get("id")
+        if pid_raw is None or str(pid_raw) == "":
+            continue
+        pid = str(pid_raw)
+        if pid in attempted_ids:
+            continue
+
+        orig_task = tasks_by_id.get(pid)
+        if orig_task is not None:
+            was_unconfirmed = bool(orig_task.point.get("_unconfirmed"))
+            was_blocked = orig_task.index in blocked_indices or bool(orig_task.point.get("_not_open"))
+            was_manual_review = bool(orig_task.point.get("_manual_review"))
+            was_failed = orig_task.result in {
+                ChapterResult.ERROR,
+                ChapterResult.NOT_OPEN,
+                ChapterResult.PENDING,
+            }
+            if orig_task.result == ChapterResult.EMPTY and not was_unconfirmed:
+                continue
+            if (
+                orig_task.result == ChapterResult.SKIPPED
+                and not was_blocked
+                and not was_unconfirmed
+                and not was_manual_review
+            ):
+                continue
+            still_incomplete = not bool(raw_pt.get("has_finished", False))
+            if not (still_incomplete or was_unconfirmed or was_failed or was_blocked or was_manual_review):
+                continue
+        else:
+            if bool(raw_pt.get("has_finished", False)):
+                continue
+
+        attempted_ids.add(pid)
+        catchup_tasks.append(ChapterTask(index=idx, point=dict(raw_pt)))
+        catchup_orig_map[idx] = orig_task
+
+    if not catchup_tasks:
+        return False, False
+
+    if _is_cancelled(cancel_check):
+        return True, False
+
+    logger.info(
+        "课程 {} 开始补漏一轮（共 {} 个待复查/未完成章节，notopen_action=continue）",
+        course.get("title", ""),
+        len(catchup_tasks),
+    )
+
+    catchup_config = {
+        **config,
+        "notopen_action": "continue",
+        "chapter_result_callback": None,
+    }
+    catchup_processor = JobProcessor(chaoxing, course, catchup_tasks, catchup_config)
+    catchup_processor.max_tries = 1
+    catchup_result = catchup_processor.run()
+
+    course_id = str(course.get("courseId", ""))
+    # Propagate newly recorded manual reviews from catch-up into main processor before resolving.
+    for entry in catchup_processor.manual_review_entries:
+        key = manual_review_key(
+            entry["course_id"], entry["chapter_id"], entry["job_id"], entry["type"]
+        )
+        with processor._manual_review_lock:
+            existing = processor._manual_review_entries.get(key)
+            if existing is None or existing.get("status") != "resolved":
+                processor._manual_review_entries[key] = dict(entry)
+
+    for ct in catchup_result.tasks:
+        chapter_id = str(ct.point.get("id", ""))
+        job_results = ct.point.get("_job_results")
+        if isinstance(job_results, dict):
+            for (jtype, jid), outcome in job_results.items():
+                if outcome == StudyResult.SUCCESS and jid:
+                    processor.resolve_manual_review(course_id, chapter_id, jid, jtype)
+
+        orig_task = catchup_orig_map.get(ct.index)
+        if orig_task is not None:
+            if ct.result in {ChapterResult.SUCCESS, ChapterResult.EMPTY}:
+                orig_task.result = ct.result
+                orig_task.point.pop("_unconfirmed", None)
+                orig_task.point.pop("_not_open", None)
+                orig_task.point.pop("_error", None)
+                orig_task.point.pop("_manual_review", None)
+                orig_task.point.pop("_manual_review_reason", None)
+                if isinstance(job_results, dict) and job_results:
+                    merged = dict(orig_task.point.get("_job_results") or {})
+                    merged.update(job_results)
+                    orig_task.point["_job_results"] = merged
+                    _record_job_counts(orig_task.point)
+                elif isinstance(ct.point.get("_task_stats"), dict):
+                    orig_task.point["_task_stats"] = dict(ct.point["_task_stats"])
+                else:
+                    orig_task.point.pop("_task_stats", None)
+                    _chapter_counts(orig_task.point, ct.result)
+            elif (
+                orig_task.result in {ChapterResult.SUCCESS, ChapterResult.EMPTY}
+                and orig_task.point.get("_unconfirmed")
+                and ct.result == ChapterResult.ERROR
+            ):
+                orig_task.result = ChapterResult.ERROR
+                if ct.point.get("_error"):
+                    orig_task.point["_error"] = ct.point["_error"]
+                if isinstance(ct.point.get("_task_stats"), dict):
+                    orig_task.point["_task_stats"] = dict(ct.point["_task_stats"])
+        else:
+            tasks.append(
+                ChapterTask(
+                    index=len(tasks),
+                    point=ct.point,
+                    result=ct.result,
+                    tries=ct.tries,
+                )
+            )
+
+    if catchup_processor.network_circuit_open and catchup_processor.network_circuit_error:
+        with processor._network_lock:
+            processor._network_circuit_open = True
+            processor._network_circuit_error = catchup_processor.network_circuit_error
+
+    return (
+        catchup_processor.cancelled() or _is_cancelled(cancel_check),
+        catchup_processor.network_circuit_open,
+    )
+
+
 def process_course(
     chaoxing: Chaoxing,
     course: dict[str, Any],
@@ -2090,6 +2320,7 @@ def process_course(
     """Return final chapter outcomes, reusing a supplied chapter snapshot."""
     logger.info("开始学习课程: {}", course["title"])
     validate_jobs(config.get("jobs", 4))
+    catchup_rounds = validate_catchup_rounds(config.get("catchup_rounds", DEFAULT_CATCHUP_ROUNDS))
     if point_list is None:
         point_list = chaoxing.get_course_point(course["courseId"], course["clazzId"], course["cpi"])
     if not isinstance(point_list, dict) or not isinstance(point_list.get("points"), list):
@@ -2097,9 +2328,20 @@ def process_course(
     tasks = [ChapterTask(index=i, point=point) for i, point in enumerate(point_list["points"])]
     processor = JobProcessor(chaoxing, course, tasks, config)
     result = processor.run()
+    catchup_cancelled, catchup_circuit_open = _run_catchup_pass(
+        chaoxing,
+        course,
+        tasks,
+        processor,
+        config,
+        catchup_rounds=catchup_rounds,
+    )
+    is_cancelled = processor.cancelled() or catchup_cancelled or _is_cancelled(config.get("cancel_check"))
+    circuit_open = processor.network_circuit_open or catchup_circuit_open
     settled_reviews: list[dict[str, Any]] = processor.manual_review_entries
-    if not processor.cancelled() and not processor.network_circuit_open and settled_reviews:
+    if not is_cancelled and not circuit_open and settled_reviews:
         settled_reviews = processor.settle_manual_reviews()
+    result = CourseResult(tuple(tasks))
     completion_stat = course_completion_stat_dict(course, result)
     task_store_cfg = config.get("task_store")
     task_id_cfg = config.get("task_id")
@@ -2121,7 +2363,7 @@ def process_course(
         completion_stat["total_chapters"],
         completion_stat["percent"],
     )
-    if processor.network_circuit_open:
+    if circuit_open:
         verification = {
             "status": "unknown",
             "progress": None,
@@ -2222,10 +2464,12 @@ __all__ = [
     "ChapterResult",
     "ChapterTask",
     "CourseResult",
+    "DEFAULT_CATCHUP_ROUNDS",
     "DEFAULT_NETWORK_BACKOFF_SCHEDULE",
     "DEFAULT_NETWORK_BACKOFF_THRESHOLD",
     "DEFAULT_NETWORK_FAILURE_LIMIT",
     "JobProcessor",
+    "MAX_CATCHUP_ROUNDS",
     "MEDIA_JOB_TYPES",
     "MEDIA_LOCK",
     "NETWORK_CIRCUIT_OPEN_MESSAGE",
@@ -2238,5 +2482,6 @@ __all__ = [
     "process_chapter",
     "process_course",
     "process_job",
+    "validate_catchup_rounds",
     "validate_jobs",
 ]

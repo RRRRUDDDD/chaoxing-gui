@@ -187,12 +187,25 @@ class WebAppTests(unittest.TestCase):
     def test_actual_scheduler_retry_exhaustion_propagates_to_api(self):
         self.process.side_effect = REAL_PROCESS_COURSE
         self.chaoxing.get_job_list.side_effect = RuntimeError("job response 503")
-        _, status = self.state(self.start())
+        _, status = self.state(self.start(catchup_rounds=0))
         self.assertEqual(status["status"], "error")
         self.assertEqual(status["stats"]["failed_tasks"], 2)
         self.assertEqual(status["stats"]["failed_chapters"], 1)
         self.assertEqual(self.chaoxing.get_job_list.call_count, 5)
         self.chaoxing.get_course_point.assert_called_once()
+        self.chaoxing.close.assert_called_once_with()
+
+        # With default catchup_rounds=1, one bounded catch-up pass re-fetches chapters once
+        # and makes one extra attempt before returning the final error status.
+        self.chaoxing.reset_mock()
+        self.chaoxing.login.return_value = {"status": True, "msg": "ok"}
+        self.chaoxing.get_course_list.return_value = self.courses
+        self.chaoxing.get_course_point.return_value = deepcopy(self.snapshot)
+        self.chaoxing.get_job_list.side_effect = RuntimeError("job response 503")
+        _, status_catchup = self.state(self.start())
+        self.assertEqual(status_catchup["status"], "error")
+        self.assertEqual(self.chaoxing.get_course_point.call_count, 2)
+        self.assertEqual(self.chaoxing.get_job_list.call_count, 6)
         self.chaoxing.close.assert_called_once_with()
 
     def test_actual_scheduler_distinguishes_empty_and_unopened_skipped(self):

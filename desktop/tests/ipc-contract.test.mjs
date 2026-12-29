@@ -70,10 +70,11 @@ function parseTauriAdapterRoutes(source) {
   );
 
   // 3. Dynamic GET task/logs regexes
-  assert.match(source, /const\s+TASK_GET_RE\s*=\s*new RegExp\(`\^\/task\/\(\$\{TASK_ID\}\)\(\/details\)\?\$`\)/);
-  assert.match(source, /task\[2\]\s*\?\s*'taskDetails'\s*:\s*'taskStatus'/);
+  assert.match(source, /const\s+TASK_GET_RE\s*=\s*new RegExp\(`\^\/task\/\(\$\{TASK_ID\}\)\(\/\(details\|captcha\)\)\?\$`\)/);
+  assert.match(source, /task\[3\]\s*===\s*'details'\s*\?\s*'taskDetails'\s*:\s*task\[3\]\s*===\s*'captcha'\s*\?\s*'taskCaptcha'\s*:\s*'taskStatus'/);
   operations.set('taskStatus', 'GET /api/task/{id}');
   operations.set('taskDetails', 'GET /api/task/{id}/details');
+  operations.set('taskCaptcha', 'GET /api/task/{id}/captcha');
 
   assert.match(source, /const\s+TASK_LOGS_RE\s*=\s*new RegExp\(`\^\/logs\/\(\$\{TASK_ID\}\)\$`\)/);
   assert.match(source, /operation\s*=\s*'taskLogs'/);

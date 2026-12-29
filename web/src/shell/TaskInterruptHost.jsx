@@ -2,9 +2,12 @@ import { Suspense, lazy, useCallback, useEffect, useRef } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { Loader2, Power } from 'lucide-react';
 import { Button } from '../components/ui/Button';
+import { CaptchaModal } from '../components/CaptchaModal';
 import { ShutdownCountdown } from '../components/ShutdownBanner';
 import {
   useTaskStore,
+  selectCaptchaModalOpen,
+  selectCaptchaPrompt,
   selectFaceVerifyOpen,
   selectQuizReviewOpen,
   selectShutdownInfo,
@@ -32,15 +35,25 @@ function RouterNavBridge({ navRef }) {
  * Highest-priority site-wide interrupt host penetrating every route (`/courses`, `/monitor`,
  * `/companion/*`, legacy `/tutor`, `/practice`, `/graph`, `/bank`, `/ai/hub`, `/settings/*`):
  * - `z-[60]`: 60s auto-shutdown countdown MD3 Error Banner + one-click cancel + `shutdown /a` fallback hint
+ * - `z-[56]`: Real MD3 `CaptchaModal` (interactive image captcha fallback with refresh/submit/skip)
  * - `z-[55]`: Real MD3 `FaceVerifyModal` (pure `#FFFFFF` QR quiet zone, `.qr-safe-img`, Blob + long-press)
  * - `z-[50]`: Real MD3 `QuizReviewSheet` (multi-blank split, per-question AI re-answer, minimize/restore)
  */
 export function TaskInterruptHost({
+  renderCaptcha,
   renderFaceVerify,
   renderQuizReview,
 }) {
   const inRouter = useInRouterContext();
   const navRef = useRef(null);
+
+  const captchaPrompt = useTaskStore(selectCaptchaPrompt);
+  const captchaModalOpen = useTaskStore(selectCaptchaModalOpen);
+  const submittingCaptcha = useTaskStore((s) => s.submittingCaptcha);
+  const refreshingCaptcha = useTaskStore((s) => s.refreshingCaptcha);
+  const captchaError = useTaskStore((s) => s.captchaError);
+  const submitCaptchaAction = useTaskStore((s) => s.submitCaptchaAction);
+  const minimizeCaptcha = useTaskStore((s) => s.minimizeCaptcha);
 
   const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
   const faceVerifyOpen = useTaskStore(selectFaceVerifyOpen);
@@ -116,6 +129,37 @@ export function TaskInterruptHost({
             </Button>
           </div>
         </div>
+      )}
+
+      {/* z-[56]: Global Image Captcha Fallback Host */}
+      {captchaModalOpen && captchaPrompt && (
+        typeof renderCaptcha === 'function' ? (
+          <div data-testid="global-captcha-host" className="fixed inset-0 z-[56]">
+            {renderCaptcha({
+              prompt: captchaPrompt,
+              submitting: submittingCaptcha,
+              refreshing: refreshingCaptcha,
+              error: captchaError,
+              onSubmit: (code) => { void submitCaptchaAction({ action: 'submit', code }); },
+              onRefresh: () => { void submitCaptchaAction({ action: 'refresh' }); },
+              onSkip: () => { void submitCaptchaAction({ action: 'skip' }); },
+              onMinimize: minimizeCaptcha,
+            })}
+          </div>
+        ) : (
+          <CaptchaModal
+            key={captchaPrompt.captcha_id || 'captcha'}
+            open
+            prompt={captchaPrompt}
+            submitting={submittingCaptcha}
+            refreshing={refreshingCaptcha}
+            error={captchaError}
+            onSubmit={(code) => { void submitCaptchaAction({ action: 'submit', code }); }}
+            onRefresh={() => { void submitCaptchaAction({ action: 'refresh' }); }}
+            onSkip={() => { void submitCaptchaAction({ action: 'skip' }); }}
+            onMinimize={minimizeCaptcha}
+          />
+        )
       )}
 
       {/* z-[55]: Global Face Verification Host */}

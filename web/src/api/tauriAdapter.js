@@ -10,6 +10,7 @@ const ROUTES = {
   'post /login/qr/status': 'loginQrStatus',
   'post /login/qr/cancel': 'loginQrCancel',
   'post /courses': 'courses',
+  'post /course/statistics': 'courseStatistics',
   'get /config': 'configRead',
   'post /config': 'configWrite',
   'post /start': 'start',
@@ -19,8 +20,8 @@ const ROUTES = {
   'post /ai/rpc': 'aiRpc',
   'post /ai/local-models/scan': 'aiLocalModelsScan',
 };
-const TASK_ACTION_RE = new RegExp(`^/task/(${TASK_ID})/(resume|stop|open-downloads|cancel-shutdown|quiz-review|face-verify)$`);
-const TASK_GET_RE = new RegExp(`^/task/(${TASK_ID})(/details)?$`);
+const TASK_ACTION_RE = new RegExp(`^/task/(${TASK_ID})/(resume|stop|open-downloads|cancel-shutdown|quiz-review|face-verify|captcha)$`);
+const TASK_GET_RE = new RegExp(`^/task/(${TASK_ID})(/(details|captcha))?$`);
 const TASK_LOGS_RE = new RegExp(`^/logs/(${TASK_ID})$`);
 let lastRequestId;
 
@@ -58,6 +59,7 @@ function requestOperation(config) {
         'cancel-shutdown': 'taskCancelShutdown',
         'quiz-review': 'taskQuizReview',
         'face-verify': 'taskFaceVerify',
+        captcha: 'taskCaptchaResolve',
       }[task[2]];
       taskId = task[1];
     }
@@ -65,7 +67,14 @@ function requestOperation(config) {
   if (!operation && method === 'get') {
     const task = path.match(TASK_GET_RE);
     const logs = path.match(TASK_LOGS_RE);
-    if (task) { operation = task[2] ? 'taskDetails' : 'taskStatus'; taskId = task[1]; }
+    if (task) {
+      operation = task[3] === 'details'
+        ? 'taskDetails'
+        : task[3] === 'captcha'
+          ? 'taskCaptcha'
+          : 'taskStatus';
+      taskId = task[1];
+    }
     else if (logs) { operation = 'taskLogs'; taskId = logs[1]; }
   }
   if (!operation || queryParts.length > 1) throw invalidRequest(config);

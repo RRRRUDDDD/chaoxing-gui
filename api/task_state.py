@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from copy import deepcopy  # Defensive isolation for dict snapshots; shallow copy insufficient due to nested mutables + sanitize_errors in-place mutation.
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
+import base64
 import json
 import math
 import os
@@ -23,14 +24,55 @@ from api.privacy import redact, sanitize_errors
 
 TERMINAL_STATES = frozenset({"completed", "error", "partial", "cancelled"})
 MANUAL_REVIEW_STATUSES = frozenset({"pending_confirm", "manual_required", "resolved"})
+CAPTCHA_ACTIONS = frozenset({"submit", "refresh", "skip"})
+
+
+def _format_captcha_data_url(image_data, mime_type: str = "image/png") -> tuple[str, str]:
+    """Normalize raw bytes, base64 string, or data URL into `(data_url, mime_type)`."""
+    effective_mime = str(mime_type or "image/png").split(";", 1)[0].strip() or "image/png"
+    if isinstance(image_data, (bytes, bytearray)):
+        if not image_data:
+            return "", effective_mime
+        encoded = base64.b64encode(bytes(image_data)).decode("ascii")
+        return f"data:{effective_mime};base64,{encoded}", effective_mime
+    if not isinstance(image_data, str):
+        return "", effective_mime
+    raw = image_data.strip()
+    if not raw:
+        return "", effective_mime
+    if raw.startswith("data:"):
+        header = raw.split(",", 1)[0]
+        if header.startswith("data:") and ";" in header:
+            parsed_mime = header[5:].split(";", 1)[0].strip()
+            if parsed_mime:
+                effective_mime = parsed_mime
+        return raw, effective_mime
+    return f"data:{effective_mime};base64,{raw}", effective_mime
 RESUME_FIELDS = frozenset({
     "course_list", "jobs", "speed", "retry_interval", "notopen_action",
     "tiku_config", "notification_config",
 })
-OPTIONAL_RESUME_FIELDS = frozenset({"include_homework", "parallel_media"})
+OPTIONAL_RESUME_FIELDS = frozenset({"include_homework", "parallel_media", "catchup_rounds"})
 # Records written before OCR / standalone force_video_time removal still carry these keys.
 LEGACY_RESUME_FIELDS = RESUME_FIELDS | {"ocr_config", "force_video_time"}
 TOOL_RESUME_FIELDS = frozenset({"task_type", "course_list", "tool_options"})
+_DEFAULT_CATCHUP_ROUNDS = 1
+_MAX_CATCHUP_ROUNDS = 1
+
+
+def _normalize_catchup_rounds(value) -> int:
+    """Validate and normalize `catchup_rounds` matching `study_runner.validate_catchup_rounds`."""
+    if value is None:
+        return _DEFAULT_CATCHUP_ROUNDS
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("补漏轮数必须为非负整数")
+    try:
+        rounds = int(value.strip()) if isinstance(value, str) else int(value)
+    except ValueError as exc:
+        raise ValueError("补漏轮数必须为非负整数") from exc
+    if rounds < 0:
+        raise ValueError("补漏轮数必须为非负整数")
+    return min(rounds, _MAX_CATCHUP_ROUNDS)
 
 
 def manual_review_key(
@@ -148,6 +190,11 @@ class _Task:
     face_event: threading.Event = field(default_factory=threading.Event)
     face_action: str | None = None
     active_face_verify_id: str | None = None
+    # Runtime-only image captcha synchronization (never persisted).
+    captcha_lock: threading.Lock = field(default_factory=threading.Lock)
+    captcha_event: threading.Event = field(default_factory=threading.Event)
+    captcha_action: dict | None = None
+    active_captcha_id: str | None = None
     # Monotonic per-task write sequence for lock-free disk serialization ordering.
     write_seq: int = 0
 
@@ -263,13 +310,17 @@ class TaskStore:
         if "ocr_config" in config and (set(config) - {"ocr_config"}) >= RESUME_FIELDS:
             config = {key: value for key, value in config.items() if key != "ocr_config"}
         is_study_resume = RESUME_FIELDS <= set(config) <= (RESUME_FIELDS | OPTIONAL_RESUME_FIELDS)
-        if not is_study_resume:
-            if (set(config) != TOOL_RESUME_FIELDS
-                    or not isinstance(config.get("task_type"), str)
-                    or config["task_type"] not in {"catalog", "visits", "video_time", "read_time", "download", "homework_list", "homework"}
-                    or not isinstance(config.get("course_list"), list)
-                    or not isinstance(config.get("tool_options"), dict)):
-                raise ValueError("恢复配置必须仅包含学习参数")
+        if is_study_resume:
+            normalized = deepcopy(config)
+            if "catchup_rounds" in normalized:
+                normalized["catchup_rounds"] = _normalize_catchup_rounds(normalized["catchup_rounds"])
+            return normalized
+        if (set(config) != TOOL_RESUME_FIELDS
+                or not isinstance(config.get("task_type"), str)
+                or config["task_type"] not in {"catalog", "visits", "video_time", "read_time", "download", "homework_list", "homework"}
+                or not isinstance(config.get("course_list"), list)
+                or not isinstance(config.get("tool_options"), dict)):
+            raise ValueError("恢复配置必须仅包含学习参数")
         return deepcopy(config)
 
     def checkpoint(self, task_id: str) -> None:
@@ -312,9 +363,14 @@ class TaskStore:
             task.face_event.clear()
             task.face_action = None
             task.active_face_verify_id = None
+            task.captcha_event.clear()
+            task.captcha_action = None
+            task.active_captcha_id = None
             task.status = deepcopy(status)
             task.status.update(status="running", start_time=self._wall_time())
+            task.status.pop("captcha_prompt", None)
             task.details = deepcopy(details)
+            task.details.pop("captcha_prompt", None)
             completion_stats = _normalize_completion_stats_list(
                 task.status.get("completion_stats")
                 if "completion_stats" in task.status
@@ -398,6 +454,14 @@ class TaskStore:
             task.active_face_verify_id = None
             task.face_action = "cancel"
             task.face_event.set()
+            task.status.pop("captcha_prompt", None)
+            task.details.pop("captcha_prompt", None)
+            task.active_captcha_id = None
+            pending_captcha = task.captcha_action
+            if isinstance(pending_captcha, dict) and isinstance(pending_captcha.get("done_event"), threading.Event):
+                pending_captcha["done_event"].set()
+            task.captcha_action = {"action": "cancelled"}
+            task.captcha_event.set()
             if task.status["status"] == "interrupted":
                 pending_write = self._finish_locked(task_id, task, "cancelled")
                 recovery_msg = "任务已结束，但保存结果失败；重新打开时可能需要再次核对学习进度"
@@ -698,6 +762,278 @@ class TaskStore:
                 "action": action,
             }
 
+    def get_captcha_prompt(self, task_id: str) -> dict | None:
+        """Return the active interactive captcha prompt for a task, or None."""
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            raw_prompt = task.status.get("captcha_prompt")
+            prompt = deepcopy(raw_prompt) if isinstance(raw_prompt, dict) else None
+        if prompt is not None:
+            sanitize_errors(prompt)
+        return prompt
+
+    def request_captcha(
+        self,
+        task_id: str,
+        *,
+        image_base64: str,
+        mime_type: str = "image/png",
+        reason: str = "",
+        course_title: str = "",
+        chapter_title: str = "",
+        attempt: int = 1,
+        max_attempts: int = 3,
+        timeout_seconds: float = 180.0,
+        refresh_image_cb=None,
+        cancel_check=None,
+        wait_step: float = 0.1,
+    ) -> dict:
+        """Suspend the calling worker while awaiting manual captcha input, refresh, skip, timeout, or cancel."""
+        if not math.isfinite(timeout_seconds):
+            raise ValueError("timeout_seconds must be finite")
+        if not math.isfinite(wait_step) or wait_step <= 0:
+            raise ValueError("wait_step must be positive and finite")
+
+        def _is_cancelled() -> bool:
+            if cancel_check is not None:
+                try:
+                    if cancel_check():
+                        return True
+                except Exception:
+                    return True
+            return self.is_cancelled(task_id)
+
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            if task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                return {"action": "cancelled", "captcha_id": ""}
+            captcha_lock = task.captcha_lock
+
+        if _is_cancelled():
+            return {"action": "cancelled", "captcha_id": ""}
+
+        deadline = self._clock() + float(timeout_seconds)
+        acquired = False
+        while not acquired:
+            if _is_cancelled():
+                return {"action": "cancelled", "captcha_id": ""}
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return {"action": "timeout", "captcha_id": ""}
+            acquired = captcha_lock.acquire(timeout=min(wait_step, remaining))
+
+        captcha_id = uuid4().hex[:12]
+        image_data_url, effective_mime = _format_captcha_data_url(image_base64, mime_type)
+
+        try:
+            with self._lock:
+                self._cleanup_locked()
+                task = self._tasks.get(task_id)
+                if task is None or task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                    return {"action": "cancelled", "captcha_id": captcha_id}
+                if _is_cancelled():
+                    return {"action": "cancelled", "captcha_id": captcha_id}
+                created_at = self._wall_time()
+                prompt = {
+                    "captcha_id": captcha_id,
+                    "image_data_url": image_data_url,
+                    "mime_type": effective_mime,
+                    "reason": redact(str(reason or "")),
+                    "course_title": str(course_title or ""),
+                    "chapter_title": str(chapter_title or ""),
+                    "attempt": max(1, int(attempt or 1)),
+                    "max_attempts": max(1, int(max_attempts or 1)),
+                    "created_at": created_at,
+                    "expires_at": created_at + max(0.0, float(timeout_seconds)),
+                    "status": "waiting",
+                    "refresh_count": 0,
+                }
+                sanitize_errors(prompt)
+                task.active_captcha_id = captcha_id
+                task.captcha_action = None
+                task.captcha_event.clear()
+                task.status["captcha_prompt"] = deepcopy(prompt)
+                task.details["captcha_prompt"] = deepcopy(prompt)
+                captcha_event = task.captcha_event
+
+            while True:
+                if _is_cancelled():
+                    return {"action": "cancelled", "captcha_id": captcha_id}
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    return {"action": "timeout", "captcha_id": captcha_id}
+
+                woken = captcha_event.wait(timeout=min(wait_step, remaining))
+                if not woken:
+                    continue
+
+                with self._lock:
+                    task = self._tasks.get(task_id)
+                    if task is None or task.cancel.is_set() or task.status.get("status") in TERMINAL_STATES:
+                        pending_action = task.captcha_action if task is not None else None
+                        if isinstance(pending_action, dict) and isinstance(pending_action.get("done_event"), threading.Event):
+                            pending_action["done_event"].set()
+                        return {"action": "cancelled", "captcha_id": captcha_id}
+                    pending_action = task.captcha_action
+                    task.captcha_action = None
+                    task.captcha_event.clear()
+
+                if not isinstance(pending_action, dict):
+                    continue
+
+                action = str(pending_action.get("action") or "").strip().lower()
+                if action == "submit":
+                    return {
+                        "action": "submit",
+                        "code": str(pending_action.get("code") or ""),
+                        "captcha_id": captcha_id,
+                    }
+                if action == "skip":
+                    return {"action": "skip", "captcha_id": captcha_id}
+                if action in {"cancel", "cancelled"}:
+                    return {"action": "cancelled", "captcha_id": captcha_id}
+                if action == "refresh":
+                    done_event = pending_action.get("done_event")
+                    result_box = pending_action.get("result")
+                    refreshed = False
+                    new_data_url = ""
+                    new_mime = effective_mime
+                    if callable(refresh_image_cb):
+                        try:
+                            refreshed_payload = refresh_image_cb()
+                        except Exception as exc:
+                            logger.warning("刷新验证码图片失败: {}", redact(str(exc)))
+                            refreshed_payload = None
+                        if isinstance(refreshed_payload, tuple) and len(refreshed_payload) == 2:
+                            new_data_url, new_mime = _format_captcha_data_url(
+                                refreshed_payload[0],
+                                refreshed_payload[1] or effective_mime,
+                            )
+                        elif isinstance(refreshed_payload, dict):
+                            raw_img = refreshed_payload.get("image_data_url") or refreshed_payload.get("image_base64") or ""
+                            raw_mime = refreshed_payload.get("mime_type") or effective_mime
+                            new_data_url, new_mime = _format_captcha_data_url(raw_img, raw_mime)
+                        elif refreshed_payload is not None:
+                            new_data_url, new_mime = _format_captcha_data_url(refreshed_payload, effective_mime)
+                        refreshed = bool(new_data_url)
+
+                    updated_prompt = None
+                    with self._lock:
+                        task = self._tasks.get(task_id)
+                        if task is not None and task.active_captcha_id == captcha_id:
+                            cur = task.status.get("captcha_prompt")
+                            if isinstance(cur, dict):
+                                if refreshed:
+                                    effective_mime = new_mime
+                                    cur["image_data_url"] = new_data_url
+                                    cur["mime_type"] = new_mime
+                                    cur["refresh_count"] = int(cur.get("refresh_count") or 0) + 1
+                                    cur["updated_at"] = self._wall_time()
+                                task.details["captcha_prompt"] = deepcopy(cur)
+                                updated_prompt = deepcopy(cur)
+
+                    if isinstance(result_box, dict):
+                        result_box["refreshed"] = refreshed
+                        result_box["captcha_prompt"] = updated_prompt
+                    if isinstance(done_event, threading.Event):
+                        done_event.set()
+        finally:
+            with self._lock:
+                task = self._tasks.get(task_id)
+                if task is not None and task.active_captcha_id == captcha_id:
+                    pending_action = task.captcha_action
+                    if isinstance(pending_action, dict) and isinstance(pending_action.get("done_event"), threading.Event):
+                        pending_action["done_event"].set()
+                    task.status.pop("captcha_prompt", None)
+                    task.details.pop("captcha_prompt", None)
+                    task.active_captcha_id = None
+                    task.captcha_action = None
+            captcha_lock.release()
+
+    def resolve_captcha(
+        self,
+        task_id: str,
+        username: str,
+        action: str,
+        *,
+        code: str | None = "",
+        captcha_id: str | None = "",
+    ) -> dict:
+        """Deliver a user's captcha action (`submit`, `refresh`, or `skip`) to the waiting worker."""
+        normalized_action = str(action or "").strip().lower()
+        cleaned_code = "" if code is None else str(code).strip()
+        expected_id = "" if captcha_id is None else str(captcha_id).strip()
+
+        done_event = None
+        result_box = None
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None or task.account != username:
+                raise TaskNotFound(task_id)
+            if normalized_action not in CAPTCHA_ACTIONS:
+                raise ValueError("不支持的验证码操作，仅支持 submit / refresh / skip")
+            if normalized_action == "submit" and not cleaned_code:
+                raise ValueError("请输入验证码")
+            if task.status.get("status") in TERMINAL_STATES:
+                raise ValueError("任务已结束，无法处理验证码")
+            pending = task.status.get("captcha_prompt")
+            if not isinstance(pending, dict) or not task.active_captcha_id:
+                raise ValueError("当前任务没有待处理的验证码")
+            if expected_id and expected_id != task.active_captcha_id:
+                raise ValueError("验证码请求已过期，请刷新后重试")
+
+            current_id = task.active_captcha_id
+            prev_action = task.captcha_action
+            if isinstance(prev_action, dict) and isinstance(prev_action.get("done_event"), threading.Event):
+                prev_action["done_event"].set()
+            if normalized_action == "refresh":
+                done_event = threading.Event()
+                result_box = {}
+                task.captcha_action = {
+                    "action": "refresh",
+                    "done_event": done_event,
+                    "result": result_box,
+                }
+                task.captcha_event.set()
+            else:
+                task.captcha_action = {
+                    "action": normalized_action,
+                    **({"code": cleaned_code} if normalized_action == "submit" else {}),
+                }
+                task.status.pop("captcha_prompt", None)
+                task.details.pop("captcha_prompt", None)
+                task.captcha_event.set()
+                return {
+                    "task_id": task_id,
+                    "captcha_id": current_id,
+                    "action": normalized_action,
+                }
+
+        # Wait outside self._lock for the worker thread to fetch and store the refreshed image.
+        done_event.wait(timeout=10.0)
+        prompt_snap = result_box.get("captcha_prompt") if isinstance(result_box, dict) else None
+        if prompt_snap is None:
+            try:
+                prompt_snap = self.get_captcha_prompt(task_id)
+            except TaskNotFound:
+                prompt_snap = None
+        elif isinstance(prompt_snap, dict):
+            sanitize_errors(prompt_snap)
+        return {
+            "task_id": task_id,
+            "captcha_id": current_id,
+            "action": "refresh",
+            "refreshed": bool(result_box.get("refreshed")) if isinstance(result_box, dict) else False,
+            "captcha_prompt": prompt_snap,
+        }
+
     def _start_cleaner_locked(self):
         if self._cleanup_interval is None or self._cleaner is not None:
             return
@@ -725,6 +1061,8 @@ class TaskStore:
             status.update(status=state, end_time=self._wall_time())
             status.pop("pending_quiz_review", None)
             status.pop("pending_face_verify", None)
+            status.pop("captcha_prompt", None)
+            details.pop("captcha_prompt", None)
             details["active_jobs"] = {}
         expires_at = None
         if state in TERMINAL_STATES:
@@ -739,6 +1077,8 @@ class TaskStore:
             status["status"] = "interrupted"
             status.pop("pending_quiz_review", None)
             status.pop("pending_face_verify", None)
+            status.pop("captcha_prompt", None)
+            details.pop("captcha_prompt", None)
             details["active_jobs"] = {}
         sequence, logs = record["sequence"], record["logs"]
         if type(sequence) is not int or sequence < 0 or not isinstance(logs, list):
@@ -971,6 +1311,7 @@ class TaskStore:
             snapshot = deepcopy(task.status)
         snapshot.setdefault("completion_stats", [])
         snapshot.setdefault("manual_review_tasks", [])
+        snapshot.setdefault("captcha_prompt", None)
         sanitize_errors(snapshot)
         return snapshot
 
@@ -983,11 +1324,12 @@ class TaskStore:
             snapshot = deepcopy(task.details)
         snapshot.setdefault("completion_stats", [])
         snapshot.setdefault("manual_review_tasks", [])
+        snapshot.setdefault("captcha_prompt", None)
         sanitize_errors(snapshot)
         return snapshot
 
     def get_snapshot(self, task_id: str) -> dict:
-        """Return an atomic combined snapshot of status, details, completion_stats, and manual_review_tasks."""
+        """Return an atomic combined snapshot of status, details, completion_stats, manual_review_tasks, and captcha_prompt."""
         with self._lock:
             self._cleanup_locked()
             task = self._tasks.get(task_id)
@@ -997,8 +1339,10 @@ class TaskStore:
             details_snap = deepcopy(task.details)
         status_snap.setdefault("completion_stats", [])
         status_snap.setdefault("manual_review_tasks", [])
+        status_snap.setdefault("captcha_prompt", None)
         details_snap.setdefault("completion_stats", deepcopy(status_snap["completion_stats"]))
         details_snap.setdefault("manual_review_tasks", deepcopy(status_snap["manual_review_tasks"]))
+        details_snap.setdefault("captcha_prompt", deepcopy(status_snap["captcha_prompt"]))
         sanitize_errors(status_snap)
         sanitize_errors(details_snap)
         return {
@@ -1006,6 +1350,7 @@ class TaskStore:
             "details": details_snap,
             "completion_stats": deepcopy(status_snap["completion_stats"]),
             "manual_review_tasks": deepcopy(status_snap["manual_review_tasks"]),
+            "captcha_prompt": deepcopy(status_snap["captcha_prompt"]),
         }
 
     def set_completion_stats(self, task_id: str, stats: list[dict]) -> list[dict]:
@@ -1172,6 +1517,14 @@ class TaskStore:
         task.active_face_verify_id = None
         task.face_action = "cancel"
         task.face_event.set()
+        task.status.pop("captcha_prompt", None)
+        task.details.pop("captcha_prompt", None)
+        task.active_captcha_id = None
+        pending_captcha = task.captcha_action
+        if isinstance(pending_captcha, dict) and isinstance(pending_captcha.get("done_event"), threading.Event):
+            pending_captcha["done_event"].set()
+        task.captcha_action = {"action": "cancelled"}
+        task.captcha_event.set()
         if error is not None:
             task.status["error"] = redact(error)
         task.details["active_jobs"] = {}

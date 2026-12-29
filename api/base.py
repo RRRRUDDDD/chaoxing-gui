@@ -411,6 +411,7 @@ class Chaoxing:
         self.cipher = AESCipher()
         self.tiku = tiku
         self.kwargs = kwargs
+        self.captcha_handler = kwargs.get("captcha_handler")
         self.session_manager = SessionManager(account.username if account else None)
         self._closed = False
         self._root_course_list_html = None
@@ -422,6 +423,9 @@ class Chaoxing:
         self._captcha_passed = False
 
     CAPTCHA_ATTEMPTS = 3
+    DEFAULT_REPORT_TIME_INTERVAL = 60
+    MIN_REPORT_TIME_INTERVAL = 1
+    MAX_REPORT_TIME_INTERVAL = 300
 
     def solve_captcha(self, cancel_check=None) -> bool:
         """Pass the platform's verification page once for all worker threads.
@@ -431,7 +435,9 @@ class Chaoxing:
         """
         if _is_cancelled(cancel_check):
             return False
-        if not CAPTCHA_PROTOCOL_VERIFIED:
+        manual_handler = self.captcha_handler if callable(self.captcha_handler) else self.kwargs.get("captcha_handler")
+        has_manual_handler = callable(manual_handler)
+        if not CAPTCHA_PROTOCOL_VERIFIED and not has_manual_handler:
             logger.warning("验证码自动处理尚待真实样本验证，请在浏览器中手动完成验证")
             return False
         seen = self._captcha_generation
@@ -448,18 +454,34 @@ class Chaoxing:
             passed = False
             try:
                 solver = CxCaptcha(self.session_manager, self.account.username if self.account else None)
-                for attempt in range(1, self.CAPTCHA_ATTEMPTS + 1):
-                    if _is_cancelled(cancel_check):
-                        break
+                attempt_with_fallback = getattr(solver, "attempt_with_fallback", None)
+                if has_manual_handler and callable(attempt_with_fallback):
                     try:
-                        passed = solver.attempt(cancel_check=lambda: _is_cancelled(cancel_check))
+                        passed = bool(
+                            attempt_with_fallback(
+                                manual_handler=manual_handler,
+                                max_ocr_attempts=self.CAPTCHA_ATTEMPTS,
+                                cancel_check=lambda: _is_cancelled(cancel_check),
+                            )
+                        )
                     except Exception as exc:
-                        logger.warning("验证码第 {} 次识别失败: {}", attempt, exc)
+                        logger.warning("验证码交互式处理失败: {}", redact(exc))
+                        passed = False
                     if passed:
-                        logger.info("验证码已自动通过")
-                        break
-                    if attempt < self.CAPTCHA_ATTEMPTS and _wait_for_cancel(1, cancel_check):
-                        break
+                        logger.info("验证码已通过")
+                elif CAPTCHA_PROTOCOL_VERIFIED:
+                    for attempt in range(1, self.CAPTCHA_ATTEMPTS + 1):
+                        if _is_cancelled(cancel_check):
+                            break
+                        try:
+                            passed = solver.attempt(cancel_check=lambda: _is_cancelled(cancel_check))
+                        except Exception as exc:
+                            logger.warning("验证码第 {} 次识别失败: {}", attempt, exc)
+                        if passed:
+                            logger.info("验证码已自动通过")
+                            break
+                        if attempt < self.CAPTCHA_ATTEMPTS and _wait_for_cancel(1, cancel_check):
+                            break
                 if not passed and not _is_cancelled(cancel_check):
                     logger.error("验证码自动识别失败，请在浏览器中打开学习通手动完成验证后重试")
             finally:
@@ -1226,8 +1248,18 @@ class Chaoxing:
         logger.error("视频结束点确认仍未通过 (isPassed=false)，终止当前任务防止死循环与验证码拦截: {}", name)
         return StudyResult.ERROR
 
-    def _get_video_wait_time(self) -> int:
-        return int(random.uniform(30, 90))
+    @classmethod
+    def _parse_report_time_interval(cls, job_info: Optional[dict] = None, default: Optional[int] = None) -> int:
+        fallback = cls.DEFAULT_REPORT_TIME_INTERVAL if default is None else int(default)
+        if not isinstance(job_info, dict) or "reportTimeInterval" not in job_info:
+            return fallback
+        parsed = cls._parse_int_field(job_info.get("reportTimeInterval"))
+        if parsed is None or parsed <= 0:
+            return fallback
+        return max(cls.MIN_REPORT_TIME_INTERVAL, min(cls.MAX_REPORT_TIME_INTERVAL, parsed))
+
+    def _get_video_wait_time(self, job_info: Optional[dict] = None) -> int:
+        return self._parse_report_time_interval(job_info, default=self.DEFAULT_REPORT_TIME_INTERVAL)
 
     def study_video(
         self,
@@ -1277,7 +1309,7 @@ class Chaoxing:
             )
         last_log_time = None
         last_iter = time.time()
-        wait_time = self._get_video_wait_time()
+        wait_time = self._get_video_wait_time(_job_info)
 
         logger.info(f"开始任务: {_job['name']}, 总时长: {duration}s, 已进行: {play_time}s")
 
@@ -1358,7 +1390,7 @@ class Chaoxing:
                     elif not passed and state != 200:
                         return StudyResult.ERROR
 
-                    wait_time = self._get_video_wait_time()
+                    wait_time = self._get_video_wait_time(_job_info)
                     last_log_time = play_time
                     if passed:
                         break

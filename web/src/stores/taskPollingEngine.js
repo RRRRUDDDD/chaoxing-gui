@@ -53,6 +53,24 @@ export function normalizeManualReviewTasks(raw) {
     }));
 }
 
+export function isSameCaptchaPrompt(prev, next) {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return (
+    prev.captcha_id === next.captcha_id
+    && prev.image_data_url === next.image_data_url
+    && prev.mime_type === next.mime_type
+    && prev.reason === next.reason
+    && prev.course_title === next.course_title
+    && prev.chapter_title === next.chapter_title
+    && prev.attempt === next.attempt
+    && prev.max_attempts === next.max_attempts
+    && prev.expires_at === next.expires_at
+    && prev.status === next.status
+    && prev.refresh_count === next.refresh_count
+  );
+}
+
 export function createTaskRuntime() {
   return {
     generation: 0,
@@ -71,6 +89,7 @@ export function createTaskRuntime() {
       cancelShutdown: null,
       faceVerify: null,
       quizReview: null,
+      captcha: null,
     },
     starting: false,
   };
@@ -179,6 +198,8 @@ export function createPollingEngine({ runtime, get, patchState }) {
       cancelShutdownError: '',
       minimizedFaceVerifyId: null,
       minimizedQuizReviewId: null,
+      minimizedCaptchaId: null,
+      captchaError: '',
       recentTasks: currentId
         ? upsertRecentTask(state.recentTasks, { taskId: currentId, status: 'missing' })
         : state.recentTasks,
@@ -232,6 +253,9 @@ export function createPollingEngine({ runtime, get, patchState }) {
         }
         if (isSameQuizReview(state.pendingQuizReview, stableStatusData.pending_quiz_review)) {
           stableStatusData.pending_quiz_review = state.pendingQuizReview;
+        }
+        if (isSameCaptchaPrompt(state.captchaPrompt, stableStatusData.captcha_prompt)) {
+          stableStatusData.captcha_prompt = state.captchaPrompt;
         }
         return {
           status: nextStatus,
@@ -287,6 +311,10 @@ export function createPollingEngine({ runtime, get, patchState }) {
           const detailManualReviews = rawDetails && typeof rawDetails === 'object'
             ? normalizeManualReviewTasks(rawDetails.manual_review_tasks)
             : null;
+          const detailCaptchaPrompt = rawDetails && typeof rawDetails === 'object'
+            && Object.prototype.hasOwnProperty.call(rawDetails, 'captcha_prompt')
+            ? (rawDetails.captcha_prompt || null)
+            : undefined;
           const nextDetails = (detailCompletionStats !== null || detailManualReviews !== null)
             ? {
               ...rawDetails,
@@ -295,14 +323,20 @@ export function createPollingEngine({ runtime, get, patchState }) {
             }
             : rawDetails;
           patchState((state) => {
+            const shouldSyncCaptcha = (
+              detailCaptchaPrompt !== undefined
+              && state.taskData
+              && !Object.prototype.hasOwnProperty.call(state.taskData, 'captcha_prompt')
+            );
             const nextTaskData = (
               state.taskData
-              && (detailCompletionStats !== null || detailManualReviews !== null)
+              && (detailCompletionStats !== null || detailManualReviews !== null || shouldSyncCaptcha)
             )
               ? {
                 ...state.taskData,
                 ...(detailCompletionStats !== null ? { completion_stats: detailCompletionStats } : {}),
                 ...(detailManualReviews !== null ? { manual_review_tasks: detailManualReviews } : {}),
+                ...(shouldSyncCaptcha ? { captcha_prompt: detailCaptchaPrompt } : {}),
               }
               : state.taskData;
             return {
