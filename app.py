@@ -40,7 +40,8 @@ from api.agent_bridge import ChaoxingAgentBridge
 from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
 from api.answer import CacheDAO, Tiku
 from api.base import Account, Chaoxing, CookieSessionExpiredError
-from api.cookies import classify_request_error
+from api.config import decrypt_config_mapping, prepare_config_mapping_for_disk
+from api.cookies import classify_request_error, cookie_lock, count_cookie_encryption_states
 from api.course_tools import CourseTools
 from api.exceptions import InputFormatError, LoginError
 from api.logger import logger
@@ -48,6 +49,13 @@ from api.notification import Notification
 from api.paths import data_dir
 from api.privacy import build_diagnostic_report, redact, register_config
 from api.qr_login import QrLoginError, QrLoginManager
+from api.secrets_store import (
+    SecretDecryptionError,
+    SecretEncryptionError,
+    get_encryption_backend_info,
+    is_encryption_enabled_in_dir,
+    migrate_local_secrets,
+)
 from api.shutdown import shutdown_manager
 from api.task_state import TaskAlreadyRunning, TaskNotFound, TaskStore
 
@@ -64,6 +72,8 @@ HOST = "127.0.0.1"
 # 桌面宿主指定数据目录；独立 exe 写到程序旁，开发模式写到脚本目录。
 DATA_DIR = data_dir()
 CONFIG_FILE = os.path.join(DATA_DIR, "web_config.json")
+_DEFAULT_DATA_DIR = DATA_DIR
+_DEFAULT_CONFIG_FILE = CONFIG_FILE
 
 config_lock = threading.RLock()
 task_store = TaskStore(cleanup_interval=60, state_file=os.path.join(DATA_DIR, "study_tasks.json"))
@@ -73,15 +83,27 @@ atexit.register(qr_login_manager.close_all)
 atexit.register(shutdown_ai_runtime)
 
 
+def _resolve_security_paths() -> tuple[str, str, str]:
+    """Resolve effective (data_dir, web_config_path, config_ini_path), honoring test patches."""
+    base_dir = DATA_DIR
+    web_cfg = CONFIG_FILE
+    if DATA_DIR != _DEFAULT_DATA_DIR and CONFIG_FILE == _DEFAULT_CONFIG_FILE:
+        web_cfg = os.path.join(base_dir, "web_config.json")
+    ini_cfg = os.path.join(base_dir, "config.ini")
+    return base_dir, web_cfg, ini_cfg
+
+
 def load_web_config() -> Dict:
-    """Read a complete configuration snapshot."""
+    """Read a complete configuration snapshot, transparently decrypting any ``enc:v1:`` values."""
     with config_lock:
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
                 data = json.load(config_file)
                 if isinstance(data, dict):
-                    register_config(data)
-                    return data
+                    cfg_dir = os.path.dirname(CONFIG_FILE) or DATA_DIR
+                    decrypted = decrypt_config_mapping(data, data_dir_path=cfg_dir)
+                    register_config(decrypted)
+                    return decrypted
                 return {}
         except FileNotFoundError:
             return {}
@@ -98,9 +120,26 @@ def save_web_config(data: Dict) -> bool:
             parent = os.path.dirname(CONFIG_FILE)
             if parent:
                 os.makedirs(parent, exist_ok=True)
+            cfg_dir = parent or DATA_DIR
+            security_block = data.get("security") if isinstance(data, dict) else None
+            if isinstance(security_block, dict) and isinstance(security_block.get("encrypt_secrets"), bool):
+                encrypt_enabled = security_block["encrypt_secrets"]
+            else:
+                encrypt_enabled = is_encryption_enabled_in_dir(
+                    data_dir_path=cfg_dir,
+                    web_config_path=CONFIG_FILE,
+                    config_ini_path=os.path.join(cfg_dir, "config.ini"),
+                )
+            payload_to_write = prepare_config_mapping_for_disk(
+                data,
+                enabled=encrypt_enabled,
+                data_dir_path=cfg_dir,
+            )
             tmp_path = CONFIG_FILE + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as config_file:
-                json.dump(data, config_file, ensure_ascii=False, indent=2)
+                json.dump(payload_to_write, config_file, ensure_ascii=False, indent=2)
+                config_file.flush()
+                os.fsync(config_file.fileno())
             os.replace(tmp_path, CONFIG_FILE)
             return True
         except Exception as exc:
@@ -664,6 +703,72 @@ def create_app(
             return jsonify({"status": True, **task_store.read_logs(task_id, after)})
         except KeyError:
             return jsonify({"status": False, "msg": "任务日志不存在或已过期"}), 404
+
+    @flask_app.route("/api/security/encryption", methods=["GET", "POST"])
+    def security_encryption():
+        """Inspect or toggle opt-in local credential & cookie encryption (enc:v1:)."""
+        base_dir, web_cfg, ini_cfg = _resolve_security_paths()
+        if request.method == "GET":
+            with config_lock, cookie_lock:
+                info = get_encryption_backend_info(data_dir_path=base_dir)
+                enabled = is_encryption_enabled_in_dir(
+                    data_dir_path=base_dir,
+                    web_config_path=web_cfg,
+                    config_ini_path=ini_cfg,
+                )
+                encrypted_cookies, plaintext_cookies = count_cookie_encryption_states(
+                    data_dir_path=base_dir
+                )
+            return jsonify({
+                "status": True,
+                "data": {
+                    "enabled": enabled,
+                    "backend": info["backend"],
+                    "available": info["available"],
+                    "encrypted_cookies": encrypted_cookies,
+                    "plaintext_cookies": plaintext_cookies,
+                },
+            })
+
+        try:
+            body = _json_body()
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            return jsonify({"status": False, "msg": "enabled 必须为布尔值"}), 400
+
+        with config_lock, cookie_lock:
+            info = get_encryption_backend_info(data_dir_path=base_dir)
+            if enabled and not info.get("available"):
+                return jsonify({"status": False, "msg": "当前环境不支持本地凭据加密后端"}), 503
+            try:
+                counts = migrate_local_secrets(
+                    enabled=enabled,
+                    data_dir_path=base_dir,
+                    web_config_path=web_cfg,
+                    config_ini_path=ini_cfg,
+                )
+            except SecretDecryptionError as exc:
+                logger.warning("解密迁移本地凭据失败: {}", redact(exc))
+                return jsonify({"status": False, "msg": redact(exc)}), 422
+            except (SecretEncryptionError, OSError, ValueError) as exc:
+                logger.error("切换本地凭据加密失败: {}", redact(exc))
+                return jsonify({"status": False, "msg": redact(exc)}), 500
+
+        return jsonify({
+            "status": True,
+            "data": {
+                "enabled": enabled,
+                "backend": info["backend"],
+                "available": info["available"],
+                "migrated_config_fields": counts["migrated_config_fields"],
+                "migrated_cookie_files": counts["migrated_cookie_files"],
+                "restored_config_fields": counts["restored_config_fields"],
+                "restored_cookie_files": counts["restored_cookie_files"],
+            },
+        })
 
     @flask_app.route("/api/diagnostics/report", methods=["GET"])
     def diagnostics_report():

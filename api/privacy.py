@@ -12,6 +12,13 @@ import threading
 from typing import Any
 from urllib.parse import urlsplit
 
+from api.secrets_store import (
+    ENC_TOKEN_RE as _ENC_SECRET_RE,
+    SecretDecryptionError,
+    decrypt_secret,
+    is_encrypted,
+)
+
 _SECRETS_LIMIT = 512
 _ACCOUNT_SECRETS_LIMIT = 64
 # 分池真 LRU（OrderedDict）：长期账号凭据与短期动态令牌隔离，
@@ -152,11 +159,20 @@ def _get_sorted_secrets() -> tuple[str, ...]:
         return _rebuild_sorted_cache_locked()
 
 
-def register_secret(value, *, persistent: bool = False):
+def _try_decrypt_secret(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not is_encrypted(text):
+        return value
+    try:
+        return decrypt_secret(text)
+    except SecretDecryptionError:
+        return value
+
+
+def _store_secret_text(text: str, *, persistent: bool) -> None:
     global _secrets_version
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return
-    text = str(value).strip()
     if len(text) < 4 or text.lower() in _PLACEHOLDER_SECRETS:
         return
     with _lock:
@@ -166,6 +182,23 @@ def register_secret(value, *, persistent: bool = False):
             _pool_put_lru(_secrets, text, _SECRETS_LIMIT)
         _secrets_version += 1
         _rebuild_sorted_cache_locked()
+
+
+def register_secret(value, *, persistent: bool = False):
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return
+    text = str(value).strip()
+    if not text:
+        return
+    if is_encrypted(text):
+        _store_secret_text(text, persistent=persistent)
+        decrypted = _try_decrypt_secret(text)
+        if isinstance(decrypted, str):
+            decrypted_text = decrypted.strip()
+            if decrypted_text and decrypted_text != text:
+                _store_secret_text(decrypted_text, persistent=persistent)
+        return
+    _store_secret_text(text, persistent=persistent)
 
 
 def clear_secrets() -> None:
@@ -203,6 +236,11 @@ def register_header_secret(value) -> None:
     if not raw:
         return
     register_secret(raw)
+    if is_encrypted(raw):
+        decrypted = _try_decrypt_secret(raw)
+        if not isinstance(decrypted, str) or decrypted.strip() == raw:
+            return
+        raw = decrypted.strip()
     match = _AUTH_SCHEME_VALUE.match(raw)
     if match:
         register_secret(match.group(1))
@@ -225,23 +263,26 @@ def register_config(config):
         for key, value in config.items():
             key_str = str(key)
             key_lower = key_str.lower()
+            effective_value = _try_decrypt_secret(value)
+            if is_encrypted(value):
+                register_secret(value, persistent=key_lower in _ACCOUNT_CREDENTIAL_KEYS)
             if _SENSITIVE.fullmatch(key_str) or key_lower.endswith(('_api_key', '_apikey', '_secret', '_authorization')):
                 if key_lower in _ACCOUNT_CREDENTIAL_KEYS:
-                    register_account_secret(value)
+                    register_account_secret(effective_value)
                 else:
-                    register_header_secret(value)
-                if key_lower == 'tokens' and isinstance(value, str):
-                    for token in _TOKEN_SPLIT_RE.split(value):
+                    register_header_secret(effective_value)
+                if key_lower == 'tokens' and isinstance(effective_value, str):
+                    for token in _TOKEN_SPLIT_RE.split(effective_value):
                         register_secret(token)
             elif key_lower in _EXTRA_CONFIG_SECRET_KEYS:
-                if isinstance(value, str) and ',' in value and key_lower in {'siliconflow_key', 'go_authorization'}:
-                    for part in value.split(','):
+                if isinstance(effective_value, str) and ',' in effective_value and key_lower in {'siliconflow_key', 'go_authorization'}:
+                    for part in effective_value.split(','):
                         register_secret(part)
                 else:
-                    register_secret(value)
-                    if isinstance(value, str) and '://' in value:
+                    register_secret(effective_value)
+                    if isinstance(effective_value, str) and '://' in effective_value:
                         try:
-                            parsed_url = urlsplit(value.strip())
+                            parsed_url = urlsplit(effective_value.strip())
                         except ValueError:
                             parsed_url = None
                         if parsed_url is not None:
@@ -249,14 +290,18 @@ def register_config(config):
                                 register_secret(parsed_url.password)
                             if parsed_url.username:
                                 register_secret(parsed_url.username)
-            elif key_lower == 'backup_providers' and isinstance(value, str):
-                try:
-                    parsed = json.loads(value)
-                except ValueError:
-                    parsed = None
-                if parsed is not None:
-                    register_config(parsed)
-            register_config(value)
+            elif key_lower in {'backup_providers', 'config'} and isinstance(effective_value, str):
+                trimmed = effective_value.strip()
+                if trimmed.startswith(('{', '[')):
+                    try:
+                        parsed = json.loads(trimmed)
+                    except ValueError:
+                        parsed = None
+                    if parsed is not None:
+                        register_config(parsed)
+                elif key_lower == 'config' and '://' in trimmed:
+                    register_secret(trimmed)
+            register_config(effective_value)
     elif isinstance(config, (list, tuple)):
         for item in config:
             register_config(item)
@@ -274,6 +319,7 @@ def redact(value):
     text = str(value)
     for secret in _get_sorted_secrets():
         text = text.replace(secret, '[redacted]')
+    text = _ENC_SECRET_RE.sub('[redacted]', text)
     text = _COOKIE_JAR_RE.sub('[redacted cookies]', text)
     text = _BEARER_RE.sub('Bearer [redacted]', text)
     text = _COOKIE_ASSIGN_RE.sub(lambda m: m[1] + '[redacted cookies]', text)

@@ -16,6 +16,8 @@ const ROUTES = {
   'post /start': 'start',
   'post /homework/list': 'homeworkList',
   'post /homework/run': 'homeworkRun',
+  'get /security/encryption': 'securityEncryptionRead',
+  'post /security/encryption': 'securityEncryptionWrite',
   'get /diagnostics/report': 'diagnosticsReport',
   'post /ai/rpc': 'aiRpc',
   'post /ai/local-models/scan': 'aiLocalModelsScan',

@@ -34,6 +34,8 @@ describe('Tauri API contract', () => {
     ['post', '/start', { username: 'alice', course_list: ['one'] }, {}, { operation: 'start' }],
     ['post', '/homework/list', { username: 'alice', course_list: ['one'] }, {}, { operation: 'homeworkList' }],
     ['post', '/homework/run', { username: 'alice', course_list: ['one'], tool_options: { source_task_id: 'hw-1', homework_ids: ['a'] } }, {}, { operation: 'homeworkRun' }],
+    ['get', '/security/encryption', undefined, {}, { operation: 'securityEncryptionRead' }],
+    ['post', '/security/encryption', { enabled: true }, {}, { operation: 'securityEncryptionWrite' }],
     ['get', '/task/task-1_A', undefined, {}, { operation: 'taskStatus', taskId: 'task-1_A' }],
     ['post', '/task/task-1_A/resume', { username: 'alice', password: '', use_cookies: true }, {}, { operation: 'taskResume', taskId: 'task-1_A' }],
     ['post', '/task/task-1_A/stop', { username: 'alice' }, {}, { operation: 'taskStop', taskId: 'task-1_A' }],
@@ -143,6 +145,9 @@ describe('Tauri API contract', () => {
     { url: '/task/a%2fb/captcha' },
     { url: '/task/a/captcha', data: { unexpected: true } },
     { url: '/task/a/captcha', method: 'post', data: null },
+    { url: '/security/encryption', data: { unexpected: true } },
+    { url: '/security/encryption', params: { enabled: 'true' } },
+    { url: '/security/encryption', method: 'post', data: null },
     { url: '/login', method: 'post', data: 'not JSON', transformRequest: [(value) => value] },
   ])('fails closed without invoking for unsupported request %#', async (config) => {
     const { api, request } = setup();

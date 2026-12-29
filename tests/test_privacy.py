@@ -297,3 +297,60 @@ class PrivacyTests(unittest.TestCase):
         second_tuple = privacy._get_sorted_secrets()
         self.assertIs(first_tuple, second_tuple)
         self.assertEqual(first_tuple, tuple(sorted(first_tuple, key=len, reverse=True)))
+
+    def test_encrypted_secrets_are_decrypted_before_registration_and_ciphertext_tokens_redacted(self):
+        from api.secrets_store import encrypt_secret
+
+        enc_password = encrypt_secret('canary-decrypted-pass-999')
+        enc_token = encrypt_secret('Bearer canary-decrypted-bearer-888')
+        enc_proxy = encrypt_secret('http://proxyuser:canary-proxy-pass@127.0.0.1:7890')
+        enc_unregistered = encrypt_secret('unregistered-plain-value')
+
+        privacy.register_config({
+            'password': enc_password,
+            'headers': {'Authorization': enc_token},
+            'proxy': enc_proxy,
+            'broken_secret': 'enc:v1:corrupted-non-base64!!!',
+        })
+
+        # Both decrypted plaintext AND raw enc:v1:... ciphertext tokens must be redacted
+        for leak in (
+            'canary-decrypted-pass-999',
+            'canary-decrypted-bearer-888',
+            'canary-proxy-pass',
+            enc_password,
+            enc_token,
+            enc_proxy,
+            enc_unregistered,
+            'enc:v1:YWJjZGVmZ2hpamts',
+        ):
+            with self.subTest(leak=leak[:32]):
+                out = privacy.redact(f'error context: {leak} end')
+                self.assertNotIn(leak, out)
+                self.assertNotIn('enc:v1:', out)
+                self.assertIn('[redacted]', out)
+
+    def test_diagnostic_report_redacts_decrypted_secrets_and_enc_v1_tokens(self):
+        from api.secrets_store import encrypt_secret
+
+        enc_key = encrypt_secret('canary-diag-secret-4242')
+        privacy.register_secret(enc_key)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / 'chaoxing.log'
+            log_file.write_text(
+                f'2026-12-29 12:00:00.000 | ERROR | app:10 - failed with canary-diag-secret-4242 and {enc_key}\n',
+                encoding='utf-8',
+            )
+            report = privacy.build_diagnostic_report(
+                data_dir=tmp,
+                config={'settings': {'speed': 1.5, 'tiku_config': {'api_key': enc_key}}},
+                description=f'bug token={enc_key} raw=canary-diag-secret-4242',
+            )
+
+        self.assertNotIn('canary-diag-secret-4242', report['markdown'])
+        self.assertNotIn('enc:v1:', report['markdown'])
+        self.assertNotIn('canary-diag-secret-4242', report['title'])
+        self.assertNotIn('enc:v1:', report['title'])
+        self.assertNotIn('enc:v1:', '\n'.join(report['recent_problems']))
+        self.assertNotIn('canary-diag-secret-4242', '\n'.join(report['recent_problems']))

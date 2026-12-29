@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Bell, FolderOpen, LogOut, Palette, UserCircle2,
+  AlertTriangle, Bell, FolderOpen, Lock, LogOut, Palette, RefreshCw, ShieldCheck, UserCircle2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  formatEncryptionBackend, getEncryptionStatus, setEncryptionEnabled,
+} from '../../api/securityApi';
 import {
   Badge, Button, Card, ConfirmDialog, Input, Label, SegmentedButton, Select,
 } from '../../components/ui';
@@ -17,10 +20,11 @@ import {
 import { NOTIFICATION_PROVIDERS } from './settingsHelpers';
 
 /**
- * `/settings/preferences` — Uniform 3-card tonal layout:
+ * `/settings/preferences` — Uniform 4-card tonal layout:
  * 1. `notifications-card`: Task notification channel + auto-shutdown default (`shutdown-card`)
  * 2. `download-dir-card`: Immediate-effect appearance theme + local download directory
- * 3. `theme-and-account-card`: Current account session info + logout confirmation
+ * 3. `credential-encryption-card`: Opt-in local credential & cookie encryption (`enc:v1:`)
+ * 4. `theme-and-account-card`: Current account session info + logout confirmation
  */
 export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
   const navigate = useNavigate();
@@ -33,6 +37,41 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
   const [pickingDir, setPickingDir] = useState(false);
   const [confirmShutdownOpen, setConfirmShutdownOpen] = useState(false);
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
+
+  const [encryptionStatus, setEncryptionStatus] = useState({
+    enabled: false,
+    backend: '',
+    available: false,
+    encrypted_cookies: 0,
+    plaintext_cookies: 0,
+  });
+  const [encryptionLoading, setEncryptionLoading] = useState(true);
+  const [encryptionUpdating, setEncryptionUpdating] = useState(false);
+  const [encryptionError, setEncryptionError] = useState('');
+  const [confirmDisableEncryptionOpen, setConfirmDisableEncryptionOpen] = useState(false);
+
+  const hasDraft = Boolean(chaoxingDraft);
+
+  useEffect(() => {
+    if (!hasDraft) return undefined;
+    let cancelled = false;
+    getEncryptionStatus()
+      .then((data) => {
+        if (cancelled) return;
+        setEncryptionStatus(data);
+        setEncryptionError('');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEncryptionError(err?.message || '获取本地凭据加密状态失败');
+      })
+      .finally(() => {
+        if (!cancelled) setEncryptionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasDraft]);
 
   if (!chaoxingDraft) return null;
 
@@ -92,6 +131,88 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
       toast.error('退出登录失败，请重试');
     }
   };
+
+  const handleRefreshEncryptionStatus = async () => {
+    if (encryptionLoading || encryptionUpdating) return;
+    setEncryptionLoading(true);
+    setEncryptionError('');
+    try {
+      const data = await getEncryptionStatus();
+      setEncryptionStatus(data);
+    } catch (err) {
+      setEncryptionError(err?.message || '获取本地凭据加密状态失败');
+    } finally {
+      setEncryptionLoading(false);
+    }
+  };
+
+  const applyEncryptionToggle = async (targetEnabled) => {
+    if (encryptionUpdating) return;
+    setEncryptionUpdating(true);
+    setEncryptionError('');
+    try {
+      const result = await setEncryptionEnabled(targetEnabled);
+      setEncryptionStatus((prev) => {
+        const migratedCookies = result.migrated_cookie_files ?? 0;
+        const restoredCookies = result.restored_cookie_files ?? 0;
+
+        let nextEncrypted = result.encrypted_cookies;
+        let nextPlaintext = result.plaintext_cookies;
+
+        if (nextEncrypted === undefined || nextPlaintext === undefined) {
+          if (result.enabled) {
+            nextEncrypted = prev.encrypted_cookies + migratedCookies;
+            nextPlaintext = Math.max(0, prev.plaintext_cookies - migratedCookies);
+          } else {
+            nextEncrypted = Math.max(0, prev.encrypted_cookies - restoredCookies);
+            nextPlaintext = prev.plaintext_cookies + restoredCookies;
+          }
+        }
+
+        return {
+          enabled: Boolean(result.enabled),
+          backend: result.backend || prev.backend,
+          available: result.available,
+          encrypted_cookies: nextEncrypted,
+          plaintext_cookies: nextPlaintext,
+        };
+      });
+
+      if (targetEnabled) {
+        const migratedConfig = result.migrated_config_fields ?? 0;
+        const migratedCookies = result.migrated_cookie_files ?? 0;
+        toast.success(
+          `已启用本地凭据加密（迁移 ${migratedConfig} 项配置字段、${migratedCookies} 个 Cookie 文件）`,
+        );
+      } else {
+        const restoredConfig = result.restored_config_fields ?? 0;
+        const restoredCookies = result.restored_cookie_files ?? 0;
+        toast.success(
+          `已关闭本地凭据加密并还原为明文（还原 ${restoredConfig} 项配置字段、${restoredCookies} 个 Cookie 文件）`,
+        );
+      }
+    } catch (err) {
+      const message = err?.message || (targetEnabled ? '启用本地凭据加密失败' : '关闭本地凭据加密失败');
+      setEncryptionError(message);
+      toast.error(message);
+    } finally {
+      setEncryptionUpdating(false);
+    }
+  };
+
+  const handleEncryptionToggle = (checked) => {
+    if (encryptionLoading || encryptionUpdating || !encryptionStatus.available) return;
+    if (checked && !encryptionStatus.enabled) {
+      void applyEncryptionToggle(true);
+      return;
+    }
+    if (!checked && encryptionStatus.enabled) {
+      setConfirmDisableEncryptionOpen(true);
+    }
+  };
+
+  const encryptionBackendLabel = formatEncryptionBackend(encryptionStatus.backend);
+  const encryptionToggleDisabled = encryptionLoading || encryptionUpdating || !encryptionStatus.available;
 
   return (
     <div className="space-y-5">
@@ -243,7 +364,120 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
         </div>
       </Card>
 
-      {/* Card 3: Current Account & Session */}
+      {/* Card 3: Local Credential Encryption */}
+      <Card
+        variant="tonal"
+        className="space-y-4 rounded-[20px] p-5 sm:p-6"
+        data-testid="credential-encryption-card"
+      >
+        <SettingCardHeader
+          icon={encryptionStatus.enabled ? ShieldCheck : Lock}
+          tone={encryptionStatus.enabled ? 'tertiary' : 'primary'}
+          title="本地凭据加密"
+          badge={(
+            <>
+              {encryptionLoading ? (
+                <Badge
+                  variant="neutral"
+                  size="sm"
+                  className="bg-surface-container"
+                  data-testid="encryption-status-badge"
+                >
+                  读取中...
+                </Badge>
+              ) : !encryptionStatus.available ? (
+                <Badge variant="warning" size="sm" data-testid="encryption-status-badge">
+                  不可用
+                </Badge>
+              ) : encryptionStatus.enabled ? (
+                <Badge variant="success" size="sm" data-testid="encryption-status-badge">
+                  已启用
+                </Badge>
+              ) : (
+                <Badge
+                  variant="neutral"
+                  size="sm"
+                  className="bg-surface-container"
+                  data-testid="encryption-status-badge"
+                >
+                  未启用
+                </Badge>
+              )}
+              {!encryptionLoading && encryptionBackendLabel && (
+                <Badge variant="outlined" size="sm" data-testid="encryption-backend-badge">
+                  {encryptionBackendLabel}
+                </Badge>
+              )}
+              <Badge variant="outlined" size="sm">即时生效</Badge>
+            </>
+          )}
+          description="使用本机密钥存储保护 config.ini 敏感凭据与 .cookies/*.json，开启或关闭即时迁移生效"
+        />
+
+        <div className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1">
+          <SettingToggleRow
+            id="pref-credential-encryption"
+            title="启用本地凭据加密"
+            description={
+              encryptionUpdating
+                ? (encryptionStatus.enabled
+                  ? '正在解密并还原本地凭据与 Cookie 文件，请稍候...'
+                  : '正在加密迁移本地凭据与 Cookie 文件，请稍候...')
+                : '默认关闭以兼容手动编辑明文 config.ini；开启后会将敏感字段与 .cookies/*.json 自动迁移为 enc:v1: 密文格式。'
+            }
+            checked={encryptionStatus.enabled}
+            disabled={encryptionToggleDisabled}
+            onCheckedChange={(checked) => handleEncryptionToggle(Boolean(checked))}
+          />
+        </div>
+
+        <div
+          className="space-y-1.5 rounded-[12px] border border-outline-variant/40 bg-surface-container px-3.5 py-2.5 text-xs leading-relaxed text-on-surface-variant"
+          data-testid="encryption-migration-info"
+        >
+          <p>
+            加密范围覆盖 <code className="font-mono text-[11px] text-on-surface">config.ini</code> 中的账号密码、AI API Key、题库 Token、通知密钥、代理密码，以及 <code className="font-mono text-[11px] text-on-surface">.cookies/*.json</code> 会话文件（统一前缀 <code className="font-mono text-[11px] text-on-surface">enc:v1:</code>）。
+          </p>
+          {!encryptionLoading && !encryptionError && (
+            <p className="tnum" data-testid="encryption-status-summary">
+              加密后端：{encryptionBackendLabel || '未检测到可用后端'} · 已加密 Cookie：{encryptionStatus.encrypted_cookies} 个 · 明文 Cookie：{encryptionStatus.plaintext_cookies} 个
+            </p>
+          )}
+        </div>
+
+        {!encryptionLoading && !encryptionError && !encryptionStatus.available && (
+          <div
+            role="note"
+            data-testid="encryption-unavailable-note"
+            className="flex items-start gap-2 rounded-[12px] bg-warning-container px-3.5 py-2.5 text-xs leading-relaxed text-on-warning-container"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>当前运行环境未检测到可用的本机凭据加密后端，暂无法开启加密；凭据将继续以明文方式读写。</span>
+          </div>
+        )}
+
+        {encryptionError && (
+          <div
+            role="alert"
+            data-testid="encryption-error"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-error-container px-3.5 py-2.5 text-xs text-on-error-container"
+          >
+            <span>{encryptionError}</span>
+            <Button
+              type="button"
+              variant="outlined"
+              size="sm"
+              disabled={encryptionLoading || encryptionUpdating}
+              onClick={() => void handleRefreshEncryptionStatus()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>重试</span>
+            </Button>
+          </div>
+        )}
+      </Card>
+
+      {/* Card 4: Current Account & Session */}
       <Card
         variant="tonal"
         className="space-y-4 rounded-[20px] p-5 sm:p-6"
@@ -306,6 +540,20 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }) {
         onConfirm={() => {
           setConfirmShutdownOpen(false);
           onUpdateChaoxing({ shutdown_on_complete: true });
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDisableEncryptionOpen}
+        title="确认关闭本地凭据加密"
+        message={'关闭后，系统会将已加密存储的 config.ini 敏感凭据与 .cookies/*.json 文件全部解密并还原为磁盘明文。\n\n若当前设备为多人共用或目录开启了云盘同步，请谨慎关闭。'}
+        confirmLabel="确认关闭并解密"
+        cancelLabel="取消"
+        variant="danger"
+        onCancel={() => setConfirmDisableEncryptionOpen(false)}
+        onConfirm={() => {
+          setConfirmDisableEncryptionOpen(false);
+          void applyEncryptionToggle(false);
         }}
       />
 

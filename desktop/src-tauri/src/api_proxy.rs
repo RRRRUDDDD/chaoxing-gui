@@ -28,6 +28,8 @@ pub enum ApiOperation {
     TaskLogs,
     HomeworkList,
     HomeworkRun,
+    SecurityEncryptionRead,
+    SecurityEncryptionWrite,
     DiagnosticsReport,
     AiRpc,
     AiLocalModelsScan,
@@ -208,6 +210,8 @@ impl ApiOperation {
             ApiOperation::TaskLogs => ("GET", "/api/logs/{id}"),
             ApiOperation::HomeworkList => ("POST", "/api/homework/list"),
             ApiOperation::HomeworkRun => ("POST", "/api/homework/run"),
+            ApiOperation::SecurityEncryptionRead => ("GET", "/api/security/encryption"),
+            ApiOperation::SecurityEncryptionWrite => ("POST", "/api/security/encryption"),
             ApiOperation::DiagnosticsReport => ("GET", "/api/diagnostics/report"),
             ApiOperation::AiRpc => ("POST", "/api/ai/rpc"),
             ApiOperation::AiLocalModelsScan => ("POST", "/api/ai/local-models/scan"),
@@ -613,6 +617,8 @@ mod tests {
             "taskLogs",
             "homeworkList",
             "homeworkRun",
+            "securityEncryptionRead",
+            "securityEncryptionWrite",
             "diagnosticsReport",
             "aiRpc",
             "aiLocalModelsScan",
@@ -637,6 +643,7 @@ mod tests {
                     | "taskCaptchaResolve"
                     | "homeworkList"
                     | "homeworkRun"
+                    | "securityEncryptionWrite"
                     | "aiRpc"
                     | "aiLocalModelsScan"
             ) {
@@ -843,6 +850,43 @@ mod tests {
             serde_json::json!({"operation": "taskCaptcha", "requestId": 19, "payload": null, "taskId": "../bad"}),
             serde_json::json!({"operation": "taskCaptchaResolve", "requestId": 20, "payload": null, "taskId": "t-1"}),
             serde_json::json!({"operation": "taskCaptchaResolve", "requestId": 21, "payload": {}}),
+        ] {
+            let req: ApiRequest = serde_json::from_value(invalid).unwrap();
+            assert!(req.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn stage3_security_encryption_boundaries() {
+        let read_req: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "securityEncryptionRead",
+            "requestId": 22,
+            "payload": null
+        }))
+        .unwrap();
+        read_req.validate().unwrap();
+        assert_eq!(
+            read_req.build_request_path().unwrap(),
+            "/api/security/encryption"
+        );
+
+        let write_req: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "securityEncryptionWrite",
+            "requestId": 23,
+            "payload": {"enabled": true}
+        }))
+        .unwrap();
+        write_req.validate().unwrap();
+        assert_eq!(
+            write_req.build_request_path().unwrap(),
+            "/api/security/encryption"
+        );
+
+        for invalid in [
+            serde_json::json!({"operation": "securityEncryptionRead", "requestId": 24, "payload": {}}),
+            serde_json::json!({"operation": "securityEncryptionRead", "requestId": 25, "payload": null, "taskId": "t-1"}),
+            serde_json::json!({"operation": "securityEncryptionWrite", "requestId": 26, "payload": null}),
+            serde_json::json!({"operation": "securityEncryptionWrite", "requestId": 27, "payload": {}, "includeLogs": true}),
         ] {
             let req: ApiRequest = serde_json::from_value(invalid).unwrap();
             assert!(req.validate().is_err());

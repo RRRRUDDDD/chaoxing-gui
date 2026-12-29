@@ -653,6 +653,173 @@ class WebAppTests(unittest.TestCase):
             self.assertIn("403", item["reason"])
             self.assertEqual(item["status"], "manual_required")
 
+    def test_security_encryption_endpoint_migrates_and_restores_losslessly(self):
+        import configparser
+        import json
+        import requests
+        from api.cookies import save_cookies, use_cookies
+        from api.secrets_store import is_encrypted
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp_dir = Path(directory)
+            cfg_json = tmp_dir / "web_config.json"
+            cfg_ini = tmp_dir / "config.ini"
+            cookies_txt = tmp_dir / "cookies.txt"
+
+            with (
+                patch.object(web, "DATA_DIR", str(tmp_dir)),
+                patch.object(web, "CONFIG_FILE", str(cfg_json)),
+                patch("api.cookies.gc.COOKIES_PATH", str(cookies_txt)),
+            ):
+                # Seed plaintext config.ini, web_config.json, and .cookies/*.json
+                cfg_ini.write_text(
+                    "[common]\nusername = 13800138000\npassword = ini-plain-pass\n"
+                    "[tiku]\nprovider = OCS\nconfig = https://tiku.example.com/sub?k=ini-tiku-tok\n"
+                    "[notification]\nprovider = Bark\nurl = https://api.day.app/ini-bark-key/\n",
+                    encoding="utf-8",
+                )
+                web.save_web_config({
+                    "settings": {
+                        "speed": 1.5,
+                        "tiku_config": {
+                            "provider": "OCS",
+                            "config": "https://tiku.example.com/web?token=web-tok",
+                        },
+                        "notification_config": {
+                            "provider": "Bark",
+                            "url": "https://api.day.app/web-bark-key/",
+                        },
+                    },
+                    "selectedCoursesByAccount": {"alice": ["course-1"]},
+                })
+                with requests.Session() as sess:
+                    sess.cookies.set("_uid", "alice-uid", domain=".chaoxing.com", path="/")
+                    sess.cookies.set("vc3", "alice-vc3-secret", domain=".chaoxing.com", path="/")
+                    save_cookies(sess, "alice")
+
+                # 1. GET initial status: default OFF, 0 encrypted / 1 plaintext cookie
+                initial = self.client.get("/api/security/encryption")
+                self.assertEqual(initial.status_code, 200)
+                init_data = initial.get_json()["data"]
+                self.assertIs(init_data["enabled"], False)
+                self.assertIs(init_data["available"], True)
+                self.assertTrue(isinstance(init_data["backend"], str) and init_data["backend"])
+                self.assertEqual(init_data["encrypted_cookies"], 0)
+                self.assertEqual(init_data["plaintext_cookies"], 1)
+
+                # Invalid POST body rejected with 400
+                self.assertEqual(self.client.post("/api/security/encryption", json={"enabled": "true"}).status_code, 400)
+                self.assertEqual(self.client.post("/api/security/encryption", json={}).status_code, 400)
+
+                # 2. POST enabled=True -> migrates config.ini, web_config.json, and cookies
+                enable_resp = self.client.post("/api/security/encryption", json={"enabled": True})
+                self.assertEqual(enable_resp.status_code, 200, enable_resp.get_json())
+                en_data = enable_resp.get_json()["data"]
+                self.assertIs(en_data["enabled"], True)
+                self.assertEqual(en_data["migrated_config_fields"], 5)
+                self.assertEqual(en_data["migrated_cookie_files"], 1)
+                self.assertEqual(en_data["restored_config_fields"], 0)
+                self.assertEqual(en_data["restored_cookie_files"], 0)
+
+                # Verify disk files are encrypted
+                raw_ini = configparser.ConfigParser(interpolation=None)
+                raw_ini.read(cfg_ini, encoding="utf-8")
+                self.assertEqual(raw_ini["security"]["encrypt_secrets"], "true")
+                self.assertTrue(is_encrypted(raw_ini["common"]["password"]))
+                self.assertTrue(is_encrypted(raw_ini["tiku"]["config"]))
+                self.assertTrue(is_encrypted(raw_ini["notification"]["url"]))
+
+                raw_web = json.loads(cfg_json.read_text(encoding="utf-8"))
+                self.assertTrue(is_encrypted(raw_web["settings"]["tiku_config"]["config"]))
+                self.assertTrue(is_encrypted(raw_web["settings"]["notification_config"]["url"]))
+
+                # Verify transparent reads still return exact plaintext!
+                loaded_web = self.client.get("/api/config").get_json()["data"]
+                self.assertEqual(
+                    loaded_web["settings"]["notification_config"]["url"],
+                    "https://api.day.app/web-bark-key/",
+                )
+                self.assertEqual(
+                    loaded_web["settings"]["tiku_config"]["config"],
+                    "https://tiku.example.com/web?token=web-tok",
+                )
+                self.assertEqual(use_cookies("alice").get("vc3"), "alice-vc3-secret")
+
+                # GET status now shows enabled=True and 1 encrypted cookie
+                after_on = self.client.get("/api/security/encryption").get_json()["data"]
+                self.assertIs(after_on["enabled"], True)
+                self.assertEqual(after_on["encrypted_cookies"], 1)
+                self.assertEqual(after_on["plaintext_cookies"], 0)
+
+                # Saving new config via POST /api/config while enabled encrypts new sensitive fields
+                save_resp = self.client.post("/api/config", json={
+                    "settings": {
+                        "speed": 2.0,
+                        "notification_config": {
+                            "provider": "Bark",
+                            "url": "https://api.day.app/updated-secret-key/",
+                        },
+                    },
+                })
+                self.assertEqual(save_resp.status_code, 200)
+                raw_web_after_save = json.loads(cfg_json.read_text(encoding="utf-8"))
+                self.assertTrue(is_encrypted(raw_web_after_save["settings"]["notification_config"]["url"]))
+                self.assertNotIn("updated-secret-key", cfg_json.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    self.client.get("/api/config").get_json()["data"]["settings"]["notification_config"]["url"],
+                    "https://api.day.app/updated-secret-key/",
+                )
+
+                # 3. POST enabled=False -> restores exact plaintext losslessly
+                disable_resp = self.client.post("/api/security/encryption", json={"enabled": False})
+                self.assertEqual(disable_resp.status_code, 200, disable_resp.get_json())
+                dis_data = disable_resp.get_json()["data"]
+                self.assertIs(dis_data["enabled"], False)
+                self.assertEqual(dis_data["migrated_config_fields"], 0)
+                self.assertEqual(dis_data["migrated_cookie_files"], 0)
+                self.assertEqual(dis_data["restored_config_fields"], 4)
+                self.assertEqual(dis_data["restored_cookie_files"], 1)
+
+                # Verify disk files are back to exact plaintext
+                restored_ini = configparser.ConfigParser(interpolation=None)
+                restored_ini.read(cfg_ini, encoding="utf-8")
+                self.assertEqual(restored_ini["security"]["encrypt_secrets"], "false")
+                self.assertEqual(restored_ini["common"]["password"], "ini-plain-pass")
+                self.assertEqual(restored_ini["tiku"]["config"], "https://tiku.example.com/sub?k=ini-tiku-tok")
+                self.assertEqual(restored_ini["notification"]["url"], "https://api.day.app/ini-bark-key/")
+
+                restored_web = json.loads(cfg_json.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    restored_web["settings"]["notification_config"]["url"],
+                    "https://api.day.app/updated-secret-key/",
+                )
+                self.assertEqual(use_cookies("alice").get("vc3"), "alice-vc3-secret")
+
+                after_off = self.client.get("/api/security/encryption").get_json()["data"]
+                self.assertIs(after_off["enabled"], False)
+                self.assertEqual(after_off["encrypted_cookies"], 0)
+                self.assertEqual(after_off["plaintext_cookies"], 1)
+
+    def test_security_encryption_disable_rejects_corrupted_ciphertext_with_422(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            tmp_dir = Path(directory)
+            cfg_json = tmp_dir / "web_config.json"
+            cfg_json.write_text(
+                json.dumps({
+                    "security": {"encrypt_secrets": True},
+                    "settings": {"notification_config": {"url": "enc:v1:corrupted!!!"}},
+                }),
+                encoding="utf-8",
+            )
+            with patch.object(web, "DATA_DIR", str(tmp_dir)), patch.object(web, "CONFIG_FILE", str(cfg_json)):
+                resp = self.client.post("/api/security/encryption", json={"enabled": False})
+                self.assertEqual(resp.status_code, 422)
+                body = resp.get_json()
+                self.assertFalse(body["status"])
+                self.assertNotIn("enc:v1:", body["msg"])
+
 
 if __name__ == "__main__":
     unittest.main()

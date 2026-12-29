@@ -17,6 +17,14 @@ from loguru import logger
 from api.config import GlobalConst as gc
 from api.paths import data_dir
 from api.privacy import redact
+from api.secrets_store import (
+    SecretDecryptionError,
+    count_cookie_encryption_states as count_cookie_encryption_states,
+    decrypt_secret,
+    encrypt_secret,
+    is_encrypted,
+    is_encryption_enabled,
+)
 
 
 DEFAULT_COOKIE_VERIFY_URL = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata"
@@ -296,9 +304,19 @@ def _cookie_path(account=None):
     return legacy
 
 
-def save_cookies(session: requests.Session, account=None):
+def _cookies_base_dir() -> Path:
+    return (Path(data_dir()) / gc.COOKIES_PATH).parent
+
+
+def save_cookies(session: requests.Session, account=None, *, encrypt: bool | None = None):
     with cookie_lock:
         path = _cookie_path(account)
+        base_dir = _cookies_base_dir()
+        should_encrypt = (
+            is_encryption_enabled(data_dir_path=base_dir)
+            if encrypt is None
+            else bool(encrypt)
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
@@ -307,11 +325,26 @@ def save_cookies(session: requests.Session, account=None):
                                              delete=False) as stream:
                 temporary = stream.name
                 if account:
-                    json.dump({'version': 1, 'cookies': [_serialize_cookie(cookie)
-                                                        for cookie in session.cookies]},
-                              stream, ensure_ascii=False)
+                    payload = {
+                        'version': 1,
+                        'cookies': [_serialize_cookie(cookie) for cookie in session.cookies],
+                    }
+                    if should_encrypt:
+                        inner = json.dumps(payload, ensure_ascii=False)
+                        envelope = {
+                            'version': 1,
+                            'encrypted': True,
+                            'payload': encrypt_secret(inner, data_dir_path=base_dir),
+                        }
+                        json.dump(envelope, stream, ensure_ascii=False)
+                    else:
+                        json.dump(payload, stream, ensure_ascii=False)
                 else:
-                    stream.write(';'.join(f'{key}={value}' for key, value in session.cookies.items()))
+                    raw = ';'.join(f'{key}={value}' for key, value in session.cookies.items())
+                    if should_encrypt and raw:
+                        stream.write(encrypt_secret(raw, data_dir_path=base_dir))
+                    else:
+                        stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path)
@@ -321,43 +354,68 @@ def save_cookies(session: requests.Session, account=None):
         invalidate_cookie_verify_cache(account)
 
 
+def _decode_cookie_payload(data, *, base_dir: Path):
+    if isinstance(data, dict) and data.get('encrypted') is True and isinstance(data.get('payload'), str):
+        decrypted_json = decrypt_secret(data['payload'], data_dir_path=base_dir)
+        data = json.loads(decrypted_json)
+
+    if isinstance(data, dict) and data.get('version') == 1 and isinstance(data.get('cookies'), list):
+        jar = requests.cookies.RequestsCookieJar()
+        for entry in data['cookies']:
+            entry_copy = dict(entry)
+            if isinstance(entry_copy.get('value'), str) and is_encrypted(entry_copy['value']):
+                entry_copy['value'] = decrypt_secret(entry_copy['value'], data_dir_path=base_dir)
+            cookie = Cookie(**entry_copy)
+            if not cookie.domain:
+                cookie.domain = '.chaoxing.com'
+                cookie.domain_specified = True
+                cookie.domain_initial_dot = True
+            jar.set_cookie(cookie)
+        return jar
+    if isinstance(data, dict) and all(isinstance(k, str) and isinstance(v, str)
+                                      for k, v in data.items()):
+        return {
+            k: decrypt_secret(v, data_dir_path=base_dir) if is_encrypted(v) else v
+            for k, v in data.items()
+        }
+    return {}
+
+
 def use_cookies(account=None):
     with cookie_lock:
         path = _cookie_path(account)
         if not path.exists():
             return {}
 
+        base_dir = _cookies_base_dir()
         cookies = {}
         try:
             with path.open('r', encoding='utf-8') as f:
-                if account:
-                    data = json.load(f)
-                    if isinstance(data, dict) and data.get('version') == 1 and isinstance(data.get('cookies'), list):
-                        jar = requests.cookies.RequestsCookieJar()
-                        for entry in data['cookies']:
-                            cookie = Cookie(**entry)
-                            if not cookie.domain:
-                                cookie.domain = '.chaoxing.com'
-                                cookie.domain_specified = True
-                                cookie.domain_initial_dot = True
-                            jar.set_cookie(cookie)
-                        return jar
-                    if isinstance(data, dict) and all(isinstance(k, str) and isinstance(v, str)
-                                                      for k, v in data.items()):
-                        return data
-                    return {}
                 buffer = f.read().strip()
-                if not buffer:
-                    return {}
-                for item in buffer.split(";"):
-                    item = item.strip()
-                    if not item:
-                        continue
-                    parts = item.split("=", 1)
-                    if len(parts) == 2:
-                        cookies[parts[0]] = parts[1]
+            if not buffer:
+                return {}
+            if account:
+                if is_encrypted(buffer):
+                    buffer = decrypt_secret(buffer, data_dir_path=base_dir)
+                data = json.loads(buffer)
+                return _decode_cookie_payload(data, base_dir=base_dir)
+            if is_encrypted(buffer):
+                buffer = decrypt_secret(buffer, data_dir_path=base_dir)
+            for item in buffer.split(";"):
+                item = item.strip()
+                if not item:
+                    continue
+                parts = item.split("=", 1)
+                if len(parts) == 2:
+                    val = parts[1]
+                    if is_encrypted(val):
+                        val = decrypt_secret(val, data_dir_path=base_dir)
+                    cookies[parts[0]] = val
+        except SecretDecryptionError as exc:
+            logger.warning("解密 cookie 文件 {} 失败, 已按无 cookie 处理: {}", path, redact(exc))
+            return {}
         except Exception as exc:
-            logger.warning("读取 cookie 文件 {} 失败, 已按无 cookie 处理: {}", path, exc)
+            logger.warning("读取 cookie 文件 {} 失败, 已按无 cookie 处理: {}", path, redact(exc))
             return {}
 
         return cookies
