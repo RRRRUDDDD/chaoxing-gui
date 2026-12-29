@@ -25,7 +25,9 @@ pub enum ApiOperation {
     TaskLogs,
     HomeworkList,
     HomeworkRun,
+    DiagnosticsReport,
     AiRpc,
+    AiLocalModelsScan,
 }
 
 /// The renderer can request only these operations and their explicit options.
@@ -36,6 +38,8 @@ pub struct ApiRequest {
     pub request_id: u64,
     pub task_id: Option<String>,
     pub after: Option<u64>,
+    pub include_logs: Option<bool>,
+    pub description: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for ApiRequest {
@@ -53,6 +57,10 @@ impl<'de> Deserialize<'de> for ApiRequest {
             task_id: Option<String>,
             #[serde(default, deserialize_with = "present_option")]
             after: Option<u64>,
+            #[serde(default, deserialize_with = "present_option")]
+            include_logs: Option<bool>,
+            #[serde(default, deserialize_with = "present_option")]
+            description: Option<String>,
         }
 
         let fields: Fields = crate::deserialize_object(deserializer)?;
@@ -62,6 +70,8 @@ impl<'de> Deserialize<'de> for ApiRequest {
             request_id: fields.request_id,
             task_id: fields.task_id,
             after: fields.after,
+            include_logs: fields.include_logs,
+            description: fields.description,
         })
     }
 }
@@ -96,7 +106,7 @@ impl ApiRequest {
                 "requestId must be a positive JavaScript safe integer",
             ));
         }
-        build_path(self.operation, self.task_id.as_deref(), self.after)
+        self.build_request_path()
             .map_err(|reason| ProxyError::InvalidRequest { reason })?;
         if self.operation.is_post() {
             if !self.payload.is_object() {
@@ -106,6 +116,43 @@ impl ApiRequest {
             return Err(invalid("GET operations require a null payload"));
         }
         Ok(())
+    }
+
+    /// Build the validated backend URL path + bounded query string for this request.
+    pub fn build_request_path(&self) -> Result<String, String> {
+        if !matches!(self.operation, ApiOperation::DiagnosticsReport) {
+            if self.include_logs.is_some() {
+                return Err(format!("{:?} does not accept includeLogs", self.operation));
+            }
+            if self.description.is_some() {
+                return Err(format!("{:?} does not accept description", self.operation));
+            }
+        }
+        let base = build_path(self.operation, self.task_id.as_deref(), self.after)?;
+        if !matches!(self.operation, ApiOperation::DiagnosticsReport) {
+            return Ok(base);
+        }
+        let mut params = Vec::new();
+        if let Some(include_logs) = self.include_logs {
+            params.push(format!(
+                "include_logs={}",
+                if include_logs { "true" } else { "false" }
+            ));
+        }
+        if let Some(description) = self.description.as_deref() {
+            if description.chars().count() > MAX_DIAGNOSTIC_DESCRIPTION {
+                return Err("description 超过最大长度限制".into());
+            }
+            params.push(format!(
+                "description={}",
+                percent_encode_query_value(description)
+            ));
+        }
+        if params.is_empty() {
+            Ok(base)
+        } else {
+            Ok(format!("{base}?{}", params.join("&")))
+        }
     }
 
     /// Serialize the POST body once and enforce the 1MB cap on the encoded
@@ -155,7 +202,9 @@ impl ApiOperation {
             ApiOperation::TaskLogs => ("GET", "/api/logs/{id}"),
             ApiOperation::HomeworkList => ("POST", "/api/homework/list"),
             ApiOperation::HomeworkRun => ("POST", "/api/homework/run"),
+            ApiOperation::DiagnosticsReport => ("GET", "/api/diagnostics/report"),
             ApiOperation::AiRpc => ("POST", "/api/ai/rpc"),
+            ApiOperation::AiLocalModelsScan => ("POST", "/api/ai/local-models/scan"),
         }
     }
 
@@ -185,6 +234,23 @@ pub const MAX_RESPONSE_BODY: usize = 4 * (1024 * 1024);
 pub const MAX_REQUEST_ID: u64 = (1u64 << 53) - 1;
 /// Cursor bound for TaskLogs `after` (matches backend int ids; u32 is generous).
 pub const MAX_LOG_CURSOR: u64 = u32::MAX as u64;
+/// Character cap for DiagnosticsReport `description` (matches Flask route `[:2000]`).
+pub const MAX_DIAGNOSTIC_DESCRIPTION: usize = 2000;
+
+fn percent_encode_query_value(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
 
 pub fn valid_request_id(request_id: u64) -> bool {
     (1..=MAX_REQUEST_ID).contains(&request_id)
@@ -536,7 +602,9 @@ mod tests {
             "taskLogs",
             "homeworkList",
             "homeworkRun",
+            "diagnosticsReport",
             "aiRpc",
+            "aiLocalModelsScan",
         ] {
             let mut raw = serde_json::json!({"operation":operation, "requestId":MAX_REQUEST_ID, "payload":null});
             if matches!(
@@ -557,6 +625,7 @@ mod tests {
                     | "homeworkList"
                     | "homeworkRun"
                     | "aiRpc"
+                    | "aiLocalModelsScan"
             ) {
                 raw["payload"] = serde_json::json!({"username":"fixture"});
             }
@@ -641,5 +710,73 @@ mod tests {
         assert!(valid_log_cursor(0));
         assert!(valid_log_cursor(u32::MAX as u64));
         assert!(!valid_log_cursor(u32::MAX as u64 + 1));
+    }
+
+    #[test]
+    fn diagnostics_report_and_local_models_scan_boundaries() {
+        let plain: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "diagnosticsReport",
+            "requestId": 1,
+            "payload": null
+        }))
+        .unwrap();
+        plain.validate().unwrap();
+        assert_eq!(
+            plain.build_request_path().unwrap(),
+            "/api/diagnostics/report"
+        );
+
+        let with_params: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "diagnosticsReport",
+            "requestId": 2,
+            "payload": null,
+            "includeLogs": false,
+            "description": "a&b=1 问题"
+        }))
+        .unwrap();
+        with_params.validate().unwrap();
+        assert_eq!(
+            with_params.build_request_path().unwrap(),
+            "/api/diagnostics/report?include_logs=false&description=a%26b%3D1%20%E9%97%AE%E9%A2%98"
+        );
+
+        let too_long: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "diagnosticsReport",
+            "requestId": 3,
+            "payload": null,
+            "description": "x".repeat(MAX_DIAGNOSTIC_DESCRIPTION + 1)
+        }))
+        .unwrap();
+        assert!(too_long.validate().is_err());
+
+        for invalid in [
+            serde_json::json!({"operation": "diagnosticsReport", "requestId": 4, "payload": {}}),
+            serde_json::json!({"operation": "configRead", "requestId": 5, "payload": null, "includeLogs": true}),
+            serde_json::json!({"operation": "configRead", "requestId": 6, "payload": null, "description": "x"}),
+            serde_json::json!({"operation": "aiLocalModelsScan", "requestId": 7, "payload": null}),
+            serde_json::json!({"operation": "aiLocalModelsScan", "requestId": 8, "payload": {}, "includeLogs": true}),
+        ] {
+            let req: ApiRequest = serde_json::from_value(invalid).unwrap();
+            assert!(req.validate().is_err());
+        }
+
+        for null_opt in [
+            serde_json::json!({"operation": "diagnosticsReport", "requestId": 9, "payload": null, "includeLogs": null}),
+            serde_json::json!({"operation": "diagnosticsReport", "requestId": 10, "payload": null, "description": null}),
+        ] {
+            assert!(serde_json::from_value::<ApiRequest>(null_opt).is_err());
+        }
+
+        let scan: ApiRequest = serde_json::from_value(serde_json::json!({
+            "operation": "aiLocalModelsScan",
+            "requestId": 11,
+            "payload": {"host": "127.0.0.1", "ports": [11434]}
+        }))
+        .unwrap();
+        scan.validate().unwrap();
+        assert_eq!(
+            scan.build_request_path().unwrap(),
+            "/api/ai/local-models/scan"
+        );
     }
 }

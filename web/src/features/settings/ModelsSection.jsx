@@ -178,12 +178,24 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
     }));
   };
 
-  const handleApplyQuickSetup = ({ platformId, apiKey, roles }) => {
+  const handleApplyQuickSetup = ({ platformId, apiKey, baseUrl, model, roles }) => {
     onUpdateAi((prev) => ({
       ...prev,
-      platforms: (prev.platforms || []).map((p) => (
-        p.id === platformId ? { ...p, enabled: true, apiKey } : p
-      )),
+      platforms: (prev.platforms || []).map((p) => {
+        if (p.id !== platformId) return p;
+        const existingModels = p.models || [];
+        const nextModels = model && !existingModels.some((m) => m.id === model.id)
+          ? [model, ...existingModels]
+          : existingModels;
+        return {
+          ...p,
+          enabled: true,
+          apiKey,
+          ...(typeof baseUrl === 'string' && baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+          ...(platformId === 'ollama' ? { allowLocal: true } : {}),
+          models: nextModels,
+        };
+      }),
       selectedTextModels: roles.selectedTextModels,
       selectedSummaryModels: roles.selectedSummaryModels,
       selectedVisionModel: roles.selectedVisionModel,
@@ -192,6 +204,18 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
     onSyncCooperation?.({ enabled: true });
     setQuery('');
     setActivePlatformId(platformId);
+  };
+
+  const handleAutofillLocalService = ({ baseUrl, requiresApiKey, apiKey }) => {
+    if (!activePlatform) return;
+    const patch = { allowLocal: true };
+    if (typeof baseUrl === 'string' && baseUrl.trim()) {
+      patch.baseUrl = baseUrl.trim();
+    }
+    if (requiresApiKey === false && !String(activePlatform.apiKey || '').trim() && apiKey) {
+      patch.apiKey = apiKey;
+    }
+    updatePlatform(activePlatform.id, patch);
   };
 
   const handleDiscoverOllamaModels = async (platform) => {
@@ -277,6 +301,7 @@ export function ModelsSection({ aiDraft, isCompact, onUpdateAi, onSyncCooperatio
     onUpdateModel: handleUpdateModel,
     onDeleteModel: handleDeleteModel,
     onAddModel: handleAddModel,
+    onAutofillLocalService: handleAutofillLocalService,
     onToggleRoleText: toggleRoleText,
     onToggleRoleSummary: toggleRoleSummary,
     onToggleRoleVision: toggleRoleVision,

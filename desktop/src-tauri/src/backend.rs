@@ -1050,15 +1050,29 @@ pub fn api_request(
     payload: serde_json::Value,
     request_id: u64,
 ) -> Result<ProxyResponse, ProxyError> {
-    let request = ApiRequest {
-        operation: op,
-        task_id,
-        after,
-        payload,
-        request_id,
-    };
+    send_api_request(
+        state,
+        ApiRequest {
+            operation: op,
+            task_id,
+            after,
+            include_logs: None,
+            description: None,
+            payload,
+            request_id,
+        },
+    )
+}
+
+pub fn send_api_request(
+    state: &Arc<BackendState>,
+    request: ApiRequest,
+) -> Result<ProxyResponse, ProxyError> {
+    let op = request.operation;
+    let request_id = request.request_id;
     request.validate()?;
-    let path = crate::api_proxy::build_path(op, request.task_id.as_deref(), request.after)
+    let path = request
+        .build_request_path()
         .map_err(|reason| ProxyError::InvalidRequest { reason })?;
     // Serialize registration with stop: it either refuses or is included in close().
     let (port, flag) = {

@@ -44,7 +44,11 @@ describe('Tauri API contract', () => {
     ['post', '/api/task/task-1_A/quiz-review', { username: 'alice', action: 'save_only' }, {}, { operation: 'taskQuizReview', taskId: 'task-1_A' }],
     ['get', '/task/task-1_A/details', undefined, {}, { operation: 'taskDetails', taskId: 'task-1_A' }],
     ['get', '/logs/task-1_A', undefined, { params: { after: 17 } }, { operation: 'taskLogs', taskId: 'task-1_A', after: 17 }],
+    ['get', '/diagnostics/report', undefined, {}, { operation: 'diagnosticsReport' }],
+    ['get', '/diagnostics/report', undefined, { params: { include_logs: 'true', description: 'issue summary' } }, { operation: 'diagnosticsReport', includeLogs: true, description: 'issue summary' }],
+    ['get', '/diagnostics/report', undefined, { params: { include_logs: 'false' } }, { operation: 'diagnosticsReport', includeLogs: false }],
     ['post', '/ai/rpc', { action: 'config.get', params: {} }, {}, { operation: 'aiRpc' }],
+    ['post', '/ai/local-models/scan', { host: '127.0.0.1' }, {}, { operation: 'aiLocalModelsScan' }],
   ])('maps %s %s to one explicit operation', async (method, url, data, config, operation) => {
     const { api, request, cancel } = setup();
     const response = await api.request({ method, url, data, ...config });
@@ -123,6 +127,13 @@ describe('Tauri API contract', () => {
     { url: '/logs/task', params: { operation: 'start' } },
     { url: '/config', params: { unknown: undefined } },
     { url: '/config', data: { unexpected: true } },
+    { url: '/diagnostics/report', params: { unknown: '1' } },
+    { url: '/diagnostics/report', params: { include_logs: 'maybe' } },
+    { url: '/diagnostics/report?include_logs=true', params: { include_logs: 'false' } },
+    { url: '/diagnostics/report', params: { description: 'x'.repeat(2001) } },
+    { url: '/diagnostics/report', method: 'post', data: {} },
+    { url: '/ai/local-models/scan' },
+    { url: '/ai/local-models/scan', method: 'post', data: null },
     { url: '/login', method: 'post', data: 'not JSON', transformRequest: [(value) => value] },
   ])('fails closed without invoking for unsupported request %#', async (config) => {
     const { api, request } = setup();

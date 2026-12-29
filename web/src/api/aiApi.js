@@ -138,6 +138,30 @@ async function runAgentWithProgress(params, { onProgress, signal, timeout = 1800
   }
 }
 
+export async function scanLocalModels(options = {}, { timeout = 10000, signal } = {}) {
+  const payload = {};
+  if (typeof options?.host === 'string' && options.host.trim()) {
+    payload.host = options.host.trim();
+  }
+  if (Array.isArray(options?.ports) && options.ports.length > 0) {
+    payload.ports = options.ports;
+  }
+  try {
+    const response = await api.post('/ai/local-models/scan', payload, { timeout, signal });
+    const body = response?.data;
+    if (!body || body.status !== true) {
+      throw new Error(body?.msg || '扫描本地模型服务失败');
+    }
+    return body.data;
+  } catch (err) {
+    const serverMsg = err?.response?.data?.msg;
+    if (serverMsg) {
+      throw new Error(serverMsg, { cause: err });
+    }
+    throw err;
+  }
+}
+
 export const aiApi = {
   // Config & models
   getConfig: (opts) => aiRpc('config.get', {}, opts),
@@ -145,6 +169,7 @@ export const aiApi = {
   getSummary: (opts) => aiRpc('config.summary', {}, opts),
   getPresetPlatforms: (opts) => aiRpc('presets.platforms', {}, opts),
   discoverPlatformModels: (params, opts) => aiRpc('platforms.discoverModels', params, { timeout: 15000, ...opts }),
+  scanLocalModels: (options = {}, opts = {}) => scanLocalModels(options, opts),
   testModel: (params, opts) => aiRpc('models.test', params, { timeout: 60000, ...opts }),
   testSearch: (params, opts) => aiRpc('search.test', params, { timeout: 30000, ...opts }),
 

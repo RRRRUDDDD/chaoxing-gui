@@ -54,6 +54,7 @@ export function ProviderDetailPanel({
   onUpdateModel,
   onDeleteModel,
   onAddModel,
+  onAutofillLocalService,
   onToggleRoleText,
   onToggleRoleSummary,
   onToggleRoleVision,
@@ -260,7 +261,11 @@ export function ProviderDetailPanel({
           )}
         </div>
 
-        <AddModelForm platform={platform} onAddModel={onAddModel} />
+        <AddModelForm
+          platform={platform}
+          onAddModel={onAddModel}
+          onAutofillLocalService={onAutofillLocalService}
+        />
       </div>
 
       <SettingCardFooter

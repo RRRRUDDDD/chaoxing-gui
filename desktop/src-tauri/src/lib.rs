@@ -597,20 +597,11 @@ async fn api_request(
     args.request.validate()?;
     let request = args.request;
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        backend::api_request(
-            &state,
-            request.operation,
-            request.task_id,
-            request.after,
-            request.payload,
-            request.request_id,
-        )
-    })
-    .await
-    .map_err(|_| api_proxy::ProxyError::Network {
-        reason: "桌面请求执行失败".into(),
-    })?
+    tauri::async_runtime::spawn_blocking(move || backend::send_api_request(&state, request))
+        .await
+        .map_err(|_| api_proxy::ProxyError::Network {
+            reason: "桌面请求执行失败".into(),
+        })?
 }
 
 #[tauri::command]

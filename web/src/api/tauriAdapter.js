@@ -2,6 +2,7 @@ import { AxiosError, AxiosHeaders, CanceledError } from 'axios';
 import { desktopBridge } from '../lib/desktopBridge';
 
 const MAX_LOG_CURSOR = 0xffffffff;
+const MAX_DIAGNOSTIC_DESCRIPTION = 2000;
 const TASK_ID = '[a-zA-Z0-9_-]{1,128}';
 const ROUTES = {
   'post /login': 'login',
@@ -14,7 +15,9 @@ const ROUTES = {
   'post /start': 'start',
   'post /homework/list': 'homeworkList',
   'post /homework/run': 'homeworkRun',
+  'get /diagnostics/report': 'diagnosticsReport',
   'post /ai/rpc': 'aiRpc',
+  'post /ai/local-models/scan': 'aiLocalModelsScan',
 };
 const TASK_ACTION_RE = new RegExp(`^/task/(${TASK_ID})/(resume|stop|open-downloads|cancel-shutdown|quiz-review|face-verify)$`);
 const TASK_GET_RE = new RegExp(`^/task/(${TASK_ID})(/details)?$`);
@@ -74,12 +77,37 @@ function requestOperation(config) {
     else throw invalidRequest(config);
   }
   let after;
+  let includeLogs;
+  let description;
   if (operation === 'taskLogs') {
     if (parameters.length > 1 || parameters.some(([key]) => key !== 'after')) throw invalidRequest(config);
     const cursor = parameters.length ? parameters[0][1] : 0;
     if ((typeof cursor !== 'number' && typeof cursor !== 'string') || !/^\d+$/.test(String(cursor))) throw invalidRequest(config);
     after = Number(cursor);
     if (!Number.isSafeInteger(after) || after < 0 || after > MAX_LOG_CURSOR) throw invalidRequest(config);
+  } else if (operation === 'diagnosticsReport') {
+    const seenKeys = new Set();
+    for (const [key, rawValue] of parameters) {
+      if (seenKeys.has(key)) throw invalidRequest(config);
+      seenKeys.add(key);
+      if (key === 'include_logs') {
+        if (typeof rawValue === 'boolean') {
+          includeLogs = rawValue;
+        } else if (typeof rawValue === 'string' && /^(?:true|false|1|0)$/i.test(rawValue.trim())) {
+          const normalized = rawValue.trim().toLowerCase();
+          includeLogs = normalized === 'true' || normalized === '1';
+        } else {
+          throw invalidRequest(config);
+        }
+      } else if (key === 'description') {
+        if (typeof rawValue !== 'string' || [...rawValue].length > MAX_DIAGNOSTIC_DESCRIPTION) {
+          throw invalidRequest(config);
+        }
+        description = rawValue;
+      } else {
+        throw invalidRequest(config);
+      }
+    }
   } else if (parameters.length || queryParts.length) throw invalidRequest(config);
 
   let payload = null;
@@ -88,7 +116,14 @@ function requestOperation(config) {
     catch { throw invalidRequest(config); }
     if (!isRecord(payload)) throw invalidRequest(config);
   } else if (config.data != null) throw invalidRequest(config);
-  return { operation, payload, ...(taskId ? { taskId } : {}), ...(after !== undefined ? { after } : {}) };
+  return {
+    operation,
+    payload,
+    ...(taskId ? { taskId } : {}),
+    ...(after !== undefined ? { after } : {}),
+    ...(includeLogs !== undefined ? { includeLogs } : {}),
+    ...(description !== undefined ? { description } : {}),
+  };
 }
 
 function timeoutError(config) {

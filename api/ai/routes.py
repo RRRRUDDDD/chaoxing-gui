@@ -20,6 +20,7 @@ from api.ai.llm import (
     test_model_connection,
     validate_llm_base_url,
 )
+from api.ai.local_models import scan_local_llm_services
 from api.ai.rate_limit import default_rate_limiters
 from api.ai.search import perform_web_search, reset_search_circuit_breaker
 from api.ai.tools.loop import clear_native_tool_capability_cache
@@ -358,6 +359,10 @@ RPC_HANDLERS: Dict[str, RpcHandler] = {
     },
     "presets.platforms": lambda _c, _p: {"platforms": default_platforms()},
     "platforms.discoverModels": lambda c, p: _discover_platform_models(c.cfg_store, p),
+    "localModels.scan": lambda _c, p: scan_local_llm_services(
+        host=p.get("host"),
+        ports=p.get("ports"),
+    ),
     "models.test": lambda c, p: _test_model(c.cfg_store, p),
     "search.test": lambda c, p: _test_search(c.cfg_store, p),
 
@@ -529,6 +534,25 @@ def create_ai_blueprint(get_db, get_config, get_engine, get_server, get_chaoxing
             return jsonify({"status": False, "msg": redact(exc)}), 502
         except Exception as exc:
             logger.error("发现平台本地模型异常: {}", redact(exc))
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @bp.route("/api/ai/local-models/scan", methods=["POST"])
+    def ai_scan_local_models():
+        body = request.get_json(silent=True)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            return jsonify({"status": False, "msg": "请求体必须为 JSON 对象"}), 400
+        try:
+            result = scan_local_llm_services(
+                host=body.get("host"),
+                ports=body.get("ports"),
+            )
+            return jsonify({"status": True, "data": result})
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error("扫描本地模型服务异常: {}", redact(exc))
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
     return bp
