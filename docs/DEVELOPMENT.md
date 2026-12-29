@@ -81,16 +81,17 @@ CLI 的 `-l` 参数（或 `config.ini` 中的 `course_list`）接受逗号分隔
 python -m venv .venv-test
 .\.venv-test\Scripts\python.exe -m pip install -r requirements-test.txt
 .\.venv-test\Scripts\python.exe -m ruff check .
+.\.venv-test\Scripts\python.exe -m pytest -p no:cacheprovider -q
 .\.venv-test\Scripts\python.exe -m unittest discover -s tests -v
 npm --prefix web ci
 npm --prefix web run lint
-npm --prefix web test
+npm --prefix web test -- --run
 npm --prefix web run build
 npm --prefix desktop ci
 npm --prefix desktop test
 ```
 
-第一方离线回归不连接真实学习账号、题库或通知服务，也不加载 Paddle 模型。离线测试通过不代表真实课程、验证码和平台统计流程已经验收。
+第一方离线回归不连接真实学习账号、题库或通知服务，也不加载 Paddle 模型；其中 `tests/test_scenarios_e2e.py` 基于 `tests/common/chaoxing_mock.py` 在 `127.0.0.1:0` 启动轻量本地超星 HTTP Mock 服务，端到端回归视频心跳/403 刷新/防跳变、字体混淆测验/多空/反爬退避/隐藏答案重做、闯关锁定与断网重连保留会话 Cookie 等协议链路。离线测试通过不代表真实课程、验证码和平台统计流程已经验收。
 
 Rust 回归与 Windows 打包测试需要桌面版指南中规定的工具链。安装、卸载验收应在干净的隔离 Windows 用户或虚拟机中运行，不要对日常账号及个人数据目录执行安装测试。
 
@@ -118,6 +119,8 @@ python desktop/scripts/version.py --check
 ### 账号与会话
 
 账号会话保存在数据目录的 `.cookies/` 下，各账号独立。旧 `cookies.txt` 仅供未指定账号的 CLI Cookie 登录使用。桌面端记忆账号和任务入口，不保存密码，也不依赖每次启动分配的后端端口。
+
+`api/secrets_store.py` 提供默认关闭（Opt-in）的 `enc:v1:` 静态加解密层（Windows DPAPI + 固定 entropy；macOS/Linux 优先 `keyring`，无密钥环降级 `0600` 独立主密钥文件），读取时 100% 兼容明文/密文混合内容，通过 `GET/POST /api/security/encryption` 支持开启加密迁移与关闭明文还原；`api/privacy.py` 在注册脱敏前会先解密密文并同时遮蔽原始 `enc:v1:` Token，确保日志与 `GET /api/diagnostics/report` 均不泄露明文或密文。
 
 Tauri 正式版数据与日志位置见 [使用手册](USER_GUIDE.md#数据与升级)。源码运行应留意当前工作目录和 `CHAOXING_DATA_DIR`；不要将生产账号数据混入测试或打包目录。
 
@@ -173,7 +176,7 @@ Tauri 正式版数据与日志位置见 [使用手册](USER_GUIDE.md#数据与�
 
 题库请求默认验证 HTTPS 证书。关闭单个题库的证书校验不会全局屏蔽安全警告；Python 3.11/3.13 保留 urllib3 默认提示，避免临时过滤器影响并发请求。
 
-验证码自动处理的框架与离线测试已接入，但真实自动提交仍保持关闭，尚无真实限流/通过样本作为验收依据。打包 OCR 自检通过只说明模型、资源与运行路径通过相应检查，不代表平台流程或识别准确率已经验证。
+验证码自动处理的框架与离线测试已接入（`CAPTCHA_PROTOCOL_VERIFIED` 仍保持 `False`，尚无真实限流/通过样本作为验收依据）；同时已补齐 OCR 不可用或连续 3 次失败后的全站穿透人工弹窗兜底（`GET/POST /api/task/<task_id>/captcha` + `CaptchaModal.jsx`），超时后按原退避策略转人工。本地模型自动发现接口 `POST /api/ai/local-models/scan` 默认严格限制 `127.0.0.1` loopback、仅在显式提供单主机时允许私网 IP、拒绝公网/元数据地址与网段扫描，并强制 `trust_env=False` 绕过系统代理。打包 OCR 自检通过只说明模型、资源与运行路径通过相应检查，不代表平台流程或识别准确率已经验证。
 
 ## 反馈与贡献
 

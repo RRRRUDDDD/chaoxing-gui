@@ -57,6 +57,11 @@ Tauri 会在 NSIS 宿主中写入包类型标记，所以它与便携宿主的�
 
 `sign-windows.ps1 -Mode Inspect` 查找有效且含私钥的代码签名证书；多个证书时用 `CHAOXING_SIGN_CERT_THUMBPRINT` 选择。实际签名还需要 Windows SDK `signtool.exe`。CI 可提供 `WINDOWS_CERTIFICATE_PFX`（Base64）和 `WINDOWS_CERTIFICATE_PASSWORD` secrets；缺少可用证书时明确记录 unsigned，有证书时对宿主、后端和安装器签名并验证。SHA256 清单用于检测内容变化，不能替代发行者签名。
 
+### 受控本地视频代理与 IPC 边界
+
+- **本地视频代理（`desktop/src-tauri/src/video_proxy.rs`）**：面向监控页只读同步视频预览，仅绑定 `127.0.0.1:0` 临时端口并限制并发连接数；严格校验 `*.chaoxing.com` / `*.cldisk.com` 域名白名单（含逐跳重定向校验）与 32 字节 `getrandom` 随机一次性 Token（非白名单、无效或已吊销 Token 一律返回 `403`），自动注入 Referer/UA 并流式转发 `Range` / `If-Range` / `Content-Range`，支持镜像回退与连续失败刷新事件 `video-proxy-refresh-needed`。
+- **ACL 与 CSP**：已通过 `desktop/src-tauri/build.rs`、`capabilities/main.json` 注册 `video_proxy_{register,update,revoke}` 权限，在 `tauri.conf.json` 仅补充 `media-src 'self' http://127.0.0.1:*`（不放宽其他 CSP 指令），并在 `api_proxy.rs` 同步允许 `/api/diagnostics/report`、`/api/ai/local-models/scan`、`/api/course/statistics`、`/api/task/{id}/captcha` 与 `/api/security/encryption`，受 `desktop/tests/ipc-contract.test.mjs` 与 Rust 单元测试共同守护。
+
 ### 验证入口与边界
 
 ```powershell
