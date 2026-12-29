@@ -412,6 +412,9 @@ class Chaoxing:
         self.tiku = tiku
         self.kwargs = kwargs
         self.captcha_handler = kwargs.get("captcha_handler")
+        self.preview_callback = kwargs.get("preview_callback")
+        self.on_video_preview = kwargs.get("on_video_preview")
+        self.on_quiz_preview = kwargs.get("on_quiz_preview")
         self.session_manager = SessionManager(account.username if account else None)
         self._closed = False
         self._root_course_list_html = None
@@ -1261,6 +1264,159 @@ class Chaoxing:
     def _get_video_wait_time(self, job_info: Optional[dict] = None) -> int:
         return self._parse_report_time_interval(job_info, default=self.DEFAULT_REPORT_TIME_INTERVAL)
 
+    @staticmethod
+    def _extract_video_streams(video_info: Optional[dict]) -> tuple[str, list[str]]:
+        """Extract primary stream URL and fallback mirror URLs from an ananas/status payload."""
+        if not isinstance(video_info, dict):
+            return "", []
+        candidates: list[str] = []
+        seen: set[str] = set()
+
+        def _add_url(raw) -> None:
+            if not isinstance(raw, str):
+                return
+            cleaned = raw.strip()
+            if not cleaned or not cleaned.lower().startswith(("http://", "https://")):
+                return
+            if cleaned not in seen:
+                seen.add(cleaned)
+                candidates.append(cleaned)
+
+        for key in ("http", "https", "httphd", "httpsd", "url", "mp4"):
+            _add_url(video_info.get(key))
+
+        for list_key in ("mirrors", "cdn", "durl", "urls"):
+            entries = video_info.get(list_key)
+            if not isinstance(entries, (list, tuple)):
+                continue
+            for item in entries:
+                if isinstance(item, str):
+                    _add_url(item)
+                elif isinstance(item, dict):
+                    for subkey in ("url", "http", "https"):
+                        _add_url(item.get(subkey))
+
+        if not candidates:
+            return "", []
+        return candidates[0], candidates[1:]
+
+    @staticmethod
+    def _normalize_preview_source(raw_source: str, is_covered: bool) -> str:
+        raw = str(raw_source or "").strip().lower()
+        if raw in {"cache", "answer_cache", "local_cache", "cached"}:
+            return "cache"
+        if raw in {"ai", "llm"} or raw.startswith(("ai_", "ai-")):
+            if raw in {"ai_exact", "ai_fuzzy", "ai_same", "ai_same_hit"}:
+                return "tiku"
+            return "ai"
+        if raw in {"manual", "human", "edited", "review"}:
+            return "manual"
+        if raw in {"tiku", "ocs", "local", "local_same", "bank", "cover"}:
+            return "tiku"
+        return "tiku" if is_covered else "manual"
+
+    @classmethod
+    def _build_quiz_preview_questions(
+        cls,
+        q_list,
+        *,
+        include_answers: bool,
+    ) -> list[dict]:
+        items: list[dict] = []
+        if not isinstance(q_list, (list, tuple)):
+            return items
+        for q in q_list:
+            if not isinstance(q, dict):
+                continue
+            qid = str(q.get("id") or "")
+            stem = str(q.get("title") or q.get("stem") or "")
+            qtype = str(q.get("type") or "")
+            if include_answers:
+                answer = str(
+                    (q.get("answerField") or {}).get(f"answer{qid}", "")
+                    or q.get("_raw_answer")
+                    or ""
+                )
+                is_covered = q.get(f"answerSource{qid}") == "cover"
+                source = cls._normalize_preview_source(q.get("_answer_origin", ""), is_covered)
+            else:
+                answer = ""
+                source = "manual"
+            items.append({
+                "id": qid,
+                "stem": stem,
+                "type": qtype,
+                "answer": answer,
+                "source": source,
+            })
+        return items
+
+    def _emit_video_preview(
+        self,
+        *,
+        video_id,
+        title,
+        stream_url: str = "",
+        mirrors: Optional[list[str]] = None,
+        position: float = 0.0,
+        duration: float = 0.0,
+        paused: bool = False,
+        updated_at: Optional[float] = None,
+    ) -> None:
+        video_cb = self.on_video_preview if callable(self.on_video_preview) else self.kwargs.get("on_video_preview")
+        generic_cb = self.preview_callback if callable(self.preview_callback) else self.kwargs.get("preview_callback")
+        if not callable(video_cb) and not callable(generic_cb):
+            return
+        payload = {
+            "video_id": "" if video_id is None else str(video_id),
+            "title": "" if title is None else str(title),
+            "stream_url": "" if stream_url is None else str(stream_url),
+            "mirrors": list(mirrors) if mirrors else [],
+            "position": float(position),
+            "duration": float(duration),
+            "paused": bool(paused),
+            "updated_at": float(updated_at) if updated_at is not None else time.time(),
+        }
+        if callable(video_cb):
+            try:
+                video_cb(dict(payload))
+            except Exception as exc:
+                logger.debug("视频实时预览回调执行失败: {}", redact(exc))
+        if callable(generic_cb):
+            try:
+                generic_cb("video", dict(payload))
+            except Exception as exc:
+                logger.debug("通用实时预览回调(video)执行失败: {}", redact(exc))
+
+    def _emit_quiz_preview(
+        self,
+        *,
+        title,
+        stage: str,
+        questions: Optional[list[dict]] = None,
+        updated_at: Optional[float] = None,
+    ) -> None:
+        quiz_cb = self.on_quiz_preview if callable(self.on_quiz_preview) else self.kwargs.get("on_quiz_preview")
+        generic_cb = self.preview_callback if callable(self.preview_callback) else self.kwargs.get("preview_callback")
+        if not callable(quiz_cb) and not callable(generic_cb):
+            return
+        payload = {
+            "title": "" if title is None else str(title),
+            "stage": str(stage),
+            "questions": [dict(item) for item in (questions or []) if isinstance(item, dict)],
+            "updated_at": float(updated_at) if updated_at is not None else time.time(),
+        }
+        if callable(quiz_cb):
+            try:
+                quiz_cb(dict(payload))
+            except Exception as exc:
+                logger.debug("答题实时预览回调执行失败: {}", redact(exc))
+        if callable(generic_cb):
+            try:
+                generic_cb("quiz", dict(payload))
+            except Exception as exc:
+                logger.debug("通用实时预览回调(quiz)执行失败: {}", redact(exc))
+
     def study_video(
         self,
         _course,
@@ -1310,6 +1466,9 @@ class Chaoxing:
         last_log_time = None
         last_iter = time.time()
         wait_time = self._get_video_wait_time(_job_info)
+        video_id = str(_job.get("objectid") or _job.get("jobid") or "")
+        video_title = str(_job.get("name") or _job.get("title") or _video_info.get("filename") or "")
+        stream_url, mirrors = self._extract_video_streams(_video_info)
 
         logger.info(f"开始任务: {_job['name']}, 总时长: {duration}s, 已进行: {play_time}s")
 
@@ -1319,8 +1478,18 @@ class Chaoxing:
                 progress_callback(_course, _job, float(play_time), float(duration))
             except Exception as exc:
                 logger.debug(f"视频进度回调执行失败(初始): {exc}")
+        self._emit_video_preview(
+            video_id=video_id,
+            title=video_title,
+            stream_url=stream_url,
+            mirrors=mirrors,
+            position=float(play_time),
+            duration=float(duration),
+            paused=False,
+        )
 
         pbar = _open_progress(duration, play_time, _job["name"])
+        final_preview_emitted = False
 
         try:
             forbidden_retry = 0
@@ -1383,6 +1552,18 @@ class Chaoxing:
                             play_time = min(play_time, duration)
                         last_log_time = None
                         last_iter = time.time()
+                        refreshed_url, refreshed_mirrors = self._extract_video_streams(refreshed_meta)
+                        if refreshed_url:
+                            stream_url, mirrors = refreshed_url, refreshed_mirrors
+                        self._emit_video_preview(
+                            video_id=video_id,
+                            title=video_title,
+                            stream_url=stream_url,
+                            mirrors=mirrors,
+                            position=float(play_time),
+                            duration=float(duration),
+                            paused=False,
+                        )
 
                         logger.debug("Refreshed token: {}, duration: {}, play_time: {}", _dtoken, duration, play_time)
                         continue
@@ -1461,7 +1642,7 @@ class Chaoxing:
                         continue
 
                     if is_finish_report:
-                        return self._confirm_video_end(
+                        end_result = self._confirm_video_end(
                             _session,
                             _course,
                             _job,
@@ -1472,6 +1653,18 @@ class Chaoxing:
                             headers,
                             cancel_check=cancel_check,
                         )
+                        if end_result == StudyResult.SUCCESS:
+                            self._emit_video_preview(
+                                video_id=video_id,
+                                title=video_title,
+                                stream_url=stream_url,
+                                mirrors=mirrors,
+                                position=float(duration),
+                                duration=float(duration),
+                                paused=True,
+                            )
+                            final_preview_emitted = True
+                        return end_result
 
                 now = time.time()
                 raw_dt = now - last_iter
@@ -1500,14 +1693,43 @@ class Chaoxing:
                         progress_callback(_course, _job, float(play_time), float(duration))
                     except Exception as exc:
                         logger.debug(f"视频进度回调执行失败: {exc}")
+                self._emit_video_preview(
+                    video_id=video_id,
+                    title=video_title,
+                    stream_url=stream_url,
+                    mirrors=mirrors,
+                    position=float(play_time),
+                    duration=float(duration),
+                    paused=False,
+                )
 
                 if _wait_for_cancel(gc.THRESHOLD, cancel_check):
                     logger.warning("已停止, 中断当前任务: {}", _job['name'])
                     return StudyResult.SKIPPED
 
             logger.info("任务完成: {}", _job['name'])
+            self._emit_video_preview(
+                video_id=video_id,
+                title=video_title,
+                stream_url=stream_url,
+                mirrors=mirrors,
+                position=float(duration),
+                duration=float(duration),
+                paused=True,
+            )
+            final_preview_emitted = True
             return StudyResult.SUCCESS
         finally:
+            if not final_preview_emitted:
+                self._emit_video_preview(
+                    video_id=video_id,
+                    title=video_title,
+                    stream_url=stream_url,
+                    mirrors=mirrors,
+                    position=float(play_time),
+                    duration=float(duration),
+                    paused=True,
+                )
             try:
                 pbar.close()
             except OSError as exc:
@@ -1718,10 +1940,20 @@ class Chaoxing:
         if _is_cancelled(cancel_check):
             return False
         # An undecodable encrypted font goes straight to the no-answer path.
+        diagnostics = getattr(self.tiku, "query_diagnostics", None)
+        diag_before = len(diagnostics) if isinstance(diagnostics, list) else 0
         res = None if q.get("undecodable") else self.tiku.query(q)
         if _is_cancelled(cancel_check):
             return False
-        return self._apply_work_answer(q, res, origin_html)
+        source_label = ""
+        if isinstance(diagnostics, list) and len(diagnostics) > diag_before:
+            for item in reversed(diagnostics[diag_before:]):
+                if isinstance(item, dict) and item.get("status") == "selected" and item.get("source"):
+                    source_label = str(item.get("source") or "")
+                    break
+        if not source_label:
+            source_label = str(getattr(self.tiku, "last_query_source", "") or "")
+        return self._apply_work_answer(q, res, origin_html, source_label=source_label)
 
     def _query_work_questions(self, q_list, cancel_check, origin_html) -> int:
         """Query all questions via batch path when supported, otherwise single-question fallback."""
@@ -2369,6 +2601,8 @@ class Chaoxing:
             else (chapter_title or chapter_id or "-")
         )
 
+        quiz_title = str(_job.get("title") or _job.get("name") or chapter_title or "章节测验")
+
         if isinstance(_job, dict):
             _job.pop("_work_err", None)
 
@@ -2389,6 +2623,7 @@ class Chaoxing:
                 return StudyResult.SKIPPED
             if isinstance(_job, dict):
                 _job["_work_err"] = self._format_work_fetch_err(e)
+            self._emit_quiz_preview(title=quiz_title, stage="failed", questions=[])
             logger.error(
                 "章节测验页面解析异常（章节={}, jobid={}, {}: {}）",
                 chapter_desc,
@@ -2402,6 +2637,7 @@ class Chaoxing:
                 return StudyResult.SKIPPED
             if isinstance(_job, dict):
                 _job["_work_err"] = self._format_work_fetch_err(e)
+            self._emit_quiz_preview(title=quiz_title, stage="failed", questions=[])
             logger.error(
                 "章节测验请求失败（章节={}, jobid={}, {}: {}）",
                 chapter_desc,
@@ -2422,12 +2658,29 @@ class Chaoxing:
             )
             return StudyResult.SUCCESS
         origin_html = final_resp.text  # 用于配合输出网页源码, 帮助修复#391错误
+        quiz_title = str(
+            _job.get("title") or _job.get("name") or questions.get("title") or chapter_title or "章节测验"
+        )
+
+        # 实时预览阶段 1：题目已解析
+        self._emit_quiz_preview(
+            title=quiz_title,
+            stage="questions",
+            questions=self._build_quiz_preview_questions(questions["questions"], include_answers=False),
+        )
 
         # 搜题（优先使用支持分批查询的混合题库，兼容旧单题题库）
         total_questions = len(questions["questions"])
         found_answers = self._query_work_questions(questions["questions"], cancel_check, origin_html)
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
+
+        # 实时预览阶段 2：答案已解析填充
+        self._emit_quiz_preview(
+            title=quiz_title,
+            stage="filled",
+            questions=self._build_quiz_preview_questions(questions["questions"], include_answers=True),
+        )
         cover_rate = (found_answers / total_questions) * 100 if total_questions else 0.0
         logger.info(f"章节检测题库覆盖率： {cover_rate:.0f}%")
 
@@ -2454,6 +2707,11 @@ class Chaoxing:
                 edited_count = self._apply_review_edits(questions, edited, save_corrections=save_corr)
                 if edited_count:
                     logger.info(f"人工核验已应用 {edited_count} 道题目的答案修改")
+                    self._emit_quiz_preview(
+                        title=quiz_title,
+                        stage="filled",
+                        questions=self._build_quiz_preview_questions(questions["questions"], include_answers=True),
+                    )
                 questions["pyFlag"] = "" if action == "submit" else "1"
             else:
                 logger.warning("当前运行环境不支持人工核验界面，自动降级为仅保存")
@@ -2498,13 +2756,24 @@ class Chaoxing:
         if _is_cancelled(cancel_check):
             return StudyResult.SKIPPED
         ok, failed_result = self._post_work_form(_session, questions, job=_job)
+        preview_final_questions = self._build_quiz_preview_questions(submitted_questions, include_answers=True)
         if not ok:
+            self._emit_quiz_preview(
+                title=quiz_title,
+                stage="failed",
+                questions=preview_final_questions,
+            )
             if isinstance(_job, dict):
                 if failed_result == StudyResult.ERROR:
                     _job.setdefault("_work_err", "submit:error")
                 else:
                     _job.pop("_work_err", None)
             return failed_result
+        self._emit_quiz_preview(
+            title=quiz_title,
+            stage="saved" if questions["pyFlag"] == "1" else "submitted",
+            questions=preview_final_questions,
+        )
         if isinstance(_job, dict):
             _job.pop("_work_err", None)
         if reader is not None:

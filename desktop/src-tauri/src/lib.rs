@@ -4,6 +4,7 @@ pub mod migration;
 pub mod preferences;
 pub mod session_store;
 pub mod updater;
+pub mod video_proxy;
 pub mod window_close;
 pub mod windows_job;
 pub mod windows_system;
@@ -70,6 +71,12 @@ pub fn run() {
             app.manage(Arc::new(updater::UpdaterState::new_with_cache_dir(
                 preferences_dir,
             )));
+            let refresh_app = app.handle().clone();
+            app.manage(Arc::new(
+                video_proxy::VideoProxyState::new_with_refresh_callback(move |event| {
+                    let _ = refresh_app.emit_to("main", video_proxy::REFRESH_NEEDED_EVENT, event);
+                }),
+            ));
             let notice = Arc::new(Mutex::new(None));
             app.manage(StartupNotice(notice.clone()));
 
@@ -140,7 +147,8 @@ pub fn run() {
             backend_status, open_repository, open_ocs_docs, pick_download_dir, api_request,
             api_cancel, session_read, session_remember_login, session_remember_task, session_clear,
             close_prompt_shown, close_choice, preferences_read, preferences_write,
-            check_update, install_update, cancel_update_download, open_release_page
+            check_update, install_update, cancel_update_download, open_release_page,
+            video_proxy_register, video_proxy_update, video_proxy_revoke
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -155,6 +163,9 @@ pub fn run() {
             show_main_window(handle);
         }
         if let tauri::RunEvent::ExitRequested { .. } = event {
+            if let Some(proxy) = handle.try_state::<Arc<video_proxy::VideoProxyState>>() {
+                proxy.shutdown();
+            }
             if let Some(state) = handle.try_state::<Arc<BackendState>>() {
                 // Exit must never block the main thread on a stuck backend;
                 // the signals run inline, the reaping on a background thread.
@@ -898,6 +909,63 @@ fn cancel_update_download(
     Ok(updater_state.request_cancel())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct VideoProxyRegisterArgs {
+    url: String,
+    #[serde(default)]
+    mirrors: Option<Vec<String>>,
+    #[serde(default, alias = "video_id")]
+    video_id: Option<String>,
+    #[serde(default)]
+    referer: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct VideoProxyUpdateArgs {
+    token: String,
+    url: String,
+    #[serde(default)]
+    mirrors: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct VideoProxyRevokeArgs {
+    token: String,
+}
+
+#[tauri::command]
+fn video_proxy_register(
+    window: tauri::WebviewWindow,
+    proxy_state: tauri::State<'_, Arc<video_proxy::VideoProxyState>>,
+    ipc: tauri::ipc::Request<'_>,
+) -> Result<video_proxy::VideoProxyRegistration, String> {
+    let args: VideoProxyRegisterArgs = command_args(&window, &ipc)?;
+    proxy_state.register(args.url, args.mirrors, args.video_id, args.referer)
+}
+
+#[tauri::command]
+fn video_proxy_update(
+    window: tauri::WebviewWindow,
+    proxy_state: tauri::State<'_, Arc<video_proxy::VideoProxyState>>,
+    ipc: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let args: VideoProxyUpdateArgs = command_args(&window, &ipc)?;
+    proxy_state.update(&args.token, args.url, args.mirrors)
+}
+
+#[tauri::command]
+fn video_proxy_revoke(
+    window: tauri::WebviewWindow,
+    proxy_state: tauri::State<'_, Arc<video_proxy::VideoProxyState>>,
+    ipc: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let args: VideoProxyRevokeArgs = command_args(&window, &ipc)?;
+    proxy_state.revoke(&args.token)
+}
+
 #[cfg(test)]
 mod command_tests {
     use super::*;
@@ -1160,5 +1228,75 @@ mod command_tests {
             CloseDecision::Prompt(_)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_proxy_envelopes_enforce_exact_objects_and_optional_fields() {
+        let body = tauri::ipc::InvokeBody::Json;
+        let token = "a".repeat(64);
+
+        let minimal = decode_args::<VideoProxyRegisterArgs>(&body(json!({
+            "url": "https://s1.ananas.chaoxing.com/video.mp4"
+        })))
+        .expect("minimal register args ok");
+        assert!(minimal.mirrors.is_none());
+        assert!(minimal.video_id.is_none());
+        assert!(minimal.referer.is_none());
+
+        let full_camel = decode_args::<VideoProxyRegisterArgs>(&body(json!({
+            "url": "https://s1.ananas.chaoxing.com/video.mp4",
+            "mirrors": ["https://d0.cldisk.com/video.mp4"],
+            "videoId": "vid-1",
+            "referer": "https://mooc1.chaoxing.com/"
+        })))
+        .expect("camelCase register args ok");
+        assert_eq!(full_camel.video_id.as_deref(), Some("vid-1"));
+
+        let snake_alias = decode_args::<VideoProxyRegisterArgs>(&body(json!({
+            "url": "https://s1.ananas.chaoxing.com/video.mp4",
+            "video_id": "vid-2",
+            "mirrors": null,
+            "referer": null
+        })))
+        .expect("snake_case video_id alias ok");
+        assert_eq!(snake_alias.video_id.as_deref(), Some("vid-2"));
+
+        for rejected in [
+            json!(["https://s1.ananas.chaoxing.com/video.mp4"]),
+            json!({}),
+            json!({
+                "url": "https://s1.ananas.chaoxing.com/video.mp4",
+                "extra": true
+            }),
+        ] {
+            assert!(
+                decode_args::<VideoProxyRegisterArgs>(&body(rejected.clone())).is_err(),
+                "accepted invalid register envelope: {rejected}"
+            );
+        }
+
+        assert!(decode_args::<VideoProxyUpdateArgs>(&body(json!({
+            "token": token,
+            "url": "https://d0.cldisk.com/new.mp4",
+            "mirrors": ["https://mooc1.chaoxing.com/mirror.mp4"]
+        })))
+        .is_ok());
+        assert!(decode_args::<VideoProxyUpdateArgs>(&body(json!({
+            "token": token,
+            "url": "https://d0.cldisk.com/new.mp4",
+            "extra": 1
+        })))
+        .is_err());
+
+        assert!(decode_args::<VideoProxyRevokeArgs>(&body(json!({
+            "token": token
+        })))
+        .is_ok());
+        assert!(decode_args::<VideoProxyRevokeArgs>(&body(json!([token]))).is_err());
+        assert!(decode_args::<VideoProxyRevokeArgs>(&body(json!({
+            "token": token,
+            "force": true
+        })))
+        .is_err());
     }
 }

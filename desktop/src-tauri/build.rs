@@ -19,6 +19,9 @@ fn main() {
             "install_update",
             "cancel_update_download",
             "open_release_page",
+            "video_proxy_register",
+            "video_proxy_update",
+            "video_proxy_revoke",
         ]),
     ))
     .unwrap();

@@ -88,6 +88,7 @@ def initial_study_status(
         "homework_submit_mode": normalize_submit_mode(homework_submit_mode),
         "completion_stats": [],
         "manual_review_tasks": [],
+        "live_preview": {"video": None, "quiz": None},
         "stats": {
             "total_courses": 0, "completed_courses": 0, "failed_courses": 0,
             "skipped_courses": 0, "partial_courses": 0,
@@ -736,6 +737,38 @@ def run_study_task(
                             except Exception as exc:
                                 logger.warning("发送人工复核提醒通知失败: {}", redact(exc))
 
+                        def _on_video_preview(payload):
+                            if not isinstance(payload, dict):
+                                return
+                            try:
+                                store.update_video_preview(
+                                    task_id,
+                                    video_id=payload.get("video_id", ""),
+                                    title=payload.get("title", ""),
+                                    stream_url=payload.get("stream_url", ""),
+                                    mirrors=payload.get("mirrors"),
+                                    position=payload.get("position", 0.0),
+                                    duration=payload.get("duration", 0.0),
+                                    paused=payload.get("paused", False),
+                                    updated_at=payload.get("updated_at"),
+                                )
+                            except Exception as exc:
+                                logger.debug("更新视频实时预览状态失败: {}", redact(exc))
+
+                        def _on_quiz_preview(payload):
+                            if not isinstance(payload, dict):
+                                return
+                            try:
+                                store.update_quiz_preview(
+                                    task_id,
+                                    title=payload.get("title", ""),
+                                    stage=payload.get("stage", "questions"),
+                                    questions=payload.get("questions"),
+                                    updated_at=payload.get("updated_at"),
+                                )
+                            except Exception as exc:
+                                logger.debug("更新答题实时预览状态失败: {}", redact(exc))
+
                         common_config.update(
                             chapter_start_callback=progress.chapter_start,
                             chapter_result_callback=progress.chapter_result,
@@ -744,6 +777,8 @@ def run_study_task(
                             manual_review_resolve_callback=progress.resolve_manual_review,
                             manual_review_notify_callback=_notify_manual_reviews,
                             completion_stats_callback=lambda _c, stat: store.upsert_completion_stat(task_id, stat),
+                            on_video_preview=_on_video_preview,
+                            on_quiz_preview=_on_quiz_preview,
                             task_store=store,
                             task_id=task_id,
                             _manual_review_relogin_state=manual_relogin_state,

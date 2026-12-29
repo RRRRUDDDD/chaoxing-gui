@@ -646,6 +646,70 @@ class TaskStoreTests(unittest.TestCase):
                         resume_config={**base_resume, "catchup_rounds": invalid},
                     )
 
+    def test_live_preview_defaults_updates_pause_and_clear_semantics(self):
+        task_id = self.create()
+        expected_empty = {"video": None, "quiz": None}
+        self.assertEqual(self.store.get_status(task_id)["live_preview"], expected_empty)
+        self.assertEqual(self.store.get_details(task_id)["live_preview"], expected_empty)
+        self.assertEqual(self.store.get_snapshot(task_id)["live_preview"], expected_empty)
+
+        video = self.store.update_video_preview(
+            task_id,
+            video_id="obj-1",
+            title="第一讲",
+            stream_url="https://s1.ananas.chaoxing.com/video/1.mp4",
+            mirrors=["https://s1.ananas.chaoxing.com/video/1.mp4", "https://s2.ananas.chaoxing.com/video/1.mp4"],
+            position=12.5,
+            duration=120.0,
+            paused=False,
+            updated_at=1001.0,
+        )
+        self.assertEqual(video["video_id"], "obj-1")
+        self.assertEqual(video["mirrors"], ["https://s2.ananas.chaoxing.com/video/1.mp4"])
+        self.assertFalse(video["paused"])
+
+        quiz = self.store.update_quiz_preview(
+            task_id,
+            title="第一章测验",
+            stage="filled",
+            questions=[
+                {"id": "q1", "stem": "题1", "type": "single", "answer": "A", "source": "ocs"},
+                {"id": "q2", "stem": "题2", "type": "single", "answer": "B", "source": "ai_batch"},
+                {"id": "q3", "stem": "题3", "type": "judgement", "answer": "true", "source": "cache"},
+                {"id": "q4", "stem": "题4", "type": "completion", "answer": "x", "source": "manual"},
+            ],
+            updated_at=1002.0,
+        )
+        self.assertEqual(quiz["stage"], "filled")
+        self.assertEqual([q["source"] for q in quiz["questions"]], ["tiku", "ai", "cache", "manual"])
+
+        # Snapshot isolation
+        snap = self.store.get_snapshot(task_id)
+        snap["live_preview"]["video"]["title"] = "mutated"
+        snap["live_preview"]["quiz"]["questions"][0]["answer"] = "Z"
+        self.assertEqual(self.store.get_status(task_id)["live_preview"]["video"]["title"], "第一讲")
+        self.assertEqual(self.store.get_details(task_id)["live_preview"]["quiz"]["questions"][0]["answer"], "A")
+
+        # Invalid stage and invalid clear section raise ValueError
+        with self.assertRaises(ValueError):
+            self.store.update_quiz_preview(task_id, title="x", stage="unknown")
+        with self.assertRaises(ValueError):
+            self.store.clear_live_preview(task_id, section="audio")
+
+        # Partial clear (quiz only) preserves video
+        after_clear_quiz = self.store.clear_live_preview(task_id, section="quiz")
+        self.assertIsNotNone(after_clear_quiz["video"])
+        self.assertIsNone(after_clear_quiz["quiz"])
+
+        # Requesting cancel marks active video paused
+        self.store.request_cancel(task_id, "alice")
+        self.assertTrue(self.store.get_status(task_id)["live_preview"]["video"]["paused"])
+
+        # Finishing task clears live_preview completely
+        self.store.finish(task_id, "cancelled")
+        self.assertEqual(self.store.get_status(task_id)["live_preview"], expected_empty)
+        self.assertEqual(self.store.get_details(task_id)["live_preview"], expected_empty)
+
 
 if __name__ == "__main__":
     unittest.main()

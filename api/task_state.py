@@ -25,6 +25,170 @@ from api.privacy import redact, sanitize_errors
 TERMINAL_STATES = frozenset({"completed", "error", "partial", "cancelled"})
 MANUAL_REVIEW_STATUSES = frozenset({"pending_confirm", "manual_required", "resolved"})
 CAPTCHA_ACTIONS = frozenset({"submit", "refresh", "skip"})
+QUIZ_PREVIEW_STAGES = frozenset({"questions", "filled", "saved", "submitted", "failed"})
+QUIZ_PREVIEW_SOURCES = frozenset({"tiku", "ai", "cache", "manual"})
+LIVE_PREVIEW_SECTIONS = frozenset({"video", "quiz"})
+_MAX_QUIZ_PREVIEW_QUESTIONS = 200
+_MAX_VIDEO_PREVIEW_MIRRORS = 16
+
+
+def default_live_preview() -> dict:
+    """Return a fresh empty live_preview container."""
+    return {"video": None, "quiz": None}
+
+
+def _finite_non_negative_float(value, default: float = 0.0) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(num) or num < 0.0:
+        return default
+    return num
+
+
+def _finite_timestamp(value, fallback: float) -> float:
+    if value is None or isinstance(value, bool):
+        return float(fallback)
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return float(fallback)
+    return num if math.isfinite(num) else float(fallback)
+
+
+def normalize_quiz_preview_source(value) -> str:
+    """Normalize a question answer origin to one of {'tiku', 'ai', 'cache', 'manual'}."""
+    raw = "" if value is None else str(value).strip().lower()
+    if raw in QUIZ_PREVIEW_SOURCES:
+        return raw
+    if raw in {"answer_cache", "local_cache", "cached"}:
+        return "cache"
+    if raw == "llm" or raw.startswith("ai_") or raw.startswith("ai-"):
+        if raw in {"ai_exact", "ai_fuzzy", "ai_same", "ai_same_hit"}:
+            return "tiku"
+        return "ai"
+    if raw in {"ocs", "local", "local_same", "bank", "cover", "tiku_ocs", "tiku_hybrid"}:
+        return "tiku"
+    return "manual"
+
+
+def normalize_video_preview(
+    *,
+    video_id,
+    title,
+    stream_url="",
+    mirrors=None,
+    position=0.0,
+    duration=0.0,
+    paused=False,
+    updated_at=None,
+    default_updated_at: float | None = None,
+) -> dict:
+    """Normalize a read-only video live preview payload."""
+    clean_stream_url = "" if stream_url is None else str(stream_url).strip()
+    clean_mirrors: list[str] = []
+    seen_urls: set[str] = set()
+    if clean_stream_url:
+        seen_urls.add(clean_stream_url)
+    if isinstance(mirrors, (list, tuple)):
+        for raw_url in mirrors:
+            if not isinstance(raw_url, str):
+                continue
+            cleaned = raw_url.strip()
+            if not cleaned or cleaned in seen_urls:
+                continue
+            seen_urls.add(cleaned)
+            clean_mirrors.append(cleaned)
+            if len(clean_mirrors) >= _MAX_VIDEO_PREVIEW_MIRRORS:
+                break
+    fallback_ts = time.time() if default_updated_at is None else float(default_updated_at)
+    return {
+        "video_id": "" if video_id is None else str(video_id).strip(),
+        "title": "" if title is None else str(title).strip(),
+        "stream_url": clean_stream_url,
+        "mirrors": clean_mirrors,
+        "position": _finite_non_negative_float(position, 0.0),
+        "duration": _finite_non_negative_float(duration, 0.0),
+        "paused": bool(paused),
+        "updated_at": _finite_timestamp(updated_at, fallback_ts),
+    }
+
+
+def normalize_quiz_preview_question(item: dict) -> dict:
+    """Normalize a single quiz preview question entry."""
+    if not isinstance(item, dict):
+        raise ValueError("答题预览题目条目必须为对象")
+    raw_stem = item.get("stem") if "stem" in item else item.get("title")
+    return {
+        "id": "" if item.get("id") is None else str(item.get("id")).strip(),
+        "stem": "" if raw_stem is None else str(raw_stem).strip(),
+        "type": "" if item.get("type") is None else str(item.get("type")).strip(),
+        "answer": "" if item.get("answer") is None else str(item.get("answer")).strip(),
+        "source": normalize_quiz_preview_source(item.get("source")),
+    }
+
+
+def normalize_quiz_preview(
+    *,
+    title,
+    stage,
+    questions=None,
+    updated_at=None,
+    default_updated_at: float | None = None,
+) -> dict:
+    """Validate and normalize a read-only quiz live preview payload."""
+    clean_stage = "" if stage is None else str(stage).strip().lower()
+    if clean_stage not in QUIZ_PREVIEW_STAGES:
+        raise ValueError(f"无效的答题预览阶段: {stage}")
+    normalized_questions: list[dict] = []
+    if questions is not None:
+        if not isinstance(questions, (list, tuple)):
+            raise ValueError("questions 必须为列表")
+        for raw_q in questions[:_MAX_QUIZ_PREVIEW_QUESTIONS]:
+            if isinstance(raw_q, dict):
+                normalized_questions.append(normalize_quiz_preview_question(raw_q))
+    fallback_ts = time.time() if default_updated_at is None else float(default_updated_at)
+    return {
+        "title": "" if title is None else str(title).strip(),
+        "stage": clean_stage,
+        "questions": normalized_questions,
+        "updated_at": _finite_timestamp(updated_at, fallback_ts),
+    }
+
+
+def _normalize_live_preview(raw, *, default_updated_at: float | None = None) -> dict:
+    if not isinstance(raw, dict):
+        return default_live_preview()
+    video_raw = raw.get("video")
+    quiz_raw = raw.get("quiz")
+    video = None
+    if isinstance(video_raw, dict):
+        video = normalize_video_preview(
+            video_id=video_raw.get("video_id", ""),
+            title=video_raw.get("title", ""),
+            stream_url=video_raw.get("stream_url", ""),
+            mirrors=video_raw.get("mirrors"),
+            position=video_raw.get("position", 0.0),
+            duration=video_raw.get("duration", 0.0),
+            paused=video_raw.get("paused", False),
+            updated_at=video_raw.get("updated_at"),
+            default_updated_at=default_updated_at,
+        )
+    quiz = None
+    if isinstance(quiz_raw, dict):
+        stage_val = quiz_raw.get("stage")
+        if isinstance(stage_val, str) and stage_val.strip().lower() in QUIZ_PREVIEW_STAGES:
+            quiz = normalize_quiz_preview(
+                title=quiz_raw.get("title", ""),
+                stage=stage_val,
+                questions=quiz_raw.get("questions"),
+                updated_at=quiz_raw.get("updated_at"),
+                default_updated_at=default_updated_at,
+            )
+    return {"video": video, "quiz": quiz}
 
 
 def _format_captcha_data_url(image_data, mime_type: str = "image/png") -> tuple[str, str]:
@@ -269,10 +433,18 @@ class TaskStore:
                 if "manual_review_tasks" in state
                 else detail_state.get("manual_review_tasks")
             )
+            live_preview = _normalize_live_preview(
+                state.get("live_preview")
+                if "live_preview" in state
+                else detail_state.get("live_preview"),
+                default_updated_at=self._wall_time(),
+            )
             state["completion_stats"] = deepcopy(completion_stats)
             state["manual_review_tasks"] = deepcopy(manual_review_tasks)
+            state["live_preview"] = deepcopy(live_preview)
             detail_state["completion_stats"] = deepcopy(completion_stats)
             detail_state["manual_review_tasks"] = deepcopy(manual_review_tasks)
+            detail_state["live_preview"] = deepcopy(live_preview)
             task = _Task(
                 account=account,
                 status=state,
@@ -383,8 +555,10 @@ class TaskStore:
             )
             task.status["completion_stats"] = deepcopy(completion_stats)
             task.status["manual_review_tasks"] = deepcopy(manual_review_tasks)
+            task.status["live_preview"] = default_live_preview()
             task.details["completion_stats"] = deepcopy(completion_stats)
             task.details["manual_review_tasks"] = deepcopy(manual_review_tasks)
+            task.details["live_preview"] = default_live_preview()
             task.logs = deque(maxlen=self._max_logs)
             task.sequence = 0
             try:
@@ -421,6 +595,7 @@ class TaskStore:
                 recovery_msg = "任务已结束，但保存结果失败；重新打开时可能需要再次核对学习进度"
             else:
                 task.status.update(status="interrupted", resume_error=error)
+                self._pause_video_preview_locked(task)
                 pending_write = self._prepare_write_locked(task_id, task)
         if pending_write is not None:
             try:
@@ -468,6 +643,7 @@ class TaskStore:
                 outcome = "cancelled"
             else:
                 task.status["cancel_requested"] = True
+                self._pause_video_preview_locked(task)
                 pending_write = self._prepare_write_locked(task_id, task)
                 outcome = "stopping"
         if pending_write is not None:
@@ -568,6 +744,7 @@ class TaskStore:
                 task.review_decision = None
                 task.review_event.clear()
                 task.status["pending_quiz_review"] = pending
+                self._pause_video_preview_locked(task)
                 review_event = task.review_event
 
             while True:
@@ -672,6 +849,7 @@ class TaskStore:
                 task.face_action = None
                 task.face_event.clear()
                 task.status["pending_face_verify"] = pending
+                self._pause_video_preview_locked(task)
                 face_event = task.face_event
 
             poll_count = 0
@@ -860,6 +1038,7 @@ class TaskStore:
                 task.captcha_event.clear()
                 task.status["captcha_prompt"] = deepcopy(prompt)
                 task.details["captcha_prompt"] = deepcopy(prompt)
+                self._pause_video_preview_locked(task)
                 captcha_event = task.captcha_event
 
             while True:
@@ -1104,8 +1283,10 @@ class TaskStore:
         )
         status["completion_stats"] = deepcopy(completion_stats)
         status["manual_review_tasks"] = deepcopy(manual_review_tasks)
+        status["live_preview"] = default_live_preview()
         details["completion_stats"] = deepcopy(completion_stats)
         details["manual_review_tasks"] = deepcopy(manual_review_tasks)
+        details["live_preview"] = default_live_preview()
         return _Task(
             account=account, status=status, details=details, resume_config=resume_config,
             logs=deque(logs[-self._max_logs:], maxlen=self._max_logs),
@@ -1312,6 +1493,7 @@ class TaskStore:
         snapshot.setdefault("completion_stats", [])
         snapshot.setdefault("manual_review_tasks", [])
         snapshot.setdefault("captcha_prompt", None)
+        snapshot.setdefault("live_preview", default_live_preview())
         sanitize_errors(snapshot)
         return snapshot
 
@@ -1325,11 +1507,12 @@ class TaskStore:
         snapshot.setdefault("completion_stats", [])
         snapshot.setdefault("manual_review_tasks", [])
         snapshot.setdefault("captcha_prompt", None)
+        snapshot.setdefault("live_preview", default_live_preview())
         sanitize_errors(snapshot)
         return snapshot
 
     def get_snapshot(self, task_id: str) -> dict:
-        """Return an atomic combined snapshot of status, details, completion_stats, manual_review_tasks, and captcha_prompt."""
+        """Return an atomic combined snapshot of status, details, completion_stats, manual_review_tasks, captcha_prompt, and live_preview."""
         with self._lock:
             self._cleanup_locked()
             task = self._tasks.get(task_id)
@@ -1340,9 +1523,11 @@ class TaskStore:
         status_snap.setdefault("completion_stats", [])
         status_snap.setdefault("manual_review_tasks", [])
         status_snap.setdefault("captcha_prompt", None)
+        status_snap.setdefault("live_preview", default_live_preview())
         details_snap.setdefault("completion_stats", deepcopy(status_snap["completion_stats"]))
         details_snap.setdefault("manual_review_tasks", deepcopy(status_snap["manual_review_tasks"]))
         details_snap.setdefault("captcha_prompt", deepcopy(status_snap["captcha_prompt"]))
+        details_snap.setdefault("live_preview", deepcopy(status_snap["live_preview"]))
         sanitize_errors(status_snap)
         sanitize_errors(details_snap)
         return {
@@ -1351,7 +1536,108 @@ class TaskStore:
             "completion_stats": deepcopy(status_snap["completion_stats"]),
             "manual_review_tasks": deepcopy(status_snap["manual_review_tasks"]),
             "captcha_prompt": deepcopy(status_snap["captcha_prompt"]),
+            "live_preview": deepcopy(status_snap["live_preview"]),
         }
+
+    def _pause_video_preview_locked(self, task: _Task) -> None:
+        now = self._wall_time()
+        for container in (task.status, task.details):
+            preview = container.get("live_preview")
+            if isinstance(preview, dict) and isinstance(preview.get("video"), dict):
+                preview["video"]["paused"] = True
+                preview["video"]["updated_at"] = now
+
+    def update_video_preview(
+        self,
+        task_id: str,
+        *,
+        video_id,
+        title,
+        stream_url="",
+        mirrors=None,
+        position=0.0,
+        duration=0.0,
+        paused=False,
+        updated_at=None,
+    ) -> dict:
+        """Update the read-only live video preview payload for a task."""
+        entry = normalize_video_preview(
+            video_id=video_id,
+            title=title,
+            stream_url=stream_url,
+            mirrors=mirrors,
+            position=position,
+            duration=duration,
+            paused=paused,
+            updated_at=updated_at,
+            default_updated_at=self._wall_time(),
+        )
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            if task.status.get("status") in TERMINAL_STATES:
+                entry["paused"] = True
+            for container in (task.status, task.details):
+                preview = container.get("live_preview")
+                if not isinstance(preview, dict):
+                    preview = default_live_preview()
+                    container["live_preview"] = preview
+                preview["video"] = deepcopy(entry)
+        return deepcopy(entry)
+
+    def update_quiz_preview(
+        self,
+        task_id: str,
+        *,
+        title,
+        stage,
+        questions=None,
+        updated_at=None,
+    ) -> dict:
+        """Update the read-only live quiz preview payload for a task."""
+        entry = normalize_quiz_preview(
+            title=title,
+            stage=stage,
+            questions=questions,
+            updated_at=updated_at,
+            default_updated_at=self._wall_time(),
+        )
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            for container in (task.status, task.details):
+                preview = container.get("live_preview")
+                if not isinstance(preview, dict):
+                    preview = default_live_preview()
+                    container["live_preview"] = preview
+                preview["quiz"] = deepcopy(entry)
+        return deepcopy(entry)
+
+    def clear_live_preview(self, task_id: str, *, section: str | None = None) -> dict:
+        """Clear video, quiz, or both sections of a task's live_preview state."""
+        if section is not None and section not in LIVE_PREVIEW_SECTIONS:
+            raise ValueError(f"无效的实时预览分区: {section}")
+        with self._lock:
+            self._cleanup_locked()
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise TaskNotFound(task_id)
+            for container in (task.status, task.details):
+                preview = container.get("live_preview")
+                if not isinstance(preview, dict):
+                    preview = default_live_preview()
+                    container["live_preview"] = preview
+                if section is None:
+                    preview["video"] = None
+                    preview["quiz"] = None
+                else:
+                    preview[section] = None
+            snapshot = deepcopy(task.status["live_preview"])
+        return snapshot
 
     def set_completion_stats(self, task_id: str, stats: list[dict]) -> list[dict]:
         """Replace structured per-course completion_stats in both status and details."""
@@ -1528,6 +1814,8 @@ class TaskStore:
         if error is not None:
             task.status["error"] = redact(error)
         task.details["active_jobs"] = {}
+        task.status["live_preview"] = default_live_preview()
+        task.details["live_preview"] = default_live_preview()
         task.expires_at = self._clock() + self._ttl
         heappush(self._expirations, (task.expires_at, task_id))
         if self._active_accounts.get(task.account) == task_id:

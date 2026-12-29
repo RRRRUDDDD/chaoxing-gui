@@ -6,6 +6,8 @@ import {
   createPollingEngine,
   createTaskRuntime,
   isSameCaptchaPrompt,
+  isSameLivePreview,
+  normalizeLivePreview,
 } from './taskPollingEngine';
 import {
   computeDerived,
@@ -31,6 +33,21 @@ const INITIAL_CAPTCHA_STATE = Object.freeze({
   refreshingCaptcha: false,
   captchaError: '',
 });
+
+const INITIAL_LIVE_PREVIEW_STATE = Object.freeze({
+  livePreview: null,
+});
+
+export const selectLivePreview = (state) => {
+  if (selectIsTerminal(state)) return null;
+  if (state.taskData && Object.prototype.hasOwnProperty.call(state.taskData, 'live_preview')) {
+    return state.taskData.live_preview || null;
+  }
+  if (state.details && Object.prototype.hasOwnProperty.call(state.details, 'live_preview')) {
+    return state.details.live_preview || null;
+  }
+  return state.livePreview || null;
+};
 
 export const selectCaptchaPrompt = (state) => {
   if (selectIsTerminal(state)) return null;
@@ -75,6 +92,26 @@ function computeCaptchaDerived(merged, prevState) {
   return { captchaPrompt };
 }
 
+function computeLivePreviewDerived(merged, prevState) {
+  const isTerminal = selectIsTerminal(merged);
+  if (isTerminal) {
+    return { livePreview: null };
+  }
+  const hasTaskPreview = Boolean(
+    merged.taskData && Object.prototype.hasOwnProperty.call(merged.taskData, 'live_preview'),
+  );
+  const hasDetailPreview = Boolean(
+    merged.details && Object.prototype.hasOwnProperty.call(merged.details, 'live_preview'),
+  );
+  const rawPreview = hasTaskPreview
+    ? normalizeLivePreview(merged.taskData.live_preview)
+    : (hasDetailPreview ? normalizeLivePreview(merged.details.live_preview) : (merged.livePreview || null));
+  const livePreview = isSameLivePreview(prevState?.livePreview, rawPreview)
+    ? (prevState?.livePreview ?? rawPreview)
+    : rawPreview;
+  return { livePreview };
+}
+
 // Module-level singleton runtime engine state (outside Zustand reactive state).
 const runtime = createTaskRuntime();
 
@@ -94,6 +131,7 @@ export const useTaskStore = create((set, get) => {
         ...partial,
         ...computeDerived(merged, state),
         ...computeCaptchaDerived(merged, state),
+        ...computeLivePreviewDerived(merged, state),
       };
     });
   };
@@ -105,7 +143,10 @@ export const useTaskStore = create((set, get) => {
     const prevId = get().taskId;
     const result = baseActions.attachTask(...args);
     if (get().taskId !== prevId) {
-      patchState(INITIAL_CAPTCHA_STATE);
+      patchState({
+        ...INITIAL_CAPTCHA_STATE,
+        ...INITIAL_LIVE_PREVIEW_STATE,
+      });
     }
     return result;
   };
@@ -115,6 +156,7 @@ export const useTaskStore = create((set, get) => {
     set({
       ...createInitialTaskState(),
       ...INITIAL_CAPTCHA_STATE,
+      ...INITIAL_LIVE_PREVIEW_STATE,
     });
   };
 
@@ -214,6 +256,7 @@ export const useTaskStore = create((set, get) => {
   return {
     ...createInitialTaskState(),
     ...INITIAL_CAPTCHA_STATE,
+    ...INITIAL_LIVE_PREVIEW_STATE,
     ...baseActions,
     attachTask,
     resetForLogout,

@@ -499,6 +499,12 @@ def init_chaoxing(common_config, tiku_config):
         extra_kwargs["quiz_review_handler"] = common_config["quiz_review_handler"]
     if callable(common_config.get("captcha_handler")):
         extra_kwargs["captcha_handler"] = common_config["captcha_handler"]
+    if callable(common_config.get("preview_callback")):
+        extra_kwargs["preview_callback"] = common_config["preview_callback"]
+    if callable(common_config.get("on_video_preview")):
+        extra_kwargs["on_video_preview"] = common_config["on_video_preview"]
+    if callable(common_config.get("on_quiz_preview")):
+        extra_kwargs["on_quiz_preview"] = common_config["on_quiz_preview"]
     chaoxing = Chaoxing(account=account, tiku=tiku, query_delay=query_delay, **extra_kwargs)
 
     return chaoxing

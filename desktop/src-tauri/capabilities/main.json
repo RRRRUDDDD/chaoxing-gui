@@ -21,6 +21,9 @@
     "allow-install-update",
     "allow-cancel-update-download",
     "allow-open-release-page",
+    "allow-video-proxy-register",
+    "allow-video-proxy-update",
+    "allow-video-proxy-revoke",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

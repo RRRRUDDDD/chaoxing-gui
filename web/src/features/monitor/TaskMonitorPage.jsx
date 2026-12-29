@@ -12,6 +12,7 @@ import { ActiveJobsCard } from './ActiveJobsCard';
 import { ChapterProgressList } from './ChapterProgressList';
 import { CourseToolMonitor } from './CourseToolMonitor';
 import { ExecutionLogViewer } from './ExecutionLogViewer';
+import { LivePreviewDrawer } from './LivePreviewDrawer';
 import {
   makePreviewStatus,
   PREVIEW_DETAILS,
@@ -76,6 +77,7 @@ export function TaskMonitorPage({
     status,
     taskData: storeTaskData,
     details: storeDetails,
+    livePreview: storeLivePreview,
     logs: storeLogs,
     logsTruncated: storeLogsTruncated,
     finalDetailsReady,
@@ -96,6 +98,7 @@ export function TaskMonitorPage({
     status: s.status,
     taskData: s.taskData,
     details: s.details,
+    livePreview: s.livePreview,
     logs: s.logs,
     logsTruncated: s.logsTruncated,
     finalDetailsReady: s.finalDetailsReady,
@@ -162,6 +165,10 @@ export function TaskMonitorPage({
     () => (!terminal && rawActiveJobs ? Object.entries(rawActiveJobs) : []),
     [terminal, rawActiveJobs],
   );
+  const livePreview = !preview && !missing && !terminal
+    ? (taskStatus?.live_preview || taskDetails?.live_preview || storeLivePreview || null)
+    : null;
+  const showLivePreview = !preview && !isToolTask && !missing && !terminal;
 
   const statusInfo = useMemo(
     () => resolveStatusInfo({ recovering, recoveryError, missing, taskStatus, stopPending, isToolTask }),
@@ -383,6 +390,9 @@ export function TaskMonitorPage({
             {noticesEl}
             {toolMonitorEl}
             <ActiveJobsCard activeJobs={activeJobs} />
+            {showLivePreview && (
+              <LivePreviewDrawer livePreview={livePreview} taskStatus={taskStatus?.status} />
+            )}
             <TaskMonitorSummary {...summaryProps} canStop={false} />
           </div>
         )}
@@ -424,6 +434,9 @@ export function TaskMonitorPage({
         {noticesEl}
         {toolMonitorEl}
         <ActiveJobsCard activeJobs={activeJobs} />
+        {showLivePreview && (
+          <LivePreviewDrawer livePreview={livePreview} taskStatus={taskStatus?.status} />
+        )}
 
         <div className="space-y-4">
           <SegmentedButton
