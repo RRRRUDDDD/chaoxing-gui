@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { useInRouterContext, useNavigate, useParams, type NavigateFunction } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { Bot, MonitorPlay } from 'lucide-react';
+import { BookOpen, Bot, LayoutGrid, MonitorPlay, ScrollText } from 'lucide-react';
 import { courseToolLabels } from '../../lib/courseTools';
-import { Button, EmptyState, SegmentedButton } from '../../components/ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  SegmentedButton,
+  WorkspaceBar,
+  WorkspacePillTrack,
+  workspacePillTabClass,
+} from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
 import { validTaskId } from '../../lib/sessionStore';
 import { isTerminalStatus } from '../../lib/taskPolling';
@@ -435,7 +443,7 @@ export function TaskMonitorPage({
         )}
 
         {mobileTab === 'details' && (
-          <div className="rounded-[24px] bg-app-canvas p-4">{chapterListEl}</div>
+          <div>{chapterListEl}</div>
         )}
 
         {mobileTab === 'logs' && (
@@ -447,59 +455,87 @@ export function TaskMonitorPage({
     );
   }
 
-  return (
-    <div className="flex flex-col gap-4 p-4 lg:flex-row lg:items-start">
-      {inRouter && <RouterMonitorBridge navRef={navRef} preview={preview} username={username} />}
-      <div className="min-w-0 flex-1 space-y-5 rounded-[24px] bg-app-canvas p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-secondary-container text-on-secondary-container">
-              <MonitorPlay className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="truncate text-lg font-semibold text-on-surface">{pageTitle}</h1>
-              <p className="truncate text-xs text-on-surface-variant">实时跟踪章节进度、活跃视频与执行日志</p>
-            </div>
-          </div>
+  const desktopViewTabs: ReadonlyArray<{
+    value: DesktopMonitorTab;
+    label: string;
+    icon: typeof LayoutGrid;
+  }> = [
+    { value: 'all', label: '全部视图', icon: LayoutGrid },
+    { value: 'details', label: `课程明细 (${taskDetails?.courses?.length || 0})`, icon: BookOpen },
+    { value: 'logs', label: `执行日志 (${logs.length})`, icon: ScrollText },
+  ];
 
-          <Button type="button" variant="tonal" size="sm" onClick={handleOpenCopilot}>
-            <Bot className="h-4 w-4" aria-hidden="true" />
-            AI 助手
-          </Button>
+  return (
+    <div className="flex min-h-full w-full flex-col" data-testid="task-monitor-page">
+      {inRouter && <RouterMonitorBridge navRef={navRef} preview={preview} username={username} />}
+
+      {/* Unified Sticky Workspace Bar (52px) */}
+      <WorkspaceBar data-testid="monitor-workspace-bar">
+        <div
+          role="radiogroup"
+          aria-label="明细与日志切换"
+          className="no-scrollbar flex max-w-full min-w-0 items-center overflow-x-auto"
+        >
+          <WorkspacePillTrack>
+            {desktopViewTabs.map((item) => {
+              const Icon = item.icon;
+              const active = desktopTab === item.value;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setDesktopTab(item.value)}
+                  className={workspacePillTabClass(active, 'tnum')}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </WorkspacePillTrack>
         </div>
 
-        {noticesEl}
-        {toolMonitorEl}
-        <ActiveJobsCard activeJobs={activeJobs} />
-        {showLivePreview && (
-          <LivePreviewDrawer livePreview={livePreview} taskStatus={taskStatus?.status} />
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="hidden items-center gap-2 md:flex">
+            <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-on-surface-variant">
+              <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span className="truncate">{pageTitle}</span>
+            </span>
+            <Badge variant={statusInfo.badgeVariant} size="sm">{statusInfo.text}</Badge>
+          </div>
 
-        <div className="space-y-4">
-          <SegmentedButton
+          <Button
+            type="button"
+            variant="tonal"
             size="sm"
-            ariaLabel="明细与日志切换"
-            value={desktopTab}
-            onChange={(value) => {
-              if (value === 'all' || value === 'details' || value === 'logs') {
-                setDesktopTab(value);
-              }
-            }}
-            options={[
-              { value: 'all', label: '全部视图' },
-              { value: 'details', label: `课程明细 (${taskDetails?.courses?.length || 0})` },
-              { value: 'logs', label: `执行日志 (${logs.length})` },
-            ]}
-          />
+            onClick={handleOpenCopilot}
+            className="h-7 px-2.5 text-xs"
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>AI 助手</span>
+          </Button>
+        </div>
+      </WorkspaceBar>
+
+      <div className="flex w-full flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-start">
+        <div className="min-w-0 flex-1 space-y-4">
+          {noticesEl}
+          {toolMonitorEl}
+          <ActiveJobsCard activeJobs={activeJobs} />
+          {showLivePreview && (
+            <LivePreviewDrawer livePreview={livePreview} taskStatus={taskStatus?.status} />
+          )}
 
           {(desktopTab === 'all' || desktopTab === 'details') && chapterListEl}
           {(desktopTab === 'all' || desktopTab === 'logs') && (
             <ExecutionLogViewer logs={logs} truncated={logsTruncated} />
           )}
         </div>
-      </div>
 
-      <TaskMonitorSummary {...summaryProps} canStop={canStop} />
+        <TaskMonitorSummary {...summaryProps} canStop={canStop} />
+      </div>
     </div>
   );
 }

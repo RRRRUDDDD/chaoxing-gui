@@ -191,7 +191,7 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
     <section
       aria-label="日志工具"
       className={cn(
-        'flex min-w-0 flex-col rounded-[20px] bg-app-card-tonal p-4',
+        'flex min-w-0 flex-col rounded-[16px] bg-app-card-tonal p-4 sm:p-5',
         fillHeight && 'h-full min-h-0 flex-1',
         className,
       )}

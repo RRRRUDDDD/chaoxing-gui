@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { BookOpen, Crosshair } from 'lucide-react';
-import { Button, EmptyState, FilterChip } from '../../components/ui';
+import { Badge, Button, EmptyState, FilterChip } from '../../components/ui';
 import { chapterState } from '../../lib/taskPolling';
 import {
   ChapterCourseRow,
@@ -139,11 +139,13 @@ export const ChapterProgressList = memo(function ChapterProgressList({
 
   if (!courses.length) {
     return (
-      <EmptyState
-        icon={<BookOpen className="h-5 w-5" />}
-        title="暂无课程明细"
-        description="任务启动后，这里将按课程与章节实时展示完成状态和平台复核结果。"
-      />
+      <section aria-label="课程明细" className="rounded-[16px] bg-app-card-tonal p-4 sm:p-5">
+        <EmptyState
+          icon={<BookOpen className="h-5 w-5" />}
+          title="暂无课程明细"
+          description="任务启动后，这里将按课程与章节实时展示完成状态和平台复核结果。"
+        />
+      </section>
     );
   }
 
@@ -155,27 +157,38 @@ export const ChapterProgressList = memo(function ChapterProgressList({
   ];
 
   return (
-    <section aria-label="课程明细" className="space-y-3">
+    <section
+      aria-label="课程明细"
+      className="space-y-3 rounded-[16px] bg-app-card-tonal p-4 sm:p-5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="课程状态筛选">
-          {filterOptions.map((item) => (
-            <FilterChip
-              key={item.id}
-              selected={activeFilter === item.id}
-              onClick={() => setFilter(item.id)}
-              className="tnum"
-            >
-              {item.label}
-            </FilterChip>
-          ))}
+        <div className="flex items-center gap-2">
+          <BookOpen className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-[15px] font-semibold text-on-surface">课程明细</h2>
+          <Badge variant="neutral" size="sm" className="tnum">
+            {visibleCourses.length} / {courses.length}
+          </Badge>
         </div>
 
         {hasLocatableCurrent && (
-          <Button type="button" variant="text" size="sm" onClick={locateCurrentChapter}>
+          <Button type="button" variant="text" size="sm" onClick={locateCurrentChapter} className="h-8 px-2.5 text-xs">
             <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
             定位当前章节
           </Button>
         )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="课程状态筛选">
+        {filterOptions.map((item) => (
+          <FilterChip
+            key={item.id}
+            selected={activeFilter === item.id}
+            onClick={() => setFilter(item.id)}
+            className="tnum"
+          >
+            {item.label}
+          </FilterChip>
+        ))}
       </div>
 
       {visibleCourses.length === 0 ? (

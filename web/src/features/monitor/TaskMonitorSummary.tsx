@@ -127,7 +127,7 @@ export const TaskMonitorSummary = memo(function TaskMonitorSummary({
   return (
     <aside
       aria-label="任务摘要面板"
-      className="flex w-full shrink-0 flex-col gap-4 rounded-[24px] bg-surface-container-low p-5 lg:sticky lg:top-4 lg:w-[328px] xl:w-[344px]"
+      className="flex w-full shrink-0 flex-col gap-4 rounded-[16px] bg-app-card-tonal p-4 sm:p-5 lg:sticky lg:top-[68px] lg:w-[328px] xl:w-[344px]"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">

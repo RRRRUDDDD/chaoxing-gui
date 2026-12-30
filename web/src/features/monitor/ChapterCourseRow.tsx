@@ -153,7 +153,7 @@ export const ChapterCourseRow = memo(function ChapterCourseRow({
   return (
     <div
       ref={(el) => registerRowRef(`course:${course.id}`, el)}
-      className="overflow-hidden rounded-[16px] bg-app-card-tonal"
+      className="overflow-hidden rounded-[12px] border border-outline-variant/50 bg-app-canvas"
     >
       {expandable ? (
         <button
