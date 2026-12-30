@@ -245,7 +245,7 @@
     @apply bg-surface-container text-on-surface font-sans;
     min-width: 320px;
     min-height: 100vh;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   :root[data-theme="dark"] select option {
@@ -354,6 +354,15 @@
     pointer-events: auto;
   }
 
+  /* 隐藏滚动条（配合触摸横滑与边缘渐隐提示使用） */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
   /* Tauri 内容区文本选中与复制语义类 */
   .selectable-content {
     user-select: text;
@@ -361,7 +370,158 @@
   }
 }
 
+/* 横向横滑容器的渐隐边缘提示（优先使用 scroll-driven animation，旧内核通过 .has-fade-start / .has-fade-end 类降级） */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes scroll-fade-reveal-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes scroll-fade-hide-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
 @layer components {
+  .scroll-fade-x {
+    --fade-size: 2rem;
+    scroll-padding-inline: var(--fade-size);
+    -webkit-mask-image:
+      linear-gradient(
+        to right,
+        transparent 0,
+        black var(--fade-start),
+        black calc(100% - var(--fade-end)),
+        transparent 100%
+      );
+    mask-image:
+      linear-gradient(
+        to right,
+        transparent 0,
+        black var(--fade-start),
+        black calc(100% - var(--fade-end)),
+        transparent 100%
+      );
+    transition: --fade-start 160ms ease, --fade-end 160ms ease;
+  }
+
+  .scroll-fade-x.has-fade-start {
+    --fade-start: var(--fade-size);
+  }
+
+  .scroll-fade-x.has-fade-end {
+    --fade-end: var(--fade-size);
+  }
+
+  @supports (animation-timeline: scroll(self inline)) {
+    .scroll-fade-x {
+      transition: none;
+      animation: scroll-fade-reveal-start linear both, scroll-fade-hide-end linear both;
+      animation-timeline: scroll(self inline);
+      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+    }
+  }
+
+  /* 课程工具栏容器查询：随卡片自身宽度自适应，不依赖全局视口宽度 */
+  .course-toolbar-container {
+    container: course-toolbar / inline-size;
+  }
+
+  .course-toolbar-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+  }
+
+  .course-toolbar-search {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .course-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .course-toolbar-filter-track {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .course-toolbar-filter-track .course-filter-btn {
+    flex: 1 1 0%;
+  }
+
+  .course-toolbar-divider {
+    display: none;
+  }
+
+  @container course-toolbar (inline-size >= 620px) {
+    .course-toolbar-controls {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .course-toolbar-search {
+      flex: 1 1 200px;
+      max-width: 340px;
+    }
+
+    .course-toolbar-actions {
+      flex: 0 0 auto;
+      flex-wrap: nowrap;
+      justify-content: flex-end;
+      gap: 0.625rem;
+    }
+
+    .course-toolbar-filter-track {
+      flex: 0 0 auto;
+    }
+
+    .course-toolbar-filter-track .course-filter-btn {
+      flex: 0 0 auto;
+      padding-inline: 0.75rem;
+    }
+
+    .course-toolbar-divider {
+      display: block;
+    }
+  }
+
+  /* 触摸屏设备增大工具栏点击热区（满足 WCAG 触控友好尺寸） */
+  @media (pointer: coarse) {
+    .course-mode-btn {
+      min-block-size: 40px;
+      padding-inline: 0.875rem;
+    }
+
+    .course-filter-btn {
+      min-block-size: 38px;
+    }
+
+    .course-batch-btn {
+      min-block-size: 38px;
+    }
+  }
   /* MD3 State Layer 引擎（置于 components 层，确保 Tailwind 的 absolute/fixed 等定位工具类优先级高于默认 position: relative） */
   .md-state-layer {
     position: relative;

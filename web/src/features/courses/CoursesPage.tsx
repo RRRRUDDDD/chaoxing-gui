@@ -347,8 +347,8 @@ function CoursesPageContent({
     <div className={cn('flex w-full min-w-0 flex-col bg-surface-container text-on-surface', isDesktopDual ? 'h-full min-h-0 p-3 xl:p-4' : 'min-h-full p-2.5 pb-24')}>
       {inRouter && <RouterNavBridge navRef={navRef} />}
 
-      <header className="mb-3 flex shrink-0 items-center justify-between gap-3 px-1">
-        <h1 className="min-w-0 truncate text-lg font-semibold tracking-tight text-on-surface sm:text-xl">
+      <header className="mb-2 flex shrink-0 items-center justify-between gap-3 px-1 sm:mb-3">
+        <h1 className="min-w-0 truncate text-base font-semibold tracking-tight text-on-surface sm:text-xl">
           {TASK_HEADINGS[taskType]}
         </h1>
       </header>
