@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">超星学习助手</string>
+    <string name="notification_channel_name">本地后端服务</string>
+    <string name="notification_channel_desc">保持超星学习助手本地后端服务运行，防止后台任务中断</string>
+    <string name="service_starting">正在启动本地引擎…</string>
+    <string name="service_running">服务运行中</string>
+    <string name="service_failed">本地引擎启动失败</string>
+</resources>
