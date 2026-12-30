@@ -114,3 +114,12 @@ export {
   type CopyButtonVariant,
   type CopyButtonSize,
 } from './CopyButton';
+export {
+  WorkspaceBar,
+  WorkspacePillTrack,
+  workspacePillTabClass,
+  workspaceStatusPillClass,
+  type WorkspaceBarProps,
+  type WorkspacePillTrackProps,
+  type WorkspaceStatusPillTone,
+} from './WorkspaceBar';

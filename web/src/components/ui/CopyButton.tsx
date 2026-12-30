@@ -63,7 +63,7 @@ const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
     };
 
     return (
-      <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex shrink-0 items-center gap-1.5">
         <button
           ref={ref}
           type="button"
@@ -71,7 +71,7 @@ const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
           disabled={disabled || !hasText}
           aria-label={copied ? copiedLabel : label}
           className={cn(
-            'md-state-layer inline-flex select-none items-center justify-center rounded-full font-medium',
+            'md-state-layer inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-full font-medium',
             'transition-colors duration-150 ease-md-emphasized',
             'disabled:pointer-events-none disabled:opacity-38',
             VARIANT_CLASSES[variant] || VARIANT_CLASSES.ghost,
