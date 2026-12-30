@@ -5,6 +5,7 @@ import { Loader2, Power } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { CaptchaModal, type CaptchaPrompt } from '../components/CaptchaModal';
 import { ShutdownCountdown } from '../components/ShutdownBanner';
+import { isAndroidShell } from '../lib/androidBridge';
 import {
   useTaskStore,
   selectCaptchaModalOpen,
@@ -124,7 +125,7 @@ export function TaskInterruptHost({
       {inRouter && <RouterNavBridge navRef={navRef} />}
 
       {/* z-[60]: 60s Auto-Shutdown Countdown MD3 Error Banner */}
-      {scheduledShutdown && (
+      {scheduledShutdown && !isAndroidShell() && (
         <div
           data-testid="global-shutdown-banner"
           role="alert"

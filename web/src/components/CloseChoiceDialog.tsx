@@ -2,6 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Minimize2, PanelBottomClose, Power, type LucideIcon } from 'lucide-react';
 import Button from './ui/Button';
+import { isAndroidShell } from '../lib/androidBridge';
 import { desktopBridge, isTauriDesktop } from '../lib/desktopBridge';
 import { selectIsRunning, useTaskStore } from '../stores/useTaskStore';
 
@@ -219,7 +220,7 @@ export default function CloseChoice({ children }: CloseChoiceProps) {
   return (
     <>
       {children}
-      {isTauriDesktop() && <CloseChoiceDialog />}
+      {isTauriDesktop() && !isAndroidShell() && <CloseChoiceDialog />}
     </>
   );
 }

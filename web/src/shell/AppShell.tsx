@@ -3,6 +3,7 @@ import { Fragment, Suspense, lazy, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeftClose } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/Tooltip';
+import AndroidBatteryBanner from '../components/AndroidBatteryBanner';
 import ErrorBoundary from '../components/ErrorBoundary';
 import { ResponsiveSheet } from '../components/ui/ResponsiveSheet';
 import { Skeleton, SkeletonCard } from '../components/ui/Skeleton';
@@ -454,12 +455,13 @@ export function AppShell({
             !isCompact && 'pb-3 pr-3',
             isCompact && !hideBottomNav && (
               isFullHeightMobile
-                ? 'pb-[calc(84px+env(safe-area-inset-bottom,0px))]'
-                : 'pb-[calc(76px+env(safe-area-inset-bottom,0px)+12px)]'
+                ? 'pb-[calc(var(--app-mobile-nav-height,76px)+8px+env(safe-area-inset-bottom,0px))]'
+                : 'pb-[calc(var(--app-mobile-nav-height,76px)+env(safe-area-inset-bottom,0px)+12px)]'
             ),
             shouldLockHeight && 'min-h-0 overflow-hidden',
           )}
         >
+          <AndroidBatteryBanner />
           <main
             data-testid="app-main-canvas"
             className={cn(

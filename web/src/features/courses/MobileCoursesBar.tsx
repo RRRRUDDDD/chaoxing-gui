@@ -85,7 +85,7 @@ export function MobileCoursesBar({
   const onRestoreFaceVerify = onRestoreFaceVerifyProp ?? storeRestoreFaceVerify;
   const onRestoreQuizReview = onRestoreQuizReviewProp ?? storeRestoreQuizReview;
   const bottomOffsetClass = isCompact
-    ? 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))]'
+    ? 'bottom-[calc(var(--app-mobile-nav-height,76px)+env(safe-area-inset-bottom,0px))]'
     : 'bottom-0 pb-safe';
 
   if (isRunning) {

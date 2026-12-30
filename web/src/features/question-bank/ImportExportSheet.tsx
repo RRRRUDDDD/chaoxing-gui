@@ -7,6 +7,7 @@ import {
   SegmentedButton,
   Textarea,
 } from '../../components/ui';
+import { downloadTextFile, type DownloadFileResult } from '../../lib/downloadFile';
 import type { QuestionImportFormat, QuestionImportResult } from './questionBankConstants';
 
 const SAMPLE_JSON = JSON.stringify(
@@ -33,19 +34,16 @@ const FORMAT_OPTIONS: Array<{ value: QuestionImportFormat; label: string }> = [
   { value: 'csv', label: 'CSV 表格' },
 ];
 
-export function downloadExportedQuestions(content: string, fmt: QuestionImportFormat): void {
-  const blob = new Blob([content], {
-    type: fmt === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `ai-questions.${fmt}`;
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+export function downloadExportedQuestions(
+  content: string,
+  fmt: QuestionImportFormat,
+): Promise<DownloadFileResult> {
+  return downloadTextFile(
+    content,
+    `ai-questions.${fmt}`,
+    fmt === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
+    { target: 'downloads' },
+  );
 }
 
 export interface ImportExportSheetProps {

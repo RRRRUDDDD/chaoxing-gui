@@ -54,6 +54,7 @@ export interface QuickPrompt {
 export interface ExportMarkdownResult {
   method: 'download' | 'clipboard' | 'memory';
   markdown: string;
+  displayPath?: string;
 }
 
 export interface ChaoxingUserInfo {

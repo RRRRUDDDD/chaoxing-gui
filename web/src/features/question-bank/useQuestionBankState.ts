@@ -465,8 +465,14 @@ export function useQuestionBankState({
       format: fmt,
       folderId: activeFolderId >= 0 ? activeFolderId : null,
     })) as { content: string; count: number };
-    downloadExportedQuestions(res.content, fmt);
-    notify(`已导出 ${res.count} 道题目 (${fmt.toUpperCase()})`, 'success');
+    const saved = await downloadExportedQuestions(res.content, fmt);
+    if (!saved.ok) {
+      throw new Error(saved.error || '导出文件失败');
+    }
+    const pathSuffix = saved.via === 'android' && saved.displayPath
+      ? `（${saved.displayPath}）`
+      : '';
+    notify(`已导出 ${res.count} 道题目 (${fmt.toUpperCase()})${pathSuffix}`, 'success');
   }, '导出失败');
 
   return {

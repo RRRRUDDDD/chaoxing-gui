@@ -154,7 +154,11 @@ export function useSessionActions({
     try {
       const res = await exportSessionMarkdown(session);
       notify(
-        res.method === 'download' ? '已导出为 Markdown 学习笔记 (.md)' : 'Markdown 笔记已复制到剪贴板',
+        res.method === 'download'
+          ? (res.displayPath
+            ? `已导出 Markdown 学习笔记至 ${res.displayPath}`
+            : '已导出为 Markdown 学习笔记 (.md)')
+          : 'Markdown 笔记已复制到剪贴板',
         'success',
       );
     } catch (err) {

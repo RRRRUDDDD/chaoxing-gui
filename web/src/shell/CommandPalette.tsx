@@ -22,6 +22,7 @@ import {
 } from '../components/ui/Dialog';
 import { useKeyboardShortcut } from '../hooks/useKeyboardShortcut';
 import { useTheme } from '../lib/themeContext';
+import { isAndroidShell } from '../lib/androidBridge';
 import { isTauriDesktop } from '../lib/desktopBridge';
 import { useUiStore } from '../stores/useUiStore';
 import { useTaskStore } from '../stores/useTaskStore';
@@ -84,7 +85,11 @@ export function CommandPalette() {
     fn();
   };
 
-  const showDesktopSettings = isTauriDesktop();
+  const androidShell = isAndroidShell();
+  const showDesktopSettings = isTauriDesktop() && !androidShell;
+  const visibleSettingsSubRoutes = androidShell
+    ? SETTINGS_SUB_ROUTES.filter((sub) => !sub.desktopOnly)
+    : SETTINGS_SUB_ROUTES;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -123,7 +128,7 @@ export function CommandPalette() {
                 heading="当前任务控制"
                 className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
               >
-                {scheduledShutdown && (
+                {scheduledShutdown && !androidShell && (
                   <Command.Item
                     value="立即取消自动关机 cancel shutdown"
                     onSelect={() => runAction(() => { void cancelShutdown(); })}
@@ -230,7 +235,7 @@ export function CommandPalette() {
               heading="设置子页"
               className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
             >
-              {SETTINGS_SUB_ROUTES.map((sub) => {
+              {visibleSettingsSubRoutes.map((sub) => {
                 const Icon = sub.icon;
                 return (
                   <Command.Item

@@ -7,8 +7,11 @@ import {
   RefreshCw,
   Smartphone,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button, LinearProgress } from '../../components/ui';
 import { useIsMobileSheet } from '../../hooks';
+import { isAndroidShell } from '../../lib/androidBridge';
+import { downloadDataUrlFile } from '../../lib/downloadFile';
 import { loginLabels } from '../../lib/uiText';
 import type { QrState } from './useQrLogin';
 
@@ -22,23 +25,6 @@ export interface QrLoginPanelProps {
   onRefresh: () => void;
 }
 
-function dataUrlToBlob(dataUrl: string): Blob | null {
-  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
-  const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx < 0) return null;
-  const header = dataUrl.slice(5, commaIdx);
-  const body = dataUrl.slice(commaIdx + 1);
-  const mimeMatch = header.match(/^([^;]+)/);
-  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-  const isBase64 = header.includes(';base64');
-  const binary = isBase64 ? window.atob(body) : decodeURIComponent(body);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mime });
-}
-
 export function QrLoginPanel({
   qrState,
   qrImage,
@@ -49,32 +35,40 @@ export function QrLoginPanel({
   onRefresh,
 }: QrLoginPanelProps) {
   const isMobile = useIsMobileSheet();
+  const androidShell = isAndroidShell();
   const [downloadHint, setDownloadHint] = useState('');
 
   const qrErrId = 'qr-login-error';
   const showOverlay = qrState === 'expired' || qrState === 'cancelled';
 
-  const handleSaveQrImage = () => {
+  const handleSaveQrImage = async () => {
     if (!qrImage) return;
-    try {
-      const blob = dataUrlToBlob(qrImage);
-      if (!blob || typeof URL.createObjectURL !== 'function') {
-        setDownloadHint('当前浏览器不支持自动下载，请直接长按上方二维码保存至相册');
-        return;
+    const ext = /^data:image\/jpeg(?:;|,)/i.test(qrImage) ? 'jpg' : 'png';
+    const result = await downloadDataUrlFile(qrImage, `chaoxing-login-qr.${ext}`, {
+      target: 'gallery',
+      revokeDelayMs: 1500,
+    });
+    if (result.via === 'android') {
+      if (result.ok) {
+        const msg = result.displayPath
+          ? `二维码已保存至相册（${result.displayPath}）`
+          : '二维码已保存至相册';
+        setDownloadHint(msg);
+        toast.success(msg);
+      } else {
+        const msg = result.error
+          ? `保存失败：${result.error}`
+          : '保存二维码失败，请长按上方二维码保存至相册';
+        setDownloadHint(msg);
+        toast.error(msg);
       }
-      const objectUrl = URL.createObjectURL(blob);
-      const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = `chaoxing-login-qr.${ext}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-      setDownloadHint('已触发保存；若未弹出下载，请长按上方二维码保存至相册');
-    } catch {
-      setDownloadHint('请直接长按上方二维码保存至相册');
+      return;
     }
+    setDownloadHint(
+      result.ok
+        ? '已触发保存；若未弹出下载，请长按上方二维码保存至相册'
+        : '当前浏览器不支持自动下载，请直接长按上方二维码保存至相册',
+    );
   };
 
   return (
@@ -164,9 +158,9 @@ export function QrLoginPanel({
         </p>
       )}
 
-      {isMobile && qrImage && qrState === 'waiting' && (
+      {(isMobile || androidShell) && qrImage && qrState === 'waiting' && (
         <div className="flex w-full flex-col items-center gap-2 rounded-[16px] bg-surface-container-low px-3.5 py-3 text-center">
-          <Button type="button" variant="tonal" size="sm" onClick={handleSaveQrImage}>
+          <Button type="button" variant="tonal" size="sm" onClick={() => void handleSaveQrImage()}>
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>保存二维码图片</span>
           </Button>

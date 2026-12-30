@@ -1,6 +1,7 @@
 import type React from 'react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Download, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
+import { isAndroidShell } from '../lib/androidBridge';
 import {
   desktopBridge,
   isTauriDesktop,
@@ -73,7 +74,7 @@ export default function DesktopStartup({
   launchExitTimeoutMs = LAUNCH_EXIT_TIMEOUT_MS,
 }: DesktopStartupProps) {
   const [runtime] = useState<RuntimeMode>(() => {
-    try { return isTauriDesktop() ? 'desktop' : 'web'; }
+    try { return !isAndroidShell() && isTauriDesktop() ? 'desktop' : 'web'; }
     catch { return 'unavailable'; }
   });
   const [phase, setPhase] = useState<StartupPhase>(

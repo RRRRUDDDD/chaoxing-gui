@@ -6,7 +6,12 @@ import DesktopStartup from './components/DesktopStartup';
 import CloseChoice from './components/CloseChoiceDialog';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from './lib/themeContext';
+import { isAndroidShell } from './lib/androidBridge';
 import './index.css';
+
+if (isAndroidShell()) {
+  document.documentElement.dataset.android = 'true';
+}
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

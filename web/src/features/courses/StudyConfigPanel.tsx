@@ -9,6 +9,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { Button, ConfirmDialog, Label, Skeleton, SkeletonCard, Switch } from '../../components/ui';
+import { isAndroidShell } from '../../lib/androidBridge';
 import { normalizeSubmitMode, updateTikuSettings } from '../../lib/courseSelection';
 import { cn } from '../../lib/utils';
 import { BankStrategySection } from './BankStrategySection';
@@ -91,6 +92,7 @@ export function StudyConfigPanel({
 }: StudyConfigPanelProps) {
   const [pendingAutoAction, setPendingAutoAction] = useState<PendingAutoAction | null>(null);
   const [confirmingShutdown, setConfirmingShutdown] = useState(false);
+  const androidShell = isAndroidShell();
 
   const submitMode = normalizeSubmitMode(settings.tiku_config?.submit) as SubmitMode;
   const bankHealth = getBankHealthSummary(settings.tiku_config);
@@ -226,21 +228,23 @@ export function StudyConfigPanel({
 
           {/* 任务结束联动快捷行 */}
           <div className="space-y-3 border-t border-outline-variant/50 pt-4">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <Power className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
-                <Label htmlFor="study-shutdown-on-complete" className="cursor-pointer">
-                  完成后自动关机
-                </Label>
+            {!androidShell && (
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Power className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
+                  <Label htmlFor="study-shutdown-on-complete" className="cursor-pointer">
+                    完成后自动关机
+                  </Label>
+                </div>
+                <Switch
+                  id="study-shutdown-on-complete"
+                  size="sm"
+                  checked={shutdownEnabled}
+                  disabled={disabled}
+                  onCheckedChange={handleShutdownToggle}
+                />
               </div>
-              <Switch
-                id="study-shutdown-on-complete"
-                size="sm"
-                checked={shutdownEnabled}
-                disabled={disabled}
-                onCheckedChange={handleShutdownToggle}
-              />
-            </div>
+            )}
 
             <button
               type="button"
@@ -317,20 +321,22 @@ export function StudyConfigPanel({
         onCancel={() => setPendingAutoAction(null)}
       />
 
-      <ConfirmDialog
-        open={confirmingShutdown}
-        title="确认开启完成后自动关机"
-        message={'开启后，刷取任务完成或部分完成时系统将启动 60 秒关机倒计时并关闭计算机，请提前保存其他软件中未保存的工作。\n\n倒计时期间可在进度页取消关机；手动停止或任务异常不会触发关机。'}
-        confirmLabel="确认开启"
-        cancelLabel="取消"
-        readSeconds={3}
-        variant="warning"
-        onConfirm={() => {
-          setConfirmingShutdown(false);
-          onSettingsChange({ ...settings, shutdown_on_complete: true });
-        }}
-        onCancel={() => setConfirmingShutdown(false)}
-      />
+      {!androidShell && (
+        <ConfirmDialog
+          open={confirmingShutdown}
+          title="确认开启完成后自动关机"
+          message={'开启后，刷取任务完成或部分完成时系统将启动 60 秒关机倒计时并关闭计算机，请提前保存其他软件中未保存的工作。\n\n倒计时期间可在进度页取消关机；手动停止或任务异常不会触发关机。'}
+          confirmLabel="确认开启"
+          cancelLabel="取消"
+          readSeconds={3}
+          variant="warning"
+          onConfirm={() => {
+            setConfirmingShutdown(false);
+            onSettingsChange({ ...settings, shutdown_on_complete: true });
+          }}
+          onCancel={() => setConfirmingShutdown(false)}
+        />
+      )}
     </>
   );
 }

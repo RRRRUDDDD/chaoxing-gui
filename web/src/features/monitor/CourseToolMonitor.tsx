@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, FolderOpen, Loader2 } from 'lucide-react';
 import api from '../../api/axios';
+import { isAndroidShell, openAndroidDownloadsFolder } from '../../lib/androidBridge';
 import { courseToolLabels } from '../../lib/courseTools';
 import { Badge, Button, Progress } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
@@ -131,6 +132,7 @@ function CourseToolMonitorInner({
 }: CourseToolMonitorProps) {
   const sizeClass = useWindowSizeClass();
   const isCompact = sizeClass === 'compact';
+  const androidShell = isAndroidShell();
 
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
@@ -164,10 +166,24 @@ function CourseToolMonitorInner({
   const ready = Boolean(catalogReady) && (taskStatus?.status === 'completed' || taskStatus?.status === 'partial');
   const currentStep = !isSelectionStage ? 3 : ready ? 2 : 1;
   const hasDownloads = results.some((r) => r.status === 'completed' && r.path);
-  const canOpen = taskType === 'download' && Boolean(tool?.output_dir) && hasDownloads && Boolean(username) && validTaskId(taskId) && !disabled;
+  const canOpen = androidShell
+    ? (taskType === 'download' && hasDownloads && !disabled)
+    : (taskType === 'download' && Boolean(tool?.output_dir) && hasDownloads && Boolean(username) && validTaskId(taskId) && !disabled);
 
   const handleOpenDownloads = async () => {
-    if (!canOpen || !taskId || openController.current) return;
+    if (!canOpen) return;
+    if (androidShell) {
+      setOpenError('');
+      setOpenNotice('');
+      const result = openAndroidDownloadsFolder();
+      if (result.ok) {
+        setOpenNotice('已打开下载目录');
+      } else {
+        setOpenError(`打开下载目录失败：${result.error || '请在系统文件管理器中查看下载目录'}`);
+      }
+      return;
+    }
+    if (!taskId || openController.current) return;
     const controller = new AbortController();
     openController.current = controller;
     setOpening(true);
@@ -244,7 +260,7 @@ function CourseToolMonitorInner({
               {openError && <p role="alert" className="text-xs font-medium text-error">{openError}</p>}
             </div>
 
-            {!isCompact && (
+            {(!isCompact || androidShell) && (
               <Button type="button" variant="tonal" size="sm" onClick={() => void handleOpenDownloads()} disabled={!canOpen || opening}>
                 {opening ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <FolderOpen className="h-4 w-4" aria-hidden="true" />}
                 {opening ? '正在打开' : '打开下载目录'}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { useInRouterContext, useNavigate, type NavigateFunction } from 'react-router-dom';
 import { ResponsiveSheet } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
+import { isAndroidShell } from '../../lib/androidBridge';
 import { configSnapshot, defaultSettings } from '../../lib/courseSelection';
 import { cn } from '../../lib/utils';
 import { useSessionStore, useTaskStore, useUiStore } from '../../stores';
@@ -179,7 +180,7 @@ function CoursesPageContent({
   });
 
   useEffect(() => {
-    useTaskStore.getState().setShutdownOnComplete(settings.shutdown_on_complete === true);
+    useTaskStore.getState().setShutdownOnComplete(!isAndroidShell() && settings.shutdown_on_complete === true);
   }, [settings.shutdown_on_complete]);
 
   useEffect(() => {

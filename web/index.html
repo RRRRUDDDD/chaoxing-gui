@@ -18,6 +18,9 @@
     <script>
       (function () {
         try {
+          if (window.cxAndroid) {
+            document.documentElement.dataset.android = 'true';
+          }
           var stored = window.localStorage.getItem('chaoxing_theme_preference');
           var pref = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
           var isDark = pref === 'dark'

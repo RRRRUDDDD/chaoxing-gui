@@ -10,8 +10,13 @@ import {
 import {
   Badge, Button, Card, ConfirmDialog, Input, Label, SegmentedButton, Select,
 } from '../../components/ui';
+import {
+  getAndroidShellInfo,
+  isAndroidShell,
+  requestAndroidNotificationPermission,
+} from '../../lib/androidBridge';
 import { desktopBridge, isTauriDesktop } from '../../lib/desktopBridge';
-import { loadDownloadDir, saveDownloadDir } from '../../lib/downloadDir';
+import { getDefaultDownloadDir, loadDownloadDir, saveDownloadDir } from '../../lib/downloadDir';
 import { useTheme } from '../../lib/themeContext';
 import { useSessionStore } from '../../stores';
 import {
@@ -71,6 +76,11 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
   const [pickingDir, setPickingDir] = useState(false);
   const [confirmShutdownOpen, setConfirmShutdownOpen] = useState(false);
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
+  const [androidNotifEnabled, setAndroidNotifEnabled] = useState<boolean | null>(() => {
+    if (!isAndroidShell()) return null;
+    const info = getAndroidShellInfo();
+    return info ? info.notificationsEnabled : null;
+  });
 
   const [encryptionStatus, setEncryptionStatus] = useState<EncryptionStatusState>({
     enabled: false,
@@ -120,7 +130,32 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
   const providerMeta = NOTIFICATION_PROVIDERS.find((p) => p.value === provider) || NOTIFICATION_PROVIDERS[0];
   const needsUrl = Boolean(provider && provider !== 'Windows');
   const shutdownEnabled = chaoxingDraft.shutdown_on_complete === true;
-  const desktop = isTauriDesktop();
+  const androidShell = isAndroidShell();
+  const androidInfo = androidShell ? getAndroidShellInfo() : null;
+  const desktop = isTauriDesktop() && !androidShell;
+  const defaultDownloadDir = getDefaultDownloadDir();
+  const visibleNotificationProviders = androidShell
+    ? NOTIFICATION_PROVIDERS.filter((item) => item.value !== 'Windows' || provider === 'Windows')
+    : NOTIFICATION_PROVIDERS;
+  const showAndroidNotifPermissionRow = androidShell
+    && (androidInfo?.sdkInt ?? 0) >= 33
+    && androidNotifEnabled === false;
+
+  const handleRequestAndroidNotifications = () => {
+    const res = requestAndroidNotificationPermission();
+    if (res.granted === true) {
+      setAndroidNotifEnabled(true);
+      toast.success('已开启系统通知权限');
+    } else if (!res.ok) {
+      toast.error(res.error || '无法请求系统通知权限，请在系统设置中开启');
+    } else {
+      const updated = getAndroidShellInfo();
+      if (updated?.notificationsEnabled) {
+        setAndroidNotifEnabled(true);
+        toast.success('已开启系统通知权限');
+      }
+    }
+  };
 
   const updateNotification = (field: string, value: string) => {
     onUpdateChaoxing((prev) => ({
@@ -271,8 +306,12 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
         <SettingCardHeader
           icon={Bell}
           tone="primary"
-          title="任务通知与完成后行为"
-          description="学习任务完成、异常中断或需要处理时的推送方式与自动关机策略"
+          title={androidShell ? '任务通知' : '任务通知与完成后行为'}
+          description={
+            androidShell
+              ? '学习任务完成、异常中断或需要处理时的推送方式'
+              : '学习任务完成、异常中断或需要处理时的推送方式与自动关机策略'
+          }
         />
 
         <div className="grid gap-4 sm:grid-cols-2">
@@ -283,7 +322,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
               value={provider}
               onChange={(e) => updateNotification('provider', e.target.value)}
             >
-              {NOTIFICATION_PROVIDERS.map((item) => (
+              {visibleNotificationProviders.map((item) => (
                 <option key={item.value || 'none'} value={item.value}>
                   {item.label}
                 </option>
@@ -331,22 +370,39 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
           )}
         </div>
 
-        <div
-          className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1"
-          data-testid="shutdown-card"
-        >
-          <SettingToggleRow
-            id="pref-shutdown-complete"
-            title="完成后自动关机默认开关"
-            description={
-              shutdownEnabled
-                ? '刷取任务正常完成或部分完成后，将启动 60 秒关机倒计时，期间可随时取消。'
-                : '适用于自动学习、学习次数、视频时长、阅读时长与资源下载；手动停止或异常不会关机。'
-            }
-            checked={shutdownEnabled}
-            onCheckedChange={(checked) => handleShutdownToggle(Boolean(checked))}
-          />
-        </div>
+        {showAndroidNotifPermissionRow && (
+          <div
+            data-testid="android-notification-permission-row"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-3 text-xs"
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="font-medium text-on-surface">系统后台保活通知权限未开启</p>
+              <p className="text-on-surface-variant">开启通知权限以便查看后台学习进度常驻通知。</p>
+            </div>
+            <Button type="button" variant="tonal" size="sm" onClick={handleRequestAndroidNotifications}>
+              授权通知
+            </Button>
+          </div>
+        )}
+
+        {!androidShell && (
+          <div
+            className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1"
+            data-testid="shutdown-card"
+          >
+            <SettingToggleRow
+              id="pref-shutdown-complete"
+              title="完成后自动关机默认开关"
+              description={
+                shutdownEnabled
+                  ? '刷取任务正常完成或部分完成后，将启动 60 秒关机倒计时，期间可随时取消。'
+                  : '适用于自动学习、学习次数、视频时长、阅读时长与资源下载；手动停止或异常不会关机。'
+              }
+              checked={shutdownEnabled}
+              onCheckedChange={(checked) => handleShutdownToggle(Boolean(checked))}
+            />
+          </div>
+        )}
       </Card>
 
       {/* Card 2: Appearance Theme & Local Download Directory */}
@@ -391,7 +447,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
                 value={downloadDir}
                 onChange={(e) => setDownloadDir(e.target.value)}
                 onBlur={handleDownloadDirBlur}
-                placeholder="例如：D:\Download"
+                placeholder={`例如：${defaultDownloadDir}`}
                 className="font-mono text-xs"
               />
             </div>
@@ -578,20 +634,22 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
         />
       </Card>
 
-      <ConfirmDialog
-        open={confirmShutdownOpen}
-        title="确认开启完成后自动关机"
-        message={'开启后，刷取任务完成或部分完成时系统将启动 60 秒关机倒计时并关闭计算机，请提前保存其他软件中未保存的工作。\n\n倒计时期间可在进度页或顶部横幅取消关机；手动停止或任务异常不会触发关机。'}
-        confirmLabel="确认开启"
-        cancelLabel="取消"
-        readSeconds={3}
-        variant="warning"
-        onCancel={() => setConfirmShutdownOpen(false)}
-        onConfirm={() => {
-          setConfirmShutdownOpen(false);
-          onUpdateChaoxing({ shutdown_on_complete: true });
-        }}
-      />
+      {!androidShell && (
+        <ConfirmDialog
+          open={confirmShutdownOpen}
+          title="确认开启完成后自动关机"
+          message={'开启后，刷取任务完成或部分完成时系统将启动 60 秒关机倒计时并关闭计算机，请提前保存其他软件中未保存的工作。\n\n倒计时期间可在进度页或顶部横幅取消关机；手动停止或任务异常不会触发关机。'}
+          confirmLabel="确认开启"
+          cancelLabel="取消"
+          readSeconds={3}
+          variant="warning"
+          onCancel={() => setConfirmShutdownOpen(false)}
+          onConfirm={() => {
+            setConfirmShutdownOpen(false);
+            onUpdateChaoxing({ shutdown_on_complete: true });
+          }}
+        />
+      )}
 
       <ConfirmDialog
         open={confirmDisableEncryptionOpen}

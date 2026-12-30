@@ -1,4 +1,5 @@
 import api from '../../api/axios';
+import { isAndroidShell } from '../../lib/androidBridge';
 import { normalizeCourses, normalizeSubmitMode, restoreCourseSelection, restoreSettings } from '../../lib/courseSelection';
 import { startStudyLabel } from '../../lib/uiText';
 import {
@@ -110,8 +111,13 @@ export function buildStartTaskPayload({
   parsedReadUrls,
   parsedHomeworkUrls,
 }: BuildStartTaskPayloadParams): StartTaskPayload {
-  const shutdownOption = settings.shutdown_on_complete === true ? { shutdown_on_complete: true } : {};
-  if (taskType === 'study') return { ...settings, course_list: selectedCourses };
+  const androidShell = isAndroidShell();
+  const shutdownOption = !androidShell && settings.shutdown_on_complete === true ? { shutdown_on_complete: true } : {};
+  if (taskType === 'study') {
+    return androidShell
+      ? { ...settings, shutdown_on_complete: false, course_list: selectedCourses }
+      : { ...settings, course_list: selectedCourses };
+  }
   if (taskType === 'homework') {
     return toolOptions.homeworkMode === 'url'
       ? {

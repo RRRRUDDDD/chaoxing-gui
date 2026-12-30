@@ -8,8 +8,10 @@ import {
   SkipForward,
   Smartphone,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button, ResponsiveSheet } from '../../components/ui';
 import { useIsMobileSheet } from '../../hooks';
+import { downloadDataUrlFile } from '../../lib/downloadFile';
 import { cn } from '../../lib/utils';
 
 export interface FaceVerifyChallenge {
@@ -31,33 +33,6 @@ export interface FaceVerifyModalProps {
   error?: string;
   onSkip?: () => void;
   onMinimize?: () => void;
-}
-
-function downloadQrBlob(dataUrl: string, filename = 'face-verify-qr.png'): boolean {
-  if (!dataUrl || typeof document === 'undefined') return false;
-  try {
-    const [header = '', base64 = ''] = dataUrl.split(',');
-    const mimeMatch = header.match(/data:([^;]+);base64/i);
-    const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    const blob = new Blob([bytes], { type: mime });
-    const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    anchor.rel = 'noopener';
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function FaceVerifyModal({
@@ -87,11 +62,31 @@ export function FaceVerifyModal({
     challenge.job_name,
   ].filter(Boolean).join(' · ');
 
-  const handleDownloadQr = () => {
+  const handleDownloadQr = async () => {
     if (!qrSrc) return;
-    const ok = downloadQrBlob(qrSrc, `face-verify-${challenge.verify_id || 'qr'}.png`);
+    const result = await downloadDataUrlFile(
+      qrSrc,
+      `face-verify-${challenge.verify_id || 'qr'}.png`,
+      { target: 'gallery' },
+    );
+    if (result.via === 'android') {
+      if (result.ok) {
+        const msg = result.displayPath
+          ? `二维码已保存至相册（${result.displayPath}）`
+          : '二维码已保存至相册';
+        setDownloadHint(msg);
+        toast.success(msg);
+      } else {
+        const msg = result.error
+          ? `保存失败：${result.error}`
+          : '保存二维码失败，请重试或长按上方二维码保存至相册。';
+        setDownloadHint(msg);
+        toast.error(msg);
+      }
+      return;
+    }
     setDownloadHint(
-      ok
+      result.ok
         ? '已触发二维码图片保存；若未弹出下载，请长按上方二维码保存至相册。'
         : '当前浏览器不支持直接下载，请长按上方二维码保存至相册。',
     );
@@ -243,7 +238,7 @@ export function FaceVerifyModal({
               variant="tonal"
               size="sm"
               className={isMobileSheet ? 'w-full' : 'w-full sm:w-auto'}
-              onClick={handleDownloadQr}
+              onClick={() => void handleDownloadQr()}
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               保存二维码图片

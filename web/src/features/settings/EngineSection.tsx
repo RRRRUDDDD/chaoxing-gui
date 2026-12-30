@@ -4,6 +4,7 @@ import {
   BookOpen, Database, Film, Globe, Link2, SlidersHorizontal, Sparkles,
 } from 'lucide-react';
 import { Badge, Button, Card, Input, Label, Select, Switch } from '../../components/ui';
+import { isAndroidShell } from '../../lib/androidBridge';
 import {
   PipelineFlowBar, SettingCardFooter, SettingCardHeader, SettingToggleRow,
   type PipelineStep, type PipelineStepTone,
@@ -72,6 +73,7 @@ export function EngineSection({
   onFieldValidity,
 }: EngineSectionProps) {
   const navigate = useNavigate();
+  const androidShell = isAndroidShell();
 
   const tiku = chaoxingDraft?.tiku_config || {};
   const parallelMedia = chaoxingDraft?.parallel_media === true;
@@ -384,13 +386,15 @@ export function EngineSection({
         </div>
       </Card>
 
-      {/* Card 4: Local OCS HTTP Server */}
-      <LocalOcsServerCard
-        aiDraft={aiDraft}
-        isCompact={isCompact}
-        onUpdateAi={onUpdateAi}
-        onSyncPersistedEngine={onSyncPersistedEngine}
-      />
+      {/* Card 4: Local OCS HTTP Server (hidden on Android shell) */}
+      {!androidShell && (
+        <LocalOcsServerCard
+          aiDraft={aiDraft}
+          isCompact={isCompact}
+          onUpdateAi={onUpdateAi}
+          onSyncPersistedEngine={onSyncPersistedEngine}
+        />
+      )}
     </div>
   );
 }

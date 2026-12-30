@@ -1,3 +1,5 @@
+import { syncAndroidThemeBars } from './androidBridge';
+
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
@@ -118,6 +120,9 @@ export function applyThemeToDocument(
     const meta = doc.querySelector?.('meta[name="theme-color"]');
     if (meta) {
       meta.setAttribute('content', THEME_COLORS[next]);
+    }
+    if (doc === globalThis?.document) {
+      syncAndroidThemeBars(next === 'dark');
     }
   };
 

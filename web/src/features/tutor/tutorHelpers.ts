@@ -1,3 +1,4 @@
+import { downloadTextFile } from '../../lib/downloadFile';
 import type {
   AgentChatSession,
   ChaoxingAgentContext,
@@ -184,21 +185,14 @@ export async function exportSessionMarkdown(
   const safeName = String(session?.title || 'ai-notes')
     .replace(/[\\/:*?"<>|]+/g, '_')
     .slice(0, 48) || 'ai-notes';
-  try {
-    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined') {
-      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeName}.md`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      return { method: 'download', markdown: md };
-    }
-  } catch {
-    // Fallback to clipboard below
+  const result = await downloadTextFile(md, `${safeName}.md`, 'text/markdown;charset=utf-8', {
+    target: 'downloads',
+  });
+  if (result.ok) {
+    return { method: 'download', markdown: md, displayPath: result.displayPath };
+  }
+  if (result.via === 'android') {
+    throw new Error(result.error || '保存 Markdown 笔记失败');
   }
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(md);

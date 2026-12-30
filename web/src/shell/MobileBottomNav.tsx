@@ -75,7 +75,7 @@ export function MobileBottomNav({
         className,
       )}
     >
-      <div className="grid h-[76px] grid-cols-4 items-stretch px-1">
+      <div className="grid h-[var(--app-mobile-nav-height,76px)] grid-cols-4 items-stretch px-1">
         {MOBILE_NAV_TABS.map((tab) => {
           const Icon = tab.icon;
           const active = matchesRoutePrefixes(pathname, tab.matchPrefixes);

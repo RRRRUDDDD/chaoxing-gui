@@ -3,6 +3,7 @@ import { UNSAFE_DataRouterContext, useNavigate, useParams } from 'react-router-d
 import { ArrowLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { Button, Card, ConfirmDialog, SkeletonCard } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
+import { isAndroidShell } from '../../lib/androidBridge';
 import { isTauriDesktop } from '../../lib/desktopBridge';
 import { useTheme } from '../../lib/themeContext';
 import { useUiStore } from '../../stores';
@@ -61,7 +62,8 @@ export function SettingsPage() {
   const [confirmLeaveCourses, setConfirmLeaveCourses] = useState(false);
   const sizeClass = useWindowSizeClass();
   const isCompact = sizeClass === 'compact';
-  const desktop = isTauriDesktop();
+  const androidShell = isAndroidShell();
+  const desktop = isTauriDesktop() && !androidShell;
   const { preference: themePreference } = useTheme();
 
   const settingsReturnTo = useUiStore((s) => s.settingsReturnTo);
@@ -200,7 +202,7 @@ export function SettingsPage() {
           <div className="min-w-0">
             <h2 className="truncate text-base font-semibold text-on-surface">设置</h2>
             <p className="mt-0.5 truncate text-xs text-on-surface-variant">
-              统一管理 AI 模型、双题库引擎、通知偏好与桌面选项
+              {androidShell ? '统一管理 AI 模型、双题库引擎与通知偏好' : '统一管理 AI 模型、双题库引擎、通知偏好与桌面选项'}
             </p>
           </div>
 

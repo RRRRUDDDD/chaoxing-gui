@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { downloadTextFile, type DownloadFileResult } from '../../lib/downloadFile';
 import { formatLogsForCopy, redactLogText, type LogRecordLike } from '../../lib/logPresentation';
 import { useUiStore } from '../../stores';
 
@@ -60,20 +61,17 @@ export function HighlightedText({ text, query }: { text: string; query: string }
   return <>{parts}</>;
 }
 
-export function exportFilteredLogs(filtered: LogEntry[]): boolean {
-  if (!filtered.length || typeof document === 'undefined') return false;
+export async function exportFilteredLogs(filtered: LogEntry[]): Promise<DownloadFileResult> {
+  if (!filtered.length) {
+    return { ok: false, error: '当前没有可导出的日志', via: 'browser' };
+  }
   const text = formatLogsForCopy(filtered);
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `chaoxing-task-logs-${Date.now()}.log`;
-  anchor.rel = 'noopener';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return true;
+  return downloadTextFile(
+    text,
+    `chaoxing-task-logs-${Date.now()}.log`,
+    'text/plain;charset=utf-8',
+    { target: 'downloads' },
+  );
 }
 
 export function openErrorLogInCopilot(

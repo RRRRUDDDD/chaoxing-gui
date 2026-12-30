@@ -5,6 +5,7 @@
 @layer base {
   :root {
     color-scheme: light;
+    --app-mobile-nav-height: 76px;
 
     /* =====================================================================
      * Google Material Design 3 (MD3) × NotebookLM Design Tokens — Light
@@ -439,6 +440,18 @@
       animation-duration: 0.01ms !important;
     }
   }
+}
+
+/* Android WebView 原生紧凑移动端比例（不影响桌面 Tauri 与 PC 浏览器） */
+html[data-android="true"] {
+  font-size: 13.5px;
+  --app-mobile-nav-height: 58px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html[data-android="true"] .page-shell {
+  padding-inline: 12px;
 }
 
 /* Hidden panels retain React drafts but never participate in focus or layout. */

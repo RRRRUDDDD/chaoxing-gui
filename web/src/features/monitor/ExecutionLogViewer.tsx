@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, Bot, Copy, Download, ScrollText, Search, X } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button, FilterChip, Input } from '../../components/ui';
 import { filterLogs, formatLogsForCopy, logLevel, logTime } from '../../lib/logPresentation';
 import { LOG_LIMIT } from '../../lib/taskPolling';
@@ -142,9 +143,23 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
     }
   }, [copying, filtered]);
 
-  const handleExport = useCallback(() => {
-    if (exportFilteredLogs(filtered)) {
-      setCopyStatus(`已导出 .log 文件。${COPY_NOTICE}`);
+  const handleExport = useCallback(async () => {
+    const result = await exportFilteredLogs(filtered);
+    if (!mountedRef.current) return;
+    if (result.ok) {
+      if (result.via === 'android') {
+        const pathLabel = result.displayPath ? `（${result.displayPath}）` : '';
+        setCopyStatus(`已导出 .log 文件至下载目录${pathLabel}。${COPY_NOTICE}`);
+        toast.success(result.displayPath ? `日志已保存至 ${result.displayPath}` : '日志已保存至下载目录');
+      } else {
+        setCopyStatus(`已导出 .log 文件。${COPY_NOTICE}`);
+      }
+      return;
+    }
+    if (result.via === 'android' || result.error) {
+      const msg = result.error || '导出日志失败';
+      setCopyStatus(`导出失败：${msg}`);
+      if (result.via === 'android') toast.error(`导出日志失败：${msg}`);
     }
   }, [filtered]);
 
@@ -215,7 +230,7 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             {copying ? '复制中' : '复制日志'}
           </Button>
-          <Button type="button" variant="tonal" size="sm" onClick={handleExport} disabled={filtered.length === 0}>
+          <Button type="button" variant="tonal" size="sm" onClick={() => void handleExport()} disabled={filtered.length === 0}>
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             导出 .log
           </Button>

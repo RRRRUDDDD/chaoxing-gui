@@ -153,7 +153,7 @@ export function FloatingTaskPill({
         'md-state-layer inline-flex max-w-full items-center gap-2 rounded-full font-medium transition-colors duration-150 ease-md-emphasized',
         toneClasses,
         isMobileFloating
-          ? 'fixed inset-x-4 bottom-[calc(76px+env(safe-area-inset-bottom,0px)+8px)] z-30 min-h-[44px] justify-between px-4 py-2 text-[13.5px] shadow-md-1'
+          ? 'fixed inset-x-4 bottom-[calc(var(--app-mobile-nav-height,76px)+env(safe-area-inset-bottom,0px)+8px)] z-30 min-h-[44px] justify-between px-4 py-2 text-[13.5px] shadow-md-1'
           : 'h-9 max-w-[260px] px-3.5 text-[13px]',
         className,
       )}

@@ -1,4 +1,5 @@
 import api from '../api/axios';
+import { isAndroidShell } from '../lib/androidBridge';
 import { sessionStore, validTaskId } from '../lib/sessionStore';
 import { isTerminalStatus } from '../lib/taskPolling';
 import { expiredTaskMessage } from '../lib/uiText';
@@ -748,7 +749,8 @@ export function createTaskActions({ runtime, engine, get, set, patchState }: Cre
       patchState({ starting: true, startError: '', expiredTaskMessage: '' });
 
       try {
-        const attachShutdown = settings.task_type
+        const attachShutdown = !isAndroidShell()
+          && settings.task_type
           && settings.task_type !== 'catalog'
           && settings.task_type !== 'homework_list'
           && settings.shutdown_on_complete === undefined
