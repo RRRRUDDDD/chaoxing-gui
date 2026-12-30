@@ -85,6 +85,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix desktop ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Typecheck frontend
+        run: |
+          npm --prefix web run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Lint frontend
         run: |
           npm --prefix web run lint

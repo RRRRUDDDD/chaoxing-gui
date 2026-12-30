@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { cp, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
@@ -11,7 +12,15 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { configSavedMessage, expiredTaskMessage, logRole, loginLabels, recheckLabel, startStudyLabel, updateLabels } from '../../web/src/lib/uiText.js';
+const {
+  configSavedMessage,
+  expiredTaskMessage,
+  logRole,
+  loginLabels,
+  recheckLabel,
+  startStudyLabel,
+  updateLabels,
+} = JSON.parse(readFileSync(new URL('../../web/src/lib/uiText.json', import.meta.url), 'utf8'));
 
 const exec = promisify(execFile);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');

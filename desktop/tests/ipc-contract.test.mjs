@@ -41,8 +41,8 @@ function parseTauriAdapterRoutes(source) {
   const operations = new Map();
 
   // 1. Static ROUTES table
-  const routesBlock = source.match(/const\s+ROUTES\s*=\s*\{([\s\S]*?)\};/);
-  assert.ok(routesBlock, 'ROUTES table not found in tauriAdapter.js');
+  const routesBlock = source.match(/const\s+ROUTES(?:\s*:\s*[^=]+)?\s*=\s*\{([\s\S]*?)\};/);
+  assert.ok(routesBlock, 'ROUTES table not found in tauriAdapter.ts');
   for (const match of routesBlock[1].matchAll(/['"]([a-z]+)\s+(\/[^'"]+)['"]\s*:\s*['"]([a-zA-Z0-9]+)['"]/g)) {
     const method = match[1].toUpperCase();
     const routePath = match[2].startsWith('/api/') ? match[2] : `/api${match[2]}`;
@@ -51,11 +51,11 @@ function parseTauriAdapterRoutes(source) {
 
   // 2. Dynamic POST /task/{id}/<action> table + TASK_ACTION_RE sync check
   const actionReMatch = source.match(/const\s+TASK_ACTION_RE\s*=\s*new RegExp\(`\^\/task\/\(\$\{TASK_ID\}\)\/\(([^)]+)\)\$`\)/);
-  assert.ok(actionReMatch, 'TASK_ACTION_RE not found in tauriAdapter.js');
+  assert.ok(actionReMatch, 'TASK_ACTION_RE not found in tauriAdapter.ts');
   const regexActions = actionReMatch[1].split('|').map((s) => s.trim()).filter(Boolean);
 
   const actionMapMatch = source.match(/operation\s*=\s*\{([\s\S]*?)\}\[task\[2\]\];/);
-  assert.ok(actionMapMatch, 'TASK_ACTION_RE operation map not found in tauriAdapter.js');
+  assert.ok(actionMapMatch, 'TASK_ACTION_RE operation map not found in tauriAdapter.ts');
   const mappedActions = [];
   for (const match of actionMapMatch[1].matchAll(/(?:['"]([a-z0-9-]+)['"]|([a-zA-Z0-9_]+))\s*:\s*['"]([a-zA-Z0-9]+)['"]/g)) {
     const action = match[1] ?? match[2];
@@ -66,7 +66,7 @@ function parseTauriAdapterRoutes(source) {
   assert.deepEqual(
     sorted(mappedActions),
     sorted(regexActions),
-    'TASK_ACTION_RE alternations and task action operation map drifted in tauriAdapter.js',
+    'TASK_ACTION_RE alternations and task action operation map drifted in tauriAdapter.ts',
   );
 
   // 3. Dynamic GET task/logs regexes
@@ -144,7 +144,7 @@ test('IPC commands, capability grants and handlers stay in sync', () => {
   assert.deepEqual(sorted(core), ['core:event:allow-listen', 'core:event:allow-unlisten']);
 });
 
-test('Flask API routes, tauriAdapter.js and api_proxy.rs stay in sync', () => {
+test('Flask API routes, tauriAdapter.ts and api_proxy.rs stay in sync', () => {
   const backendRoutes = new Set([
     ...parseFlaskApiRoutes(readRepo('app.py')),
     ...parseFlaskApiRoutes(readRepo('api/ai/routes.py')),
@@ -158,14 +158,14 @@ test('Flask API routes, tauriAdapter.js and api_proxy.rs stay in sync', () => {
     backendRoutes.delete(exemptRoute);
   }
 
-  const adapterOps = parseTauriAdapterRoutes(readRepo('web/src/api/tauriAdapter.js'));
+  const adapterOps = parseTauriAdapterRoutes(readRepo('web/src/api/tauriAdapter.ts'));
   const rustOps = parseRustApiProxy(read('src/api_proxy.rs'));
 
   // Frontend adapter and Rust proxy must agree on every operation name and method+path.
   assert.deepEqual(
     Object.fromEntries([...adapterOps.entries()].sort()),
     Object.fromEntries([...rustOps.entries()].sort()),
-    'tauriAdapter.js and api_proxy.rs operations/routes drifted',
+    'tauriAdapter.ts and api_proxy.rs operations/routes drifted',
   );
 
   // Every proxied route must match the non-exempt backend /api/... surface exactly.
