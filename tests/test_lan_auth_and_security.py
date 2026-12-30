@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
-import os
 import unittest
-from unittest.mock import patch
 
 import app as web
 from api import lan_auth
