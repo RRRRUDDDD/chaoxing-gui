@@ -37,7 +37,7 @@ export function QuestionBankBulkBar({
     <div
       role="region"
       aria-label="批量操作"
-      className="fixed bottom-4 left-1/2 z-30 flex w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-full bg-inverse-surface px-4 py-2 text-xs text-inverse-on-surface shadow-md-3 pb-safe"
+      className="fixed bottom-[calc(var(--app-bottom-dock-offset,76px)+10px)] left-1/2 z-30 flex w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-[20px] bg-inverse-surface px-4 py-2.5 text-xs text-inverse-on-surface shadow-md-3 min-[600px]:bottom-4 min-[600px]:rounded-full min-[600px]:py-2"
     >
       <div className="flex items-center gap-2">
         <span className="font-semibold tnum">已选 {selectedCount} 题</span>

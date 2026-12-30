@@ -65,12 +65,19 @@ export function ImportExportSheet({
 }: ImportExportSheetProps) {
   const [format, setFormat] = useState<QuestionImportFormat>('json');
   const [content, setContent] = useState<string>('');
+  const [fileError, setFileError] = useState<string>('');
   const [lastResult, setLastResult] = useState<QuestionImportResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const contentFieldId = useId();
+  const formId = useId();
 
   const handleReadFile = (file?: File | null) => {
     if (!file) return;
+    setFileError('');
+    if (file.size > 10 * 1024 * 1024) {
+      setFileError('文件超过 10 MB，请拆分后再导入');
+      return;
+    }
     const lower = file.name.toLowerCase();
     if (lower.endsWith('.csv')) setFormat('csv');
     else if (lower.endsWith('.json')) setFormat('json');
@@ -79,6 +86,9 @@ export function ImportExportSheet({
       if (typeof reader.result === 'string') {
         setContent(reader.result);
       }
+    };
+    reader.onerror = () => {
+      setFileError('读取文件失败，请重试或直接粘贴文本');
     };
     reader.readAsText(file, 'utf-8');
   };
@@ -99,6 +109,7 @@ export function ImportExportSheet({
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
           setLastResult(null);
+          setFileError('');
           onClose?.();
         }
       }}
@@ -106,7 +117,17 @@ export function ImportExportSheet({
       description={`当前目标目录：${targetFolderLabel}`}
       desktopVariant="dialog"
       desktopSize="md"
-      snapPoints={[0.88]}
+      footer={(
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="text" size="sm" onClick={onClose}>
+            关闭
+          </Button>
+          <Button type="submit" form={formId} size="sm" variant="filled" loading={importing} disabled={!content.trim()}>
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            开始导入
+          </Button>
+        </div>
+      )}
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] bg-surface-container-low p-3">
@@ -123,7 +144,7 @@ export function ImportExportSheet({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
+        <form id={formId} onSubmit={handleSubmit} className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedButton
               ariaLabel="导入格式"
@@ -165,7 +186,7 @@ export function ImportExportSheet({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".json,.csv,application/json,text/csv"
+              accept=".json,.csv,.txt,application/json,text/csv,text/plain,*/*"
               className="hidden"
               onChange={(e) => {
                 handleReadFile(e.target.files?.[0]);
@@ -173,6 +194,12 @@ export function ImportExportSheet({
               }}
             />
           </div>
+
+          {fileError && (
+            <div role="alert" className="rounded-[12px] bg-error-container px-3.5 py-2 text-xs font-medium text-on-error-container">
+              {fileError}
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor={contentFieldId}>粘贴导入文本</Label>
@@ -183,7 +210,7 @@ export function ImportExportSheet({
               placeholder={format === 'json' ? SAMPLE_JSON : SAMPLE_CSV}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              className="font-mono text-xs"
+              className="font-mono text-base [@media(pointer:fine)]:text-xs"
             />
           </div>
 
@@ -195,16 +222,6 @@ export function ImportExportSheet({
               成功导入 {lastResult.imported ?? 0} 题，跳过重复 {lastResult.skipped ?? 0} 题
             </div>
           )}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="text" size="sm" onClick={onClose}>
-              关闭
-            </Button>
-            <Button type="submit" size="sm" variant="filled" loading={importing} disabled={!content.trim()}>
-              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              开始导入
-            </Button>
-          </div>
         </form>
       </div>
     </ResponsiveSheet>

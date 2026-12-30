@@ -75,14 +75,12 @@ export function StudyGraphPage({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewMode, setViewMode] = useState<StudyGraphViewMode>(() => (isMobileSheet ? 'outline' : 'graph'));
   const [mobileSubjectSheetOpen, setMobileSubjectSheetOpen] = useState(false);
-  const [mobileNodeSnap, setMobileNodeSnap] = useState<number | string | null>(0.55);
 
   const g = useStudyGraphState({ intent, onStatsChanged, onToast });
 
   const handleSelectNode = (nodeId: number) => {
     g.setSelectedNodeId(nodeId);
     if (isMobileSheet && viewMode === 'graph') {
-      setMobileNodeSnap(0.55);
       g.centerNodeInViewport(nodeId, 0.225);
     }
   };
@@ -150,6 +148,7 @@ export function StudyGraphPage({
       onSaveNodeEdit={g.handleSaveNodeEdit}
       onRequestDeleteNode={g.setNodeToDelete}
       onClose={() => g.setSelectedNodeId(null)}
+      embeddedInSheet={isMobileSheet}
       onReviewNode={(quality) => g.handleReviewNode(selectedNode.id, quality)}
       onAddEdge={g.handleAddEdge}
       onDeleteEdge={g.handleDeleteEdge}
@@ -180,6 +179,7 @@ export function StudyGraphPage({
         onOpenSubjectSheet={() => setMobileSubjectSheetOpen(true)}
         onViewModeChange={setViewMode}
         onOpenGenerate={() => { g.setGenTargetSubjectId(g.activeSubjectId ? 'current' : 'new'); g.setShowGenerate(true); }}
+        onOpenAddNode={graph ? () => { g.setNodeDraft({ name: '', summary: '', parentId: '' }); g.setNodeSheetOpen(true); } : undefined}
       />
 
       <div
@@ -266,6 +266,7 @@ export function StudyGraphPage({
                       onFitView={g.handleFitView}
                       onResetView={() => { g.setZoom(1); g.setPan({ x: 0, y: 0 }); }}
                       onSelectNode={handleSelectNode}
+                      onAddNode={() => { g.setNodeDraft({ name: '', summary: '', parentId: '' }); g.setNodeSheetOpen(true); }}
                       fillHeight={embedded}
                     />
                   ) : (
@@ -303,15 +304,20 @@ export function StudyGraphPage({
           open={Boolean(selectedNode && viewMode !== 'focus')}
           onOpenChange={(open) => { if (!open) g.setSelectedNodeId(null); }}
           title={selectedNode?.name || '知识点详情'}
-          snapPoints={[0.55, 0.92]}
-          activeSnapPoint={mobileNodeSnap}
-          setActiveSnapPoint={setMobileNodeSnap}
+          contentClassName="h-[var(--vkb-viewport-height,90dvh)] max-h-[var(--vkb-viewport-height,90dvh)]"
         >
           {reviewPanelElement}
         </ResponsiveSheet>
       )}
 
-      <ResponsiveSheet open={mobileSubjectSheetOpen} onOpenChange={setMobileSubjectSheetOpen} title="学习学科管理" desktopVariant="side" desktopSize="sm" snapPoints={[0.7, 0.92]}>
+      <ResponsiveSheet
+        open={mobileSubjectSheetOpen}
+        onOpenChange={setMobileSubjectSheetOpen}
+        title="学习学科管理"
+        desktopVariant="side"
+        desktopSize="sm"
+        contentClassName="h-[var(--vkb-viewport-height,90dvh)] max-h-[var(--vkb-viewport-height,90dvh)] md:h-auto md:max-h-[calc(100dvh-1.5rem)]"
+      >
         <SubjectSidebarList {...sidebarProps} />
       </ResponsiveSheet>
 

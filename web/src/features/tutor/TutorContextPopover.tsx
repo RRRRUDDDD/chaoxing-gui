@@ -83,7 +83,7 @@ export function TutorContextPopover({
           {!iconOnly && <span>{triggerLabel}</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align={align} className="w-80 space-y-3.5">
+      <PopoverContent align={align} className="w-80 max-h-[min(75dvh,calc(100dvh-6rem))] space-y-3.5 overflow-y-auto overscroll-contain">
         <div className="space-y-0.5">
           <p className="text-[13.5px] font-semibold text-on-surface">上下文与能力设置</p>
           <p className="text-xs text-on-surface-variant">
@@ -142,7 +142,7 @@ export function TutorContextPopover({
                 id={modelId}
                 value={modelOverride}
                 onChange={(e) => onModelOverrideChange?.(e.target.value)}
-                className="h-9 text-xs"
+                className="h-9 text-base [@media(pointer:fine)]:text-xs"
               >
                 <option value="">默认助教模型</option>
                 {availableModels.map((m) => (
@@ -158,7 +158,7 @@ export function TutorContextPopover({
               id={subjectSelectId}
               value={subjectId}
               onChange={(e) => onSubjectIdChange?.(e.target.value)}
-              className="h-9 text-xs"
+              className="h-9 text-base [@media(pointer:fine)]:text-xs"
             >
               <option value="">不挂载知识图谱</option>
               {subjects.map((s) => (

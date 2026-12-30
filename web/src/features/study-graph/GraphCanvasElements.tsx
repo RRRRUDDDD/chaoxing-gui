@@ -268,7 +268,7 @@ export function GraphCanvasOverlays({
         })}
       </div>
 
-      <div className="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-full bg-app-canvas p-1 shadow-md-1">
+      <div className="absolute right-3 top-3 z-10 flex items-center gap-0.5 rounded-full bg-app-canvas p-1 shadow-md-1 sm:bottom-3 sm:top-auto">
         <button
           type="button"
           onClick={onZoomOut}

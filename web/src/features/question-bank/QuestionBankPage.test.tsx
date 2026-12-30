@@ -167,8 +167,9 @@ describe('QuestionBankPage', () => {
     await screen.findByText('TCP 建立连接需要几次握手？');
 
     // Open explicit ... menu for 计算机网络 -> 移动到…
-    fireEvent.click(screen.getByRole('button', { name: '目录操作：计算机网络' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '移动到…' }));
+    const menuTrigger1 = screen.getByRole('button', { name: '目录操作：计算机网络' });
+    fireEvent.keyDown(menuTrigger1, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '移动到…' }));
 
     const targetSelect = await screen.findByLabelText('目标上级目录');
     fireEvent.change(targetSelect, { target: { value: '2' } });
@@ -182,8 +183,9 @@ describe('QuestionBankPage', () => {
     });
 
     // Open explicit ... menu for 计算机网络 -> 清空目录题目 -> secondary confirmation
-    fireEvent.click(screen.getByRole('button', { name: '目录操作：计算机网络' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '清空目录题目' }));
+    const menuTrigger2 = screen.getByRole('button', { name: '目录操作：计算机网络' });
+    fireEvent.keyDown(menuTrigger2, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '清空目录题目' }));
 
     expect(await screen.findByText(/清空目录「计算机网络」内全部题目/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }));

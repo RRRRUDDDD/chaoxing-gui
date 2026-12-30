@@ -3,6 +3,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
+import { isAndroidShell } from '../../lib/androidBridge';
+import { triggerHttpDownload } from '../../lib/downloadFile';
 import { downloadExportedQuestions } from './ImportExportSheet';
 import type {
   QuestionBankIntent,
@@ -461,9 +463,20 @@ export function useQuestionBankState({
   };
 
   const handleExport = (fmt: QuestionImportFormat) => runAction(async () => {
+    const folderParam = activeFolderId >= 0 ? activeFolderId : null;
+    if (isAndroidShell()) {
+      const qs = new URLSearchParams({ format: fmt });
+      if (folderParam !== null) qs.set('folderId', String(folderParam));
+      const streamed = triggerHttpDownload(`/api/ai/questions/export?${qs.toString()}`, `ai-questions.${fmt}`);
+      if (!streamed.ok) {
+        throw new Error(streamed.error || '触发流式导出失败');
+      }
+      notify(`已开始流式导出题库 (${fmt.toUpperCase()})，将保存至系统下载目录`, 'success');
+      return;
+    }
     const res = (await aiApi.exportQuestions({
       format: fmt,
-      folderId: activeFolderId >= 0 ? activeFolderId : null,
+      folderId: folderParam,
     })) as { content: string; count: number };
     const saved = await downloadExportedQuestions(res.content, fmt);
     if (!saved.ok) {

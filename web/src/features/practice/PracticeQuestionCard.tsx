@@ -126,24 +126,24 @@ export function PracticeQuestionCard({
             <span className="font-medium text-error">错 {sessionScore.wrong}</span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             {onAutoAdvanceChange && (
-              <div className="hidden items-center gap-2 sm:flex">
+              <div className="flex items-center gap-1.5">
                 <Switch id={autoAdvanceId} size="sm" checked={autoAdvance} onCheckedChange={onAutoAdvanceChange} />
                 <Label htmlFor={autoAdvanceId} className="cursor-pointer text-xs font-normal text-on-surface-variant">
                   答对自动下一题
                 </Label>
               </div>
             )}
-            <div className="hidden items-center gap-1 sm:flex">
+            <div className="flex items-center gap-1">
               {canPrev && (
-                <Button type="button" size="sm" variant="text" className="h-7 px-2 text-xs" onClick={onPrev}>
+                <Button type="button" size="sm" variant="text" className="h-8 px-2 text-xs sm:h-7" onClick={onPrev}>
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                   上一题
                 </Button>
               )}
               {!submitted && canNext && (
-                <Button type="button" size="sm" variant="text" className="h-7 px-2 text-xs" onClick={onNext}>
+                <Button type="button" size="sm" variant="text" className="hidden h-7 px-2 text-xs sm:inline-flex" onClick={onNext}>
                   <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
                   跳过
                 </Button>
@@ -258,7 +258,7 @@ export function PracticeQuestionCard({
           <Input
             id={textAnsId}
             disabled={Boolean(submitted)}
-            placeholder="请输入你的答案，按 Enter 提交..."
+            placeholder="请输入你的答案..."
             value={textAnswer}
             onChange={(e) => onTextChange(e.target.value)}
             onKeyDown={(e) => {

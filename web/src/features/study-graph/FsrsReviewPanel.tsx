@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button, Input, Label, Switch, Textarea } from '../../components/ui';
+import { cn } from '../../lib/utils';
 import { EbbinghausMiniChart } from './EbbinghausMiniChart';
 import { NodeConnectionsSection } from './NodeConnectionsSection';
 import { predictNextReviewInterval } from './layout';
@@ -34,6 +35,7 @@ export interface FsrsReviewPanelProps {
   onSaveNodeEdit?: (editingNode: EditingGraphNode) => Promise<boolean> | boolean | void;
   onRequestDeleteNode?: (node: StudyGraphNode) => void;
   onClose?: () => void;
+  embeddedInSheet?: boolean;
   onReviewNode?: (quality: ReviewQuality) => Promise<void> | void;
   onAddEdge?: (fromId: number, toId: number, relation: string) => Promise<boolean> | boolean | void;
   onDeleteEdge?: (edgeId: number) => Promise<void> | void;
@@ -53,6 +55,7 @@ export function FsrsReviewPanel({
   onSaveNodeEdit,
   onRequestDeleteNode,
   onClose,
+  embeddedInSheet = false,
   onReviewNode,
   onAddEdge,
   onDeleteEdge,
@@ -107,8 +110,10 @@ export function FsrsReviewPanel({
         ) : (
           <>
             <div className="min-w-0 flex-1">
-              <h3 className="text-[15px] font-semibold text-on-surface">{selectedNode.name}</h3>
-              <p className="selectable-content mt-1 text-xs leading-relaxed text-on-surface-variant">
+              {!embeddedInSheet && (
+                <h3 className="text-[15px] font-semibold text-on-surface">{selectedNode.name}</h3>
+              )}
+              <p className={cn('selectable-content text-xs leading-relaxed text-on-surface-variant', !embeddedInSheet && 'mt-1')}>
                 {selectedNode.summary || '暂无笔记，可点击编辑补充核心考点与易错点。'}
               </p>
             </div>
@@ -150,7 +155,7 @@ export function FsrsReviewPanel({
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
-              {onClose && (
+              {onClose && !embeddedInSheet && (
                 <Button type="button" size="icon-sm" variant="ghost" aria-label="关闭节点面板" onClick={onClose}>
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>

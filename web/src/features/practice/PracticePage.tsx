@@ -147,13 +147,15 @@ export function PracticePage({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[16px] bg-app-card-tonal px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <SegmentedButton ariaLabel="刷题模式" size="sm" options={PRACTICE_MODES} value={p.mode} onChange={(v) => { p.setLinkedFilterIds(null); p.setMode(String(v)); }} />
-          <Select aria-label="练习目录" value={p.folderId} onChange={(e) => { p.setLinkedFilterIds(null); p.setFolderId(e.target.value); }} className="h-8 w-36 bg-app-canvas text-xs">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div className="no-scrollbar max-w-full overflow-x-auto">
+            <SegmentedButton ariaLabel="刷题模式" size="sm" options={PRACTICE_MODES} value={p.mode} onChange={(v) => { p.setLinkedFilterIds(null); p.setMode(String(v)); }} />
+          </div>
+          <Select aria-label="练习目录" value={p.folderId} onChange={(e) => { p.setLinkedFilterIds(null); p.setFolderId(e.target.value); }} className="h-8 w-36 bg-app-canvas text-base [@media(pointer:fine)]:text-xs">
             <option value="-1">全部目录</option>
             {p.folders.map((f) => <option key={f.id} value={f.id}>{f.name} ({f.questionCount})</option>)}
           </Select>
-          <Select aria-label="练习题型" value={p.qType} onChange={(e) => p.setQType(e.target.value)} className="h-8 w-28 bg-app-canvas text-xs">
+          <Select aria-label="练习题型" value={p.qType} onChange={(e) => p.setQType(e.target.value)} className="h-8 w-28 bg-app-canvas text-base [@media(pointer:fine)]:text-xs">
             <option value="all">全部题型</option>
             {QUESTION_TYPE_OPTIONS.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
           </Select>
@@ -240,6 +242,15 @@ export function PracticePage({
           onTouchStart={(e) => {
             const touch = e.touches?.[0];
             if (!touch || touch.clientX < 24) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+            let el: HTMLElement | null = target;
+            while (el && el !== e.currentTarget) {
+              if (el.scrollWidth > el.clientWidth + 4 && /(auto|scroll)/.test(getComputedStyle(el).overflowX || '')) {
+                return;
+              }
+              el = el.parentElement;
+            }
             touchStartRef.current = { x: touch.clientX, y: touch.clientY };
           }}
           onTouchEnd={(e) => {
@@ -249,6 +260,7 @@ export function PracticePage({
             const dx = touch.clientX - touchStartRef.current.x;
             const dy = touch.clientY - touchStartRef.current.y;
             touchStartRef.current = null;
+            if (window.getSelection?.()?.toString().trim()) return;
             if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
               if (dx < 0 && p.index + 1 < p.queue.length) p.handleNext();
               else if (dx > 0 && p.index > 0) p.handlePrev();
@@ -336,6 +348,7 @@ export function PracticePage({
           onAskTutor={() => {
             const curr = p.current;
             if (!curr) return;
+            p.cancelAutoAdvance();
             askTutor({
               id: `practice-q-${curr.id}`,
               label: `刷题 · ${curr.question.slice(0, 16)}`,
@@ -345,7 +358,8 @@ export function PracticePage({
           onOpenCorrection={() => {
             const curr = p.current;
             if (!curr) return;
-            p.setFixAnswer(curr.answer || '');
+            p.cancelAutoAdvance();
+            p.setFixAnswer(p.currentRec.submitted?.correctAnswer || curr.answer || '');
             p.setFixExplanation(curr.explanation || '');
             p.setShowCorrection((v) => !v);
           }}
@@ -353,7 +367,7 @@ export function PracticePage({
       )}
 
       {isMobileSheet && (
-        <ResponsiveSheet open={matrixOpen} onOpenChange={setMatrixOpen} title="答题卡矩阵" snapPoints={[0.55]}>
+        <ResponsiveSheet open={matrixOpen} onOpenChange={setMatrixOpen} title="答题卡矩阵">
           <AnswerCardMatrix queue={p.queue} records={p.records} currentIndex={p.index} onSelect={(i) => { setMatrixOpen(false); p.goToIndex(i); }} />
         </ResponsiveSheet>
       )}

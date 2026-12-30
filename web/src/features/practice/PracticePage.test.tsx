@@ -118,7 +118,9 @@ describe('PracticePage', () => {
     // PracticeMobileBar floats above 76px MobileBottomNav (<600px) and docks beside 80px Rail (600~767px)
     const mobileBar = screen.getByTestId('practice-mobile-bar');
     const mobileBarClasses = mobileBar.className.split(/\s+/);
-    expect(mobileBarClasses).toContain('bottom-[calc(76px+env(safe-area-inset-bottom,0px))]');
+    expect(mobileBarClasses).toContain(
+      'bottom-[var(--app-bottom-dock-offset,calc(var(--app-mobile-nav-height,76px)+env(safe-area-inset-bottom,0px)))]',
+    );
     expect(mobileBarClasses).toContain('min-[600px]:bottom-0');
     expect(mobileBarClasses).toContain('min-[600px]:left-20');
     expect(mobileBarClasses).not.toContain('bottom-0');

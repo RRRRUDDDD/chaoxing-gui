@@ -222,12 +222,12 @@ export function AgentToolTimeline({
                       已打卡（{doneQuality === 'good' ? '熟练' : doneQuality === 'fair' ? '模糊' : '遗忘'}）
                     </Badge>
                   ) : (
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         disabled={reviewingId === node.nodeId}
                         onClick={() => void handleQuickReview(node, 'good')}
-                        className="md-state-layer rounded-full bg-tertiary-container px-2.5 py-1 text-[11px] font-medium text-on-tertiary-container disabled:opacity-40"
+                        className="md-state-layer inline-flex min-h-[36px] items-center justify-center rounded-full bg-tertiary-container px-3 py-1.5 text-xs font-medium text-on-tertiary-container disabled:opacity-40 [@media(pointer:coarse)]:min-h-[40px]"
                       >
                         熟练
                       </button>
@@ -235,7 +235,7 @@ export function AgentToolTimeline({
                         type="button"
                         disabled={reviewingId === node.nodeId}
                         onClick={() => void handleQuickReview(node, 'fair')}
-                        className="md-state-layer rounded-full bg-warning-container px-2.5 py-1 text-[11px] font-medium text-on-warning-container disabled:opacity-40"
+                        className="md-state-layer inline-flex min-h-[36px] items-center justify-center rounded-full bg-warning-container px-3 py-1.5 text-xs font-medium text-on-warning-container disabled:opacity-40 [@media(pointer:coarse)]:min-h-[40px]"
                       >
                         模糊
                       </button>
@@ -243,7 +243,7 @@ export function AgentToolTimeline({
                         type="button"
                         disabled={reviewingId === node.nodeId}
                         onClick={() => void handleQuickReview(node, 'poor')}
-                        className="md-state-layer rounded-full bg-error-container px-2.5 py-1 text-[11px] font-medium text-on-error-container disabled:opacity-40"
+                        className="md-state-layer inline-flex min-h-[36px] items-center justify-center rounded-full bg-error-container px-3 py-1.5 text-xs font-medium text-on-error-container disabled:opacity-40 [@media(pointer:coarse)]:min-h-[40px]"
                       >
                         遗忘
                       </button>
@@ -261,7 +261,7 @@ export function AgentToolTimeline({
           <summary className="cursor-pointer font-medium text-on-surface tnum">
             课程表速览（{coursesRich.length} 门）
           </summary>
-          <div className="mt-2 max-h-44 overflow-auto">
+          <div className="mt-2 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-outline-variant/60 text-[11px] text-on-surface-variant">

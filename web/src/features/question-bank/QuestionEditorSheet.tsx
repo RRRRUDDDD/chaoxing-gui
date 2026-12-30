@@ -43,6 +43,7 @@ export function QuestionEditorSheet({
   const answerFieldId = useId();
   const explanationFieldId = useId();
   const pendingFieldId = useId();
+  const formId = useId();
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -60,10 +61,37 @@ export function QuestionEditorSheet({
       description="多选题或多个填空答案请使用 ### 分隔"
       desktopVariant="dialog"
       desktopSize="lg"
-      snapPoints={[0.92]}
+      footer={editing ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="button" variant="text" size="sm" onClick={onClose}>
+            取消
+          </Button>
+          {editing.id && editing.isPendingCorrection && (
+            <Button
+              type="button"
+              size="sm"
+              variant="filled"
+              loading={saving}
+              onClick={() => void onSave?.({ ...editing, isPendingCorrection: false })}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              保存并解除待修正
+            </Button>
+          )}
+          <Button
+            type="submit"
+            form={formId}
+            size="sm"
+            variant={editing.id && editing.isPendingCorrection ? 'outlined' : 'filled'}
+            loading={saving}
+          >
+            保存题目
+          </Button>
+        </div>
+      ) : undefined}
     >
       {editing && (
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form id={formId} onSubmit={handleSubmit} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label htmlFor={folderFieldId}>所属目录</Label>
@@ -179,47 +207,19 @@ export function QuestionEditorSheet({
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-variant/60 pt-4">
-            <div className="flex items-center gap-3">
-              <Switch
-                id={pendingFieldId}
-                size="sm"
-                checked={Boolean(editing.isPendingCorrection)}
-                onCheckedChange={(checked) => onChange?.({ ...editing, isPendingCorrection: checked })}
-              />
-              <Label htmlFor={pendingFieldId} className="cursor-pointer">
-                <span className="block text-xs font-medium text-on-surface">标记为待修正</span>
-                <span className="block text-[11px] font-normal text-on-surface-variant">
-                  待修正题目不会命中本地缓存
-                </span>
-              </Label>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="text" size="sm" onClick={onClose}>
-                取消
-              </Button>
-              {editing.id && editing.isPendingCorrection && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="filled"
-                  loading={saving}
-                  onClick={() => void onSave?.({ ...editing, isPendingCorrection: false })}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  保存并解除待修正
-                </Button>
-              )}
-              <Button
-                type="submit"
-                size="sm"
-                variant={editing.id && editing.isPendingCorrection ? 'outlined' : 'filled'}
-                loading={saving}
-              >
-                保存题目
-              </Button>
-            </div>
+          <div className="flex items-center gap-3 border-t border-outline-variant/60 pt-4">
+            <Switch
+              id={pendingFieldId}
+              size="sm"
+              checked={Boolean(editing.isPendingCorrection)}
+              onCheckedChange={(checked) => onChange?.({ ...editing, isPendingCorrection: checked })}
+            />
+            <Label htmlFor={pendingFieldId} className="cursor-pointer">
+              <span className="block text-xs font-medium text-on-surface">标记为待修正</span>
+              <span className="block text-[11px] font-normal text-on-surface-variant">
+                待修正题目不会命中本地缓存
+              </span>
+            </Label>
           </div>
         </form>
       )}

@@ -48,6 +48,7 @@ export interface GraphCanvasProps {
   onFitView?: () => void;
   onResetView?: () => void;
   onSelectNode?: (nodeId: number) => void;
+  onAddNode?: () => void;
   fillHeight?: boolean;
   className?: string;
 }
@@ -56,14 +57,68 @@ function clampZoom(z: number): number {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(z.toFixed(2))));
 }
 
-function clientToSvg(svgEl: SVGSVGElement | null, clientX: number, clientY: number): Point2D {
-  if (!svgEl) return { x: VIEW_W / 2, y: VIEW_H / 2 };
+function getSvgMeetMetric(svgEl: SVGSVGElement | null): { scale: number; offsetX: number; offsetY: number } | null {
+  if (!svgEl) return null;
   const rect = svgEl.getBoundingClientRect();
-  if (!rect.width || !rect.height) return { x: VIEW_W / 2, y: VIEW_H / 2 };
+  if (!rect.width || !rect.height) return null;
+  const scale = Math.min(rect.width / VIEW_W, rect.height / VIEW_H);
+  if (!Number.isFinite(scale) || scale <= 0) return null;
+  const renderedW = VIEW_W * scale;
+  const renderedH = VIEW_H * scale;
   return {
-    x: ((clientX - rect.left) / rect.width) * VIEW_W,
-    y: ((clientY - rect.top) / rect.height) * VIEW_H,
+    scale,
+    offsetX: rect.left + (rect.width - renderedW) / 2,
+    offsetY: rect.top + (rect.height - renderedH) / 2,
   };
+}
+
+export function clientToSvg(svgEl: SVGSVGElement | null, clientX: number, clientY: number): Point2D {
+  if (!svgEl) return { x: VIEW_W / 2, y: VIEW_H / 2 };
+  if (typeof svgEl.getScreenCTM === 'function' && typeof DOMPoint !== 'undefined') {
+    try {
+      const ctm = svgEl.getScreenCTM();
+      if (ctm && ctm.a !== 0 && ctm.d !== 0) {
+        const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+        if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+          return { x: pt.x, y: pt.y };
+        }
+      }
+    } catch {
+      // Fall back to exact xMidYMid meet math below
+    }
+  }
+  const metric = getSvgMeetMetric(svgEl);
+  if (!metric) return { x: VIEW_W / 2, y: VIEW_H / 2 };
+  return {
+    x: (clientX - metric.offsetX) / metric.scale,
+    y: (clientY - metric.offsetY) / metric.scale,
+  };
+}
+
+function clientDeltaToSvgDelta(svgEl: SVGSVGElement | null, startX: number, startY: number, endX: number, endY: number): Point2D {
+  if (svgEl && typeof svgEl.getScreenCTM === 'function' && typeof DOMPoint !== 'undefined') {
+    try {
+      const ctm = svgEl.getScreenCTM();
+      if (ctm && ctm.a !== 0 && ctm.d !== 0) {
+        const inv = ctm.inverse();
+        const p0 = new DOMPoint(startX, startY).matrixTransform(inv);
+        const p1 = new DOMPoint(endX, endY).matrixTransform(inv);
+        if (Number.isFinite(p1.x - p0.x) && Number.isFinite(p1.y - p0.y)) {
+          return { x: p1.x - p0.x, y: p1.y - p0.y };
+        }
+      }
+    } catch {
+      // Fall back to exact xMidYMid meet math below
+    }
+  }
+  const metric = getSvgMeetMetric(svgEl);
+  if (metric && metric.scale > 0) {
+    return {
+      x: (endX - startX) / metric.scale,
+      y: (endY - startY) / metric.scale,
+    };
+  }
+  return { x: endX - startX, y: endY - startY };
 }
 
 function applyViewportTransform(groupEl: SVGGElement | null, nextPan: Point2D, nextZoom: number): void {
@@ -86,6 +141,7 @@ export function GraphCanvas({
   onFitView,
   onResetView,
   onSelectNode,
+  onAddNode,
   fillHeight = false,
   className,
 }: GraphCanvasProps) {
@@ -173,7 +229,6 @@ export function GraphCanvas({
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* synthetic event */ }
 
     if (pointersRef.current.size === 1) {
       movedRef.current = false;
@@ -187,6 +242,9 @@ export function GraphCanvas({
       };
       pinchRef.current = null;
     } else if (pointersRef.current.size === 2) {
+      for (const pid of pointersRef.current.keys()) {
+        try { e.currentTarget.setPointerCapture?.(pid); } catch { /* synthetic event */ }
+      }
       const flushedPan = flushPendingDragPan() || pan;
       const [p1, p2] = [...pointersRef.current.values()];
       if (!p1 || !p2) return;
@@ -225,8 +283,13 @@ export function GraphCanvas({
     if (drag && drag.pointerId === e.pointerId) {
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) movedRef.current = true;
-      pendingDragPanRef.current = { x: Math.round(drag.panX + dx), y: Math.round(drag.panY + dy) };
+      if (!movedRef.current && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+        movedRef.current = true;
+        try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* synthetic event */ }
+      }
+      if (!movedRef.current) return;
+      const deltaSvg = clientDeltaToSvgDelta(svgRef.current, drag.startX, drag.startY, e.clientX, e.clientY);
+      pendingDragPanRef.current = { x: Math.round(drag.panX + deltaSvg.x), y: Math.round(drag.panY + deltaSvg.y) };
       scheduleDragTransform();
     }
   };
@@ -289,7 +352,7 @@ export function GraphCanvas({
         style={{ touchAction: 'none' }}
         className={cn(
           'relative w-full cursor-grab select-none overflow-hidden rounded-[16px] border border-outline-variant/50 bg-app-canvas active:cursor-grabbing',
-          fillHeight ? 'min-h-[340px] flex-1' : 'h-[460px] sm:h-[500px]',
+          fillHeight ? 'min-h-[220px] flex-1' : 'h-[460px] sm:h-[500px]',
         )}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -298,9 +361,18 @@ export function GraphCanvas({
         onDoubleClick={() => onFitView?.()}
       >
         {nodes.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-on-surface-variant">
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-xs text-on-surface-variant">
             <BrainCircuit className="h-8 w-8 opacity-45" aria-hidden="true" />
             <p>暂无知识点，点击「AI 一键生成」或「添加节点」开始构建知识图谱</p>
+            {onAddNode && (
+              <button
+                type="button"
+                onClick={onAddNode}
+                className="md-state-layer inline-flex h-9 items-center gap-1.5 rounded-full bg-secondary-container px-4 text-xs font-medium text-on-secondary-container"
+              >
+                <span>+ 添加节点</span>
+              </button>
+            )}
           </div>
         ) : (
           <svg ref={svgRef} className="h-full w-full" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} role="img" aria-label="交互式知识图谱画布">

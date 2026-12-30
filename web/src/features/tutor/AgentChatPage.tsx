@@ -270,6 +270,26 @@ export function AgentChatPage({
           </div>
         </header>
 
+        {(activeModel || activeSubject || (chaoxingConnected && chat.enableTools)) && (
+          <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-outline-variant/40 bg-app-canvas px-3 py-1.5 md:hidden">
+            {chaoxingConnected && chat.enableTools && (
+              <SourceChip icon={<span className="h-2 w-2 rounded-full bg-tertiary" />} className="h-7 shrink-0">
+                学习通已连接
+              </SourceChip>
+            )}
+            {activeModel && (
+              <SourceChip onRemove={() => chat.setModelOverride('')} removeLabel="恢复默认模型" className="h-7 shrink-0">
+                {activeModel.label}
+              </SourceChip>
+            )}
+            {activeSubject && (
+              <SourceChip onRemove={() => chat.setSubjectId('')} removeLabel="取消挂载知识图谱" className="h-7 shrink-0">
+                图谱：{activeSubject.name}
+              </SourceChip>
+            )}
+          </div>
+        )}
+
         {chat.errorMsg && (
           <div
             role="alert"
@@ -328,7 +348,7 @@ export function AgentChatPage({
           title="历史对话"
           desktopVariant="side"
           desktopSize="sm"
-          snapPoints={[0.7, 0.95]}
+          contentClassName="h-[var(--vkb-viewport-height,90dvh)] max-h-[var(--vkb-viewport-height,90dvh)] md:h-auto md:max-h-[calc(100dvh-1.5rem)]"
         >
           {sidebarNode}
         </ResponsiveSheet>

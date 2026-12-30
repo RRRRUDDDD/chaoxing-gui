@@ -239,7 +239,7 @@ export function GraphOutlineReview({
         />
       </div>
 
-      <div className="max-h-[460px] space-y-1.5 overflow-y-auto pr-0.5">
+      <div className="space-y-1.5 pr-0.5 lg:max-h-[460px] lg:overflow-y-auto">
         {outlineTree.length === 0 ? (
           <p className="py-12 text-center text-xs text-on-surface-variant">暂无匹配的知识点</p>
         ) : (
@@ -254,9 +254,9 @@ export function GraphOutlineReview({
                 key={node.id}
                 type="button"
                 onClick={() => onSelectNode?.(node.id)}
-                style={{ marginLeft: `${Math.min(node.depth, 4) * 14}px` }}
+                style={{ paddingLeft: `${14 + Math.min(node.depth, 4) * 14}px` }}
                 className={cn(
-                  'md-state-layer flex w-full items-center justify-between gap-3 rounded-[14px] px-3.5 py-3 text-left text-xs transition-colors',
+                  'md-state-layer flex w-full items-center justify-between gap-3 rounded-[14px] py-3 pr-3.5 text-left text-xs transition-colors',
                   active
                     ? 'bg-secondary-container text-on-secondary-container'
                     : 'bg-app-card-tonal text-on-surface hover:bg-surface-container-high',

@@ -22,7 +22,11 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/jpg',
   'image/webp',
   'image/gif',
+  'image/heic',
+  'image/heif',
 ]);
+
+const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif)$/i;
 
 function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -59,17 +63,26 @@ export function estimateDataUrlBytes(dataUrl: string | null | undefined): number
 export async function compressImageFile(file: File | null | undefined): Promise<AttachedImage> {
   if (!file) throw new Error('未选择图片文件');
   const mime = normalizeMime(file.type);
-  if (mime && !ALLOWED_MIME_TYPES.has(mime)) {
-    throw new Error('仅支持 PNG、JPEG、WebP 或 GIF 格式的图片');
+  const fileName = String(file.name || '');
+  const hasAllowedExt = ALLOWED_IMAGE_EXT_RE.test(fileName);
+  if (mime && !ALLOWED_MIME_TYPES.has(mime) && !hasAllowedExt) {
+    throw new Error('仅支持 PNG、JPEG、WebP、GIF 或 HEIC/HEIF 格式的图片');
   }
 
   let dataUrl = await readFileAsDataUrl(file);
-  if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl)) {
+  const isStandardDataUrl = /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(dataUrl);
+  const isDecodableCandidate = isStandardDataUrl
+    || /^data:image\/(heic|heif);base64,/i.test(dataUrl)
+    || /^data:(application\/octet-stream)?;base64,/i.test(dataUrl);
+  if (!isDecodableCandidate) {
     throw new Error('图片格式无效，请重新粘贴或选择图片');
   }
-  dataUrl = dataUrl.replace(/^data:image\/jpg;base64,/i, 'data:image/jpeg;base64,');
+  if (isStandardDataUrl) {
+    dataUrl = dataUrl.replace(/^data:image\/jpg;base64,/i, 'data:image/jpeg;base64,');
+  }
 
   const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(String(navigator.userAgent || ''));
+  let reencoded = false;
   try {
     if (!isJsdom && typeof document !== 'undefined' && typeof Image !== 'undefined') {
       const canvas = document.createElement('canvas');
@@ -93,12 +106,19 @@ export async function compressImageFile(file: File | null | undefined): Promise<
           }
           if (candidate && candidate.startsWith('data:image/')) {
             dataUrl = candidate;
+            reencoded = true;
           }
         }
       }
     }
   } catch {
+    if (!isStandardDataUrl) {
+      throw new Error('当前浏览器无法解码该图片格式（如 HEIC），请先在相册中转换为 JPG/PNG 后再上传');
+    }
     // Graceful fallback keeps validated original data URL
+  }
+  if (!isStandardDataUrl && !reencoded && !isJsdom) {
+    throw new Error('当前浏览器无法解码该图片格式，请重新选择 JPG/PNG/WebP 图片');
   }
 
   const sizeBytes = estimateDataUrlBytes(dataUrl);

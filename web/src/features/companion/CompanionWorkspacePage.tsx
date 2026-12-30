@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useMemo, type ComponentType } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, type ComponentType } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, BrainCircuit, Settings } from 'lucide-react';
@@ -197,6 +197,11 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
     navigate(`/companion/${target}`, state !== undefined ? { state } : undefined);
   }, [navigate]);
 
+  const activeTabRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'nearest', inline: 'center' });
+  }, [activeTab]);
+
   if (!isValidTab) {
     return (
       <Navigate
@@ -232,7 +237,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
         <div
           role="tablist"
           aria-label="伴学工具视图"
-          className="no-scrollbar flex max-w-full min-w-0 items-center overflow-x-auto"
+          className="no-scrollbar scroll-fade-x flex max-w-full min-w-0 items-center overflow-x-auto"
         >
           <WorkspacePillTrack>
             {COMPANION_SUB_ROUTES.map((sub) => {
@@ -248,6 +253,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
               return (
                 <button
                   key={sub.tab}
+                  ref={active ? activeTabRef : undefined}
                   type="button"
                   role="tab"
                   aria-selected={active}
@@ -276,6 +282,28 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
               );
             })}
           </WorkspacePillTrack>
+        </div>
+
+        {/* Compact mobile model status/settings entry (< 768px) */}
+        <div className="flex shrink-0 items-center gap-1 md:hidden">
+          <button
+            type="button"
+            onClick={() => navigate('/settings/models')}
+            aria-label={configuredPlatformCount > 0 ? '管理 AI 模型配置' : '前往配置 AI 模型'}
+            title={configuredPlatformCount > 0 ? '管理 AI 模型配置' : '前往配置 AI 模型'}
+            className="md-state-layer relative inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+            {!configQuery.isLoading && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-2 ring-app-canvas',
+                  configuredPlatformCount > 0 ? 'bg-tertiary' : 'bg-[var(--md-sys-color-warning)]',
+                )}
+              />
+            )}
+          </button>
         </div>
 
         {/* Right: Lightweight Clickable Status Pills (>= 768px) */}

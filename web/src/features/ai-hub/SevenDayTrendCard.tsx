@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { cn } from '../../lib/utils';
 import type { AiQueryLog } from './LogDetailSheet';
 
@@ -35,6 +35,7 @@ interface StackedTrendDay {
  * Supports `embedded` mode when rendered inside QueryLogsSection's collapsible header.
  */
 export function SevenDayTrendCard({ stats, logs = [], embedded = false }: SevenDayTrendCardProps) {
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const dailyCounts = stats?.dailyCounts;
   const stackedTrend = useMemo<StackedTrendDay[]>(() => {
     const daily = Array.isArray(dailyCounts) ? dailyCounts : [];
@@ -71,41 +72,57 @@ export function SevenDayTrendCard({ stats, logs = [], embedded = false }: SevenD
     </div>
   );
 
+  const selectedItem = stackedTrend.find((d) => d.day === selectedDay) || null;
+
   const chartBars = (
-    <div className={cn('grid grid-cols-7 items-end gap-2 pt-2', embedded ? 'h-24' : 'h-28 gap-2.5')}>
-      {stackedTrend.map((item) => {
-        const totalPct = item.total > 0 ? Math.max(14, Math.round((item.total / maxDaily) * 100)) : 6;
-        const localShare = item.total > 0 ? Math.round((item.localCount / item.total) * 100) : 0;
-        const aiShare = item.total > 0 ? 100 - localShare : 0;
-        return (
-          <div
-            key={item.day}
-            className="flex h-full flex-col items-center justify-end gap-1"
-            title={`${item.day}：共 ${item.total} 次（本地 ${item.localCount} / AI ${item.aiCount}）`}
-          >
-            <span className="text-[10px] font-medium text-on-surface-variant tnum">
-              {item.total > 0 ? item.total : ''}
-            </span>
-            <div className={cn('flex w-full max-w-[28px] items-end justify-center', embedded ? 'h-12' : 'h-16 max-w-[32px]')}>
-              <div
-                className={cn(
-                  'flex w-full flex-col-reverse overflow-hidden rounded-t-[6px]',
-                  item.total === 0 && 'bg-surface-container-highest',
-                )}
-                style={{ height: `${totalPct}%` }}
-              >
-                {item.localCount > 0 && (
-                  <div className="w-full bg-primary" style={{ height: `${localShare}%` }} />
-                )}
-                {item.aiCount > 0 && (
-                  <div className="w-full bg-secondary-container" style={{ height: `${aiShare}%` }} />
-                )}
+    <div className="space-y-2">
+      <div className={cn('grid grid-cols-7 items-end gap-2 pt-2', embedded ? 'h-24' : 'h-28 gap-2.5')}>
+        {stackedTrend.map((item) => {
+          const totalPct = item.total > 0 ? Math.max(14, Math.round((item.total / maxDaily) * 100)) : 6;
+          const localShare = item.total > 0 ? Math.round((item.localCount / item.total) * 100) : 0;
+          const aiShare = item.total > 0 ? 100 - localShare : 0;
+          const isSelected = selectedDay === item.day;
+          return (
+            <button
+              key={item.day}
+              type="button"
+              onClick={() => setSelectedDay((prev) => (prev === item.day ? null : item.day))}
+              aria-pressed={isSelected}
+              className={cn(
+                'flex h-full flex-col items-center justify-end gap-1 rounded-[8px] px-0.5 transition-colors',
+                isSelected && 'bg-secondary-container/45',
+              )}
+              title={`${item.day}：共 ${item.total} 次（本地 ${item.localCount} / AI ${item.aiCount}）`}
+            >
+              <span className="text-[10px] font-medium text-on-surface-variant tnum">
+                {item.total > 0 ? item.total : ''}
+              </span>
+              <div className={cn('flex w-full max-w-[28px] items-end justify-center', embedded ? 'h-12' : 'h-16 max-w-[32px]')}>
+                <div
+                  className={cn(
+                    'flex w-full flex-col-reverse overflow-hidden rounded-t-[6px]',
+                    item.total === 0 && 'bg-surface-container-highest',
+                  )}
+                  style={{ height: `${totalPct}%` }}
+                >
+                  {item.localCount > 0 && (
+                    <div className="w-full bg-primary" style={{ height: `${localShare}%` }} />
+                  )}
+                  {item.aiCount > 0 && (
+                    <div className="w-full bg-secondary-container" style={{ height: `${aiShare}%` }} />
+                  )}
+                </div>
               </div>
-            </div>
-            <span className="text-[10px] text-on-surface-variant tnum">{item.day.slice(5)}</span>
-          </div>
-        );
-      })}
+              <span className="text-[10px] text-on-surface-variant tnum">{item.day.slice(5)}</span>
+            </button>
+          );
+        })}
+      </div>
+      {selectedItem && (
+        <p role="status" className="rounded-[10px] bg-surface-container px-2.5 py-1.5 text-center text-[11px] text-on-surface-variant tnum">
+          {selectedItem.day}：共 {selectedItem.total} 次（本地命中 {selectedItem.localCount} / AI 解答 {selectedItem.aiCount}）
+        </p>
+      )}
     </div>
   );
 

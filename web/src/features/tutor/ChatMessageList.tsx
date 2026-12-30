@@ -56,11 +56,13 @@ const UserMessageItem = memo(function UserMessageItem({
       <div
         className={cn(
           'rounded-[20px] bg-primary-container px-4 py-3 text-on-primary-container',
-          compact ? 'max-w-[90%] text-[13.5px]' : 'max-w-[82%] text-[14.5px]',
+          isEditingThis
+            ? 'w-full max-w-[95%] sm:max-w-[82%]'
+            : (compact ? 'max-w-[90%] text-[13.5px]' : 'max-w-[82%] text-[14.5px]'),
         )}
       >
         {isEditingThis ? (
-          <div className="w-64 space-y-2.5 sm:w-96">
+          <div className="w-full min-w-0 space-y-2.5">
             <label htmlFor={`edit-msg-${idx}`} className="sr-only">
               编辑提问内容
             </label>
@@ -69,7 +71,7 @@ const UserMessageItem = memo(function UserMessageItem({
               rows={3}
               value={editingMsgText}
               onChange={(e) => onEditingMsgTextChange?.(e.target.value)}
-              className="w-full rounded-[12px] border border-outline-variant bg-app-canvas px-3 py-2 text-base text-on-surface focus:border-primary focus:outline-none sm:text-sm"
+              className="w-full rounded-[12px] border border-outline-variant bg-app-canvas px-3 py-2 text-base text-on-surface focus:border-primary focus:outline-none [@media(pointer:fine)]:text-sm"
             />
             <div className="flex justify-end gap-2">
               <Button type="button" variant="text" size="sm" onClick={onCancelEditMessage}>
@@ -94,7 +96,7 @@ const UserMessageItem = memo(function UserMessageItem({
                 <span>附带 {msg.imageCount} 张图片</span>
               </span>
             )}
-            <p className="select-text whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+            <p className="select-text whitespace-pre-wrap break-words leading-relaxed [overflow-wrap:anywhere]">{msg.content}</p>
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, ImagePlus, Search, X } from 'lucide-react';
+import { Camera, ChevronRight, ImagePlus, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
@@ -90,6 +90,7 @@ export function QueryTesterCard({
 
   const [prevPrefillTs, setPrevPrefillTs] = useState<string | number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const queryAbortRef = useRef<AbortController | null>(null);
   const titleId = useId();
   const typeId = useId();
@@ -347,12 +348,23 @@ export function QueryTesterCard({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
               accept="image/*"
               multiple
+              className="hidden"
+              onChange={(e) => {
+                void appendImageFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
               className="hidden"
               onChange={(e) => {
                 void appendImageFiles(e.target.files);
@@ -367,7 +379,17 @@ export function QueryTesterCard({
               className="h-10 sm:h-9"
             >
               <ImagePlus className="h-4 w-4" aria-hidden="true" />
-              <span>上传/拍照 ({qImages.length}/4)</span>
+              <span>从相册选择 ({qImages.length}/{MAX_QUERY_IMAGES})</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outlined"
+              size="sm"
+              onClick={() => cameraInputRef.current?.click()}
+              className="h-10 sm:hidden"
+            >
+              <Camera className="h-4 w-4" aria-hidden="true" />
+              <span>拍照</span>
             </Button>
             {(qTitle || qImages.length > 0) && (
               <Button

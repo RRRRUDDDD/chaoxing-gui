@@ -39,6 +39,7 @@ export interface StudyGraphMobileBarProps {
   onOpenSubjectSheet: () => void;
   onViewModeChange: (mode: StudyGraphViewMode) => void;
   onOpenGenerate: () => void;
+  onOpenAddNode?: () => void;
 }
 
 export function StudyGraphMobileBar({
@@ -47,6 +48,7 @@ export function StudyGraphMobileBar({
   onOpenSubjectSheet,
   onViewModeChange,
   onOpenGenerate,
+  onOpenAddNode,
 }: StudyGraphMobileBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-2 lg:hidden">
@@ -54,7 +56,7 @@ export function StudyGraphMobileBar({
         type="button"
         size="sm"
         variant="tonal"
-        className="min-w-0 flex-1 justify-between rounded-[12px]"
+        className="min-w-[120px] flex-1 justify-between rounded-[12px]"
         onClick={onOpenSubjectSheet}
       >
         <span className="truncate">{activeSubjectLabel}</span>
@@ -73,6 +75,13 @@ export function StudyGraphMobileBar({
           }
         }}
       />
+
+      {onOpenAddNode && (
+        <Button type="button" size="sm" variant="outlined" onClick={onOpenAddNode} aria-label="添加节点">
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="hidden min-[420px]:inline">添加节点</span>
+        </Button>
+      )}
 
       <Button type="button" size="sm" variant="filled" onClick={onOpenGenerate}>
         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />

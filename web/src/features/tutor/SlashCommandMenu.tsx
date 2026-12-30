@@ -20,13 +20,13 @@ export function SlashCommandMenu({
     <div
       role="listbox"
       aria-label="斜杠快捷指令"
-      className="mb-2 overflow-hidden rounded-[16px] bg-surface-container-high p-1.5 shadow-md-2"
+      className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-[16px] border border-outline-variant/60 bg-surface-container-high p-1.5 shadow-md-3"
     >
       <div className="flex items-center justify-between px-3 py-1 text-[11px] font-medium text-on-surface-variant">
-        <span>快捷指令 · 点击或回车执行</span>
-        <span className="hidden sm:inline">方向键选择 · Esc 取消</span>
+        <span>快捷指令 · 点击执行</span>
+        <span className="hidden sm:inline">方向键选择 · Enter 执行 · Esc 取消</span>
       </div>
-      <div className="max-h-56 overflow-y-auto">
+      <div className="max-h-[min(14rem,40dvh)] overflow-y-auto overscroll-contain">
         {items.map((item, idx) => {
           const isActive = idx === activeIndex;
           return (

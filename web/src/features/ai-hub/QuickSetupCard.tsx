@@ -118,6 +118,10 @@ export function QuickSetupCard({
   onCompleted,
 }: QuickSetupCardProps) {
   const queryClient = useQueryClient();
+  const isMobileEnv = typeof window !== 'undefined' && (
+    Boolean((window as { ChaoxingAndroid?: unknown }).ChaoxingAndroid)
+    || Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+  );
   const [selectedId, setSelectedId] = useState('deepseek');
   const [credential, setCredential] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -276,7 +280,7 @@ export function QuickSetupCard({
             selected={selectedId === p.id}
             onClick={() => handleSelectPlatform(p.id)}
           >
-            {p.label}
+            {p.isLocal && isMobileEnv ? 'Ollama 局域网' : p.label}
           </FilterChip>
         ))}
       </div>
@@ -284,7 +288,9 @@ export function QuickSetupCard({
       <form onSubmit={(e) => void handleQuickEnable(e)} className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1 space-y-1.5">
           <Label htmlFor={inputId}>
-            {isOllama ? 'Ollama 服务地址 (Base URL)' : `${selectedPreset.label} API Key`}
+            {isOllama
+              ? (isMobileEnv ? 'Ollama 局域网服务地址 (填写电脑局域网 IP)' : 'Ollama 服务地址 (Base URL)')
+              : `${selectedPreset.label} API Key`}
           </Label>
           <div className="relative">
             <Input
@@ -292,7 +298,11 @@ export function QuickSetupCard({
               type={!isOllama && !showKey ? 'password' : 'text'}
               value={credential}
               onChange={(e) => setCredential(e.target.value)}
-              placeholder={selectedPreset.placeholder}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder={isOllama && isMobileEnv ? 'http://192.168.x.x:11434/v1' : selectedPreset.placeholder}
               required
               className={!isOllama ? 'pr-10 font-mono' : 'font-mono'}
             />

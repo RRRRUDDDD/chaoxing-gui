@@ -98,10 +98,15 @@ export function QuickTutorPanel({
     setDraft(copilotContext.prefillPrompt);
     clearCopilotPrefill();
     if (focusTimerRef.current !== null) clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = setTimeout(() => {
-      focusTimerRef.current = null;
-      textareaRef.current?.focus();
-    }, 60);
+    const isCoarsePointer = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(pointer: coarse)').matches;
+    if (!isCoarsePointer) {
+      focusTimerRef.current = setTimeout(() => {
+        focusTimerRef.current = null;
+        textareaRef.current?.focus();
+      }, 60);
+    }
   }, [isOpen, copilotContext.prefillPrompt, setDraft, clearCopilotPrefill]);
 
   useEffect(() => {
@@ -173,9 +178,9 @@ export function QuickTutorPanel({
       {chat.errorMsg && (
         <div
           role="alert"
-          className="mx-3.5 mt-2.5 flex items-center justify-between gap-2 rounded-[12px] bg-error-container px-3 py-2 text-xs text-on-error-container"
+          className="mx-3.5 mt-2.5 flex items-start justify-between gap-2 rounded-[12px] bg-error-container px-3 py-2 text-xs text-on-error-container"
         >
-          <span className="min-w-0 flex-1 truncate">{chat.errorMsg}</span>
+          <span className="min-w-0 flex-1 break-words">{chat.errorMsg}</span>
           <div className="flex shrink-0 items-center gap-2">
             {chat.lastFailedInput && !chat.sending && (
               <button
@@ -275,8 +280,7 @@ export function QuickTutorPanel({
       showCloseButton={false}
       desktopVariant="side"
       desktopSize="md"
-      snapPoints={[0.65, 0.95]}
-      zIndexClass="z-40"
+      zIndexClass="z-[52]"
       contentClassName={isMobileSheet ? 'h-[var(--vkb-viewport-height,95dvh)] max-h-[var(--vkb-viewport-height,95dvh)] bg-app-canvas' : 'bg-app-canvas'}
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >

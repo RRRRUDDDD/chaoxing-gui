@@ -160,6 +160,13 @@ export function ChatComposer({
       if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) {
         return;
       }
+      const isTouchInput = typeof window !== 'undefined' && (
+        Boolean((window as { ChaoxingAndroid?: unknown }).ChaoxingAndroid)
+        || Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+      );
+      if (isTouchInput) {
+        return;
+      }
       e.preventDefault();
       if (showSlashMenu) {
         const picked = slashMatches[safeSlashIdx];
@@ -202,11 +209,11 @@ export function ChatComposer({
         submitCurrentDraft();
       }}
       className={cn(
-        'shrink-0 bg-app-canvas pb-safe',
-        compact ? 'px-3 pb-3 pt-2' : 'px-4 pb-3.5 pt-2 sm:px-6',
+        'shrink-0 bg-app-canvas',
+        compact ? 'px-3 pb-3 pt-2 pb-safe' : 'px-3 pb-3 pt-2 sm:px-6 sm:pb-3.5',
       )}
     >
-      <div className={cn('mx-auto w-full', !compact && 'max-w-[780px]')}>
+      <div className={cn('relative mx-auto w-full', !compact && 'max-w-[780px]')}>
         {showSlashMenu && (
           <SlashCommandMenu
             items={slashMatches}
@@ -322,7 +329,7 @@ export function ChatComposer({
               onPaste={onPaste}
               placeholder={resolvedPlaceholder}
               disabled={sending}
-              className="chat-composer-textarea min-h-[40px] max-h-40 flex-1 min-w-0 resize-none bg-transparent px-2 py-2 text-base leading-[22px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
+              className="chat-composer-textarea min-h-[40px] max-h-40 flex-1 min-w-0 resize-none bg-transparent px-2 py-2 text-base leading-[22px] text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 [@media(pointer:fine)]:text-sm"
             />
 
             {sending ? (
@@ -333,10 +340,10 @@ export function ChatComposer({
                 onClick={onStop}
                 title="停止生成"
                 aria-label="停止生成"
-                className={cn('h-10 shrink-0', compact ? 'w-10' : 'px-4')}
+                className={cn('h-10 shrink-0', compact ? 'w-10' : 'w-10 px-0 sm:w-auto sm:px-4')}
               >
                 <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                {!compact && <span>停止</span>}
+                {!compact && <span className="hidden sm:inline">停止</span>}
               </Button>
             ) : (
               <Button
@@ -344,12 +351,12 @@ export function ChatComposer({
                 variant="filled"
                 size={compact ? 'icon' : 'sm'}
                 disabled={!canSend}
-                title={canSend ? '发送消息 (Enter)' : '输入内容或附加图片后发送'}
+                title={canSend ? '发送消息' : '输入内容或附加图片后发送'}
                 aria-label="发送消息"
-                className={cn('h-10 shrink-0', compact ? 'w-10' : 'px-4')}
+                className={cn('h-10 shrink-0', compact ? 'w-10' : 'w-10 px-0 sm:w-auto sm:px-4')}
               >
                 <Send className="h-4 w-4" aria-hidden="true" />
-                {!compact && <span>发送</span>}
+                {!compact && <span className="hidden sm:inline">发送</span>}
               </Button>
             )}
           </div>

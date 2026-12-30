@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { type DragEvent, type FormEvent } from 'react';
 import {
   Check,
   ChevronDown,
@@ -13,7 +13,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Button, Input } from '../../components/ui';
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Input,
+} from '../../components/ui';
 import { cn } from '../../lib/utils';
 import type { FolderTreeNode } from './questionBankConstants';
 
@@ -72,27 +80,6 @@ export function FolderNodeRow({
   onDragLeaveFolder,
   onDropOnFolder,
 }: FolderNodeRowProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuWrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [menuOpen]);
-
   const active = activeFolderId === node.id;
   const hasChildren = node.children.length > 0;
   const isCollapsed = collapsedIds.has(node.id);
@@ -176,79 +163,52 @@ export function FolderNodeRow({
 
           <span className="shrink-0 px-1 text-[11px] opacity-75 tnum">{node.questionCount}</span>
 
-          <div ref={menuWrapRef} className="relative shrink-0">
-            <button
-              type="button"
-              aria-label={`目录操作：${node.name}`}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((prev) => !prev)}
-              className="md-state-layer inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-current hover:bg-surface-container-highest/60"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-
-            {menuOpen && (
-              <div
-                role="menu"
-                aria-label={`${node.name} 目录操作菜单`}
-                className="absolute right-0 top-8 z-40 min-w-[10.5rem] rounded-[12px] bg-surface-container-high p-1.5 text-on-surface shadow-md-2"
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`目录操作：${node.name}`}
+                className="md-state-layer inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-current hover:bg-surface-container-highest/60 sm:h-7 sm:w-7"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setMenuOpen(false); onStartCreateChild(node.id); }}
-                  className="md-state-layer flex w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] text-on-surface hover:bg-secondary-container/70"
+                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" aria-label={`${node.name} 目录操作菜单`} className="min-w-[10.5rem]">
+              <DropdownMenuItem onSelect={() => onStartCreateChild(node.id)}>
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>新建子目录</span>
+              </DropdownMenuItem>
+              {node.id !== 0 && (
+                <>
+                  <DropdownMenuItem onSelect={() => onStartRename(node)}>
+                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>重命名</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onRequestMoveFolder?.(node)}>
+                    <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>移动到…</span>
+                  </DropdownMenuItem>
+                </>
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() => onRequestClearFolder?.(node)}
+                className="text-error focus:bg-error-container/70 focus:text-on-error-container"
+              >
+                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>清空目录题目</span>
+              </DropdownMenuItem>
+              {node.id !== 0 && (
+                <DropdownMenuItem
+                  onSelect={() => onRequestDeleteFolder?.(node)}
+                  className="text-error focus:bg-error-container/70 focus:text-on-error-container"
                 >
-                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>新建子目录</span>
-                </button>
-                {node.id !== 0 && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => { setMenuOpen(false); onStartRename(node); }}
-                      className="md-state-layer flex w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] text-on-surface hover:bg-secondary-container/70"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>重命名</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => { setMenuOpen(false); onRequestMoveFolder?.(node); }}
-                      className="md-state-layer flex w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] text-on-surface hover:bg-secondary-container/70"
-                    >
-                      <FolderInput className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>移动到…</span>
-                    </button>
-                  </>
-                )}
-                <div className="my-1 h-px bg-outline-variant/60" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setMenuOpen(false); onRequestClearFolder?.(node); }}
-                  className="md-state-layer flex w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] text-error hover:bg-error-container/70 hover:text-on-error-container"
-                >
-                  <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>清空目录题目</span>
-                </button>
-                {node.id !== 0 && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => { setMenuOpen(false); onRequestDeleteFolder?.(node); }}
-                    className="md-state-layer flex w-full items-center gap-2 rounded-[8px] px-3 py-2 text-left text-[13px] text-error hover:bg-error-container/70 hover:text-on-error-container"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>删除目录</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>删除目录</span>
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
 

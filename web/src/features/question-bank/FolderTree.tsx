@@ -164,7 +164,7 @@ export function FolderTree({
 
       <div className="h-px bg-outline-variant/60" />
 
-      <div className="max-h-[440px] space-y-0.5 overflow-y-auto pr-0.5">
+      <div className="space-y-0.5 pr-0.5 lg:max-h-[440px] lg:overflow-y-auto">
         {tree.map((root) => (
           <FolderNodeRow
             key={root.id}

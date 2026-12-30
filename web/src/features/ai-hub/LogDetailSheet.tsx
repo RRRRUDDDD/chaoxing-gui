@@ -75,7 +75,7 @@ export function LogDetailSheet({ log, onClose, onRefill, onAskCopilot }: LogDeta
       description={log ? `${log.timestamp || ''} · ${log.responseTime}ms` : ''}
       desktopVariant="side"
       desktopSize="lg"
-      snapPoints={[0.65, 0.95]}
+      contentClassName="h-[var(--vkb-viewport-height,92dvh)] max-h-[var(--vkb-viewport-height,92dvh)] md:h-auto md:max-h-[calc(100dvh-1.5rem)]"
       footer={log ? (
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button type="button" variant="outlined" size="sm" onClick={() => onRefill?.(log)}>
