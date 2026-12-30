@@ -156,13 +156,14 @@ export function EngineSection({
   if (!chaoxingDraft || !aiDraft) return null;
 
   return (
-    <div className="space-y-5">
-      {/* Card 1: Smart Lookup Pipeline */}
-      <Card
-        variant="tonal"
-        className="space-y-5 rounded-[20px] p-5 sm:p-6"
-        data-testid="dual-bank-card"
-      >
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
+      {/* Left 7 cols: Smart Lookup Pipeline */}
+      <div className="min-w-0 xl:col-span-7">
+        <Card
+          variant="tonal"
+          className="space-y-4 rounded-[16px] p-4 sm:p-5"
+          data-testid="dual-bank-card"
+        >
         <SettingCardHeader
           icon={SlidersHorizontal}
           tone="primary"
@@ -338,63 +339,67 @@ export function EngineSection({
             </>
           )}
         />
-      </Card>
+        </Card>
+      </div>
 
-      {/* Card 2: Course Answer Submission & Retry Policy */}
-      <CourseSubmitPolicyCard
-        tiku={tiku}
-        engine={engine}
-        onUpdateTiku={onUpdateTiku}
-        onSyncCooperation={onSyncCooperation}
-        onFieldValidity={onFieldValidity}
-      />
-
-      {/* Card 3: Media Concurrency Protection */}
-      <Card
-        variant="tonal"
-        className="space-y-4 rounded-[20px] p-5 sm:p-6"
-        data-testid="media-concurrency-card"
-      >
-        <SettingCardHeader
-          icon={Film}
-          tone="tertiary"
-          title="媒体任务并发保护"
-          badge={
-            parallelMedia
-              ? <Badge variant="warning" size="sm">并发已开启</Badge>
-              : <Badge variant="success" size="sm">串行保护中</Badge>
-          }
-          description="控制视频、音频与直播任务在多线程学习中的执行方式"
+      {/* Right 5 cols: Submission Policy, Media Protection & Local OCS Server */}
+      <div className="min-w-0 space-y-4 xl:col-span-5">
+        {/* Card 2: Course Answer Submission & Retry Policy */}
+        <CourseSubmitPolicyCard
+          tiku={tiku}
+          engine={engine}
+          onUpdateTiku={onUpdateTiku}
+          onSyncCooperation={onSyncCooperation}
+          onFieldValidity={onFieldValidity}
         />
 
-        <div className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1">
-          <SettingToggleRow
-            id="engine-parallel-media"
-            size="sm"
-            title="允许并发播放媒体任务"
-            description="默认串行播放视频/音频/直播以防止超星进度回滚，章节测验与文档仍保持并发"
-            checked={parallelMedia}
-            onCheckedChange={(checked) => {
-              const nextValue = Boolean(checked);
-              if (onUpdateChaoxing) {
-                onUpdateChaoxing({ parallel_media: nextValue });
-              } else {
-                onSyncCooperation?.({ parallelMedia: nextValue });
-              }
-            }}
+        {/* Card 3: Media Concurrency Protection */}
+        <Card
+          variant="tonal"
+          className="space-y-3.5 rounded-[16px] p-4 sm:p-5"
+          data-testid="media-concurrency-card"
+        >
+          <SettingCardHeader
+            icon={Film}
+            tone="tertiary"
+            title="媒体任务并发保护"
+            badge={
+              parallelMedia
+                ? <Badge variant="warning" size="sm">并发已开启</Badge>
+                : <Badge variant="success" size="sm">串行保护中</Badge>
+            }
+            description="控制视频、音频与直播任务在多线程学习中的执行方式"
           />
-        </div>
-      </Card>
 
-      {/* Card 4: Local OCS HTTP Server (hidden on Android shell) */}
-      {!androidShell && (
-        <LocalOcsServerCard
-          aiDraft={aiDraft}
-          isCompact={isCompact}
-          onUpdateAi={onUpdateAi}
-          onSyncPersistedEngine={onSyncPersistedEngine}
-        />
-      )}
+          <div className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1">
+            <SettingToggleRow
+              id="engine-parallel-media"
+              size="sm"
+              title="允许并发播放媒体任务"
+              description="默认串行播放视频/音频/直播以防止超星进度回滚，章节测验与文档仍保持并发"
+              checked={parallelMedia}
+              onCheckedChange={(checked) => {
+                const nextValue = Boolean(checked);
+                if (onUpdateChaoxing) {
+                  onUpdateChaoxing({ parallel_media: nextValue });
+                } else {
+                  onSyncCooperation?.({ parallelMedia: nextValue });
+                }
+              }}
+            />
+          </div>
+        </Card>
+
+        {/* Card 4: Local OCS HTTP Server (hidden on Android shell) */}
+        {!androidShell && (
+          <LocalOcsServerCard
+            aiDraft={aiDraft}
+            isCompact={isCompact}
+            onUpdateAi={onUpdateAi}
+            onSyncPersistedEngine={onSyncPersistedEngine}
+          />
+        )}
+      </div>
     </div>
   );
 }

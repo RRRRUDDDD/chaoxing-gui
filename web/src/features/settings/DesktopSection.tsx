@@ -199,9 +199,11 @@ export function DesktopSection() {
   const effectiveUpdateError = updateError || updateContext?.installError || '';
 
   return (
-    <div className="space-y-5" data-testid="desktop-section">
-      {/* Card 1: Desktop Window & Version Updates */}
-      <Card variant="tonal" className="space-y-5 rounded-[20px] p-5 sm:p-6">
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12" data-testid="desktop-section">
+      {/* Left 7 cols: Desktop Window/Updates + Captcha Engine */}
+      <div className="min-w-0 space-y-4 xl:col-span-7">
+        {/* Card 1: Desktop Window & Version Updates */}
+        <Card variant="tonal" className="space-y-4 rounded-[16px] p-4 sm:p-5">
         <SettingCardHeader
           icon={AppWindow}
           tone="primary"
@@ -297,7 +299,7 @@ export function DesktopSection() {
       {/* Card 2: Built-in ddddocr CPU ONNX Captcha Engine */}
       <Card
         variant="tonal"
-        className="space-y-3 rounded-[20px] p-5 sm:p-6"
+        className="space-y-3 rounded-[16px] p-4 sm:p-5"
         data-testid="ddddocr-status-card"
       >
         <SettingCardHeader
@@ -318,12 +320,16 @@ export function DesktopSection() {
         </p>
       </Card>
 
-      {/* Card 3: Sanitized Diagnostics & GitHub Feedback */}
-      <Card
-        variant="tonal"
-        className="space-y-4 rounded-[20px] p-5 sm:p-6"
-        data-testid="diagnostics-card"
-      >
+      </div>
+
+      {/* Right 5 cols: Sanitized Diagnostics & GitHub Feedback */}
+      <div className="min-w-0 space-y-4 xl:col-span-5">
+        {/* Card 3: Sanitized Diagnostics & GitHub Feedback */}
+        <Card
+          variant="tonal"
+          className="space-y-4 rounded-[16px] p-4 sm:p-5"
+          data-testid="diagnostics-card"
+        >
         <SettingCardHeader
           icon={Bug}
           tone="secondary"
@@ -375,6 +381,7 @@ export function DesktopSection() {
           )}
         />
       </Card>
+      </div>
 
       <Dialog open={diagPreviewOpen} onOpenChange={setDiagPreviewOpen}>
         <DialogContent

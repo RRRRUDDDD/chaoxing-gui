@@ -32,7 +32,11 @@ export function ProviderListSidebar({
     <Card
       variant="tonal"
       padding="sm"
-      className={isCompact ? 'space-y-3 rounded-[20px]' : 'h-fit space-y-3 rounded-[20px]'}
+      className={
+        isCompact
+          ? 'space-y-3 rounded-[16px]'
+          : 'h-fit space-y-3 rounded-[16px] lg:sticky lg:top-[68px] lg:max-h-[calc(100dvh-140px)] lg:overflow-y-auto overscroll-contain'
+      }
     >
       <div className="flex items-center justify-between gap-2 px-1">
         <span className="text-xs font-semibold text-on-surface tnum">

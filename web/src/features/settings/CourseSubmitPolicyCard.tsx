@@ -50,7 +50,7 @@ export function CourseSubmitPolicyCard({
     <>
       <Card
         variant="tonal"
-        className="space-y-5 rounded-[20px] p-5 sm:p-6"
+        className="space-y-4 rounded-[16px] p-4 sm:p-5"
         data-testid="ocs-and-submit-card"
       >
         <SettingCardHeader
@@ -82,7 +82,7 @@ export function CourseSubmitPolicyCard({
           </p>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-3.5">
           <div className="space-y-1">
             <Label htmlFor="engine-cover-rate">最低覆盖率</Label>
             <NumberInput

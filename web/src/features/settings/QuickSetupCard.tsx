@@ -205,7 +205,7 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
   return (
     <Card
       variant="tonal"
-      className="space-y-4 rounded-[20px] p-5 sm:p-6"
+      className="space-y-4 rounded-[16px] p-4 sm:p-5"
       data-testid="quick-setup-card"
     >
       <SettingCardHeader

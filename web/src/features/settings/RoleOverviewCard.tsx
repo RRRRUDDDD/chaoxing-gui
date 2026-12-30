@@ -52,7 +52,7 @@ export function RoleOverviewCard({
   return (
     <Card
       variant="tonal"
-      className="space-y-4 rounded-[20px] p-5 sm:p-6"
+      className="space-y-3.5 rounded-[16px] p-4 sm:p-5"
       data-testid="role-overview-card"
     >
       <SettingCardHeader

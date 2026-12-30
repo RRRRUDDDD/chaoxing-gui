@@ -296,13 +296,15 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
   const encryptionToggleDisabled = encryptionLoading || encryptionUpdating || !encryptionStatus.available;
 
   return (
-    <div className="space-y-5">
-      {/* Card 1: Notifications & Post-Task Behavior */}
-      <Card
-        variant="tonal"
-        className="space-y-5 rounded-[20px] p-5 sm:p-6"
-        data-testid="notifications-card"
-      >
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+      {/* Left Column: Notifications & Local Client Preferences */}
+      <div className="min-w-0 space-y-4">
+        {/* Card 1: Notifications & Post-Task Behavior */}
+        <Card
+          variant="tonal"
+          className="space-y-4 rounded-[16px] p-4 sm:p-5"
+          data-testid="notifications-card"
+        >
         <SettingCardHeader
           icon={Bell}
           tone="primary"
@@ -408,7 +410,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
       {/* Card 2: Appearance Theme & Local Download Directory */}
       <Card
         variant="tonal"
-        className="space-y-5 rounded-[20px] p-5 sm:p-6"
+        className="space-y-4 rounded-[16px] p-4 sm:p-5"
         data-testid="download-dir-card"
       >
         <SettingCardHeader
@@ -470,12 +472,16 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
         </div>
       </Card>
 
-      {/* Card 3: Local Credential Encryption */}
-      <Card
-        variant="tonal"
-        className="space-y-4 rounded-[20px] p-5 sm:p-6"
-        data-testid="credential-encryption-card"
-      >
+      </div>
+
+      {/* Right Column: Local Credential Security & Current Account */}
+      <div className="min-w-0 space-y-4">
+        {/* Card 3: Local Credential Encryption */}
+        <Card
+          variant="tonal"
+          className="space-y-4 rounded-[16px] p-4 sm:p-5"
+          data-testid="credential-encryption-card"
+        >
         <SettingCardHeader
           icon={encryptionStatus.enabled ? ShieldCheck : Lock}
           tone={encryptionStatus.enabled ? 'tertiary' : 'primary'}
@@ -586,7 +592,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
       {/* Card 4: Current Account & Session */}
       <Card
         variant="tonal"
-        className="space-y-4 rounded-[20px] p-5 sm:p-6"
+        className="space-y-4 rounded-[16px] p-4 sm:p-5"
         data-testid="theme-and-account-card"
       >
         <SettingCardHeader
@@ -633,6 +639,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
           ) : null}
         />
       </Card>
+      </div>
 
       {!androidShell && (
         <ConfirmDialog

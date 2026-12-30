@@ -159,7 +159,7 @@ export function LocalOcsServerCard({
   return (
     <Card
       variant="tonal"
-      className="space-y-4 rounded-[20px] p-5 sm:p-6"
+      className="space-y-3.5 rounded-[16px] p-4 sm:p-5"
       data-testid="local-ocs-server-card"
     >
       <SettingCardHeader
@@ -219,8 +219,8 @@ export function LocalOcsServerCard({
         onOpenChange={(next) => setUserOpen(next)}
         testId="local-ocs-details-accordion"
       >
-        <div className="grid gap-3.5 sm:grid-cols-12">
-          <div className="space-y-1 sm:col-span-8">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-12 xl:grid-cols-1 2xl:grid-cols-12">
+          <div className="space-y-1 sm:col-span-8 xl:col-span-1 2xl:col-span-8">
             <Label htmlFor="local-ocs-url">监听接口地址</Label>
             <div className="flex items-center gap-1.5">
               <Input
@@ -233,7 +233,7 @@ export function LocalOcsServerCard({
             </div>
           </div>
 
-          <div className="space-y-1 sm:col-span-4">
+          <div className="space-y-1 sm:col-span-4 xl:col-span-1 2xl:col-span-4">
             <Label htmlFor="local-ocs-port">监听端口</Label>
             <Input
               id="local-ocs-port"
@@ -258,7 +258,7 @@ export function LocalOcsServerCard({
             </p>
           </div>
 
-          <div className="space-y-1 sm:col-span-12">
+          <div className="space-y-1 sm:col-span-12 xl:col-span-1 2xl:col-span-12">
             <Label htmlFor="local-ocs-token">访问令牌 (Bearer Token)</Label>
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-[200px] flex-1">

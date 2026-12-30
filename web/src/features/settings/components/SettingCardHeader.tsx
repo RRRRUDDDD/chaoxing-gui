@@ -42,11 +42,11 @@ export function SettingCardHeader({
         {Icon && (
           <div
             className={cn(
-              'flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px]',
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]',
               TONE_CLASSES[tone] || TONE_CLASSES.secondary,
             )}
           >
-            <Icon className="h-5 w-5" aria-hidden="true" />
+            <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
           </div>
         )}
         <div className="min-w-0">

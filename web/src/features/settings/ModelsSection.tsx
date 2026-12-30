@@ -378,7 +378,7 @@ export function ModelsSection({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {showQuickSetup && (
         <QuickSetupCard platforms={platforms} onApplyQuickSetup={handleApplyQuickSetup} />
       )}
@@ -394,7 +394,7 @@ export function ModelsSection({
         onToggleRoleText={toggleRoleText}
       />
 
-      <div className={isCompact ? 'space-y-3' : 'grid gap-5 lg:grid-cols-[260px_minmax(0,1fr)]'}>
+      <div className={isCompact ? 'space-y-3' : 'grid items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)]'}>
         <ProviderListSidebar
           totalCount={platforms.length}
           platforms={sortedPlatforms}

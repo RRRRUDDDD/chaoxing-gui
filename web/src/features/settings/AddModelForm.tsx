@@ -147,7 +147,7 @@ export function AddModelForm({
               if (scanError) setScanError('');
             }}
             placeholder="默认 127.0.0.1（可选局域网 IP）"
-            className="h-8 w-48 font-mono text-xs"
+            className="h-8 w-full font-mono text-xs sm:w-56"
           />
           <Button
             type="button"
