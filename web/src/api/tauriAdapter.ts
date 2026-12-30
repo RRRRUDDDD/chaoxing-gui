@@ -60,6 +60,7 @@ const ROUTES = {
   'get /security/encryption': 'securityEncryptionRead',
   'post /security/encryption': 'securityEncryptionWrite',
   'get /diagnostics/report': 'diagnosticsReport',
+  'get /capabilities': 'capabilities',
   'post /ai/rpc': 'aiRpc',
   'post /ai/local-models/scan': 'aiLocalModelsScan',
 };

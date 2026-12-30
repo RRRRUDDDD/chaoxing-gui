@@ -86,10 +86,16 @@ _LOGIN_PAGE_MARKERS = ("passport2.chaoxing.com", "fanyalogin")
 
 
 def _wait_for_cancel(seconds, cancel_check):
-    """Keep CLI waits unchanged; task waits check their own signal in slices."""
+    """Keep CLI waits unchanged; use Event.wait when available to avoid wake-up polling on mobile."""
     if not callable(cancel_check):
         time.sleep(seconds)
         return False
+    cancel_event = getattr(cancel_check, "cancel_event", None)
+    if isinstance(cancel_event, threading.Event):
+        if _is_cancelled(cancel_check):
+            return True
+        cancel_event.wait(timeout=max(0.0, float(seconds)))
+        return _is_cancelled(cancel_check)
     remaining = seconds
     while remaining > 0:
         if _is_cancelled(cancel_check):
@@ -977,7 +983,21 @@ class Chaoxing:
             params["attDurationEnc"] = att_duration_enc
 
         def send():
-            resp = _session.get(_url, params=params, headers=headers)
+            nonlocal _session
+            try:
+                resp = _session.get(_url, params=params, headers=headers)
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+                if _is_cancelled(cancel_check):
+                    raise
+                reset_fn = getattr(self.session_manager, "reset_connections", None)
+                if callable(reset_fn):
+                    try:
+                        reset_fn()
+                        _session = self.session_manager.get_session()
+                    except Exception as reset_exc:
+                        logger.debug("视频进度上报重连复位失败: {}", reset_exc)
+                retry_headers = {**headers, "Connection": "close"}
+                resp = _session.get(_url, params=params, headers=retry_headers)
             if not is_captcha_response(resp):
                 return resp
             # A verification page means this report was rejected, not counted.

@@ -693,6 +693,8 @@ def run_study_task(
     def cancelled():
         return store.is_cancelled(task_id)
 
+    cancelled.cancel_event = store.get_cancel_event(task_id)
+
     chaoxing = None
     notification = None
     outcome = "error"
@@ -909,6 +911,8 @@ def build_study_config(data):
     shutdown_on_complete = data.get("shutdown_on_complete", False)
     if not isinstance(shutdown_on_complete, bool):
         raise ValueError("shutdown_on_complete 必须为布尔值")
+    if shutdown_on_complete and os.environ.get("CHAOXING_ANDROID") == "1":
+        raise ValueError("Android 端不支持完成后自动关机")
     include_homework = data.get("include_homework", False)
     if not isinstance(include_homework, bool):
         raise ValueError("include_homework 必须为布尔值")
@@ -989,6 +993,8 @@ def build_tool_config(data, *, load_web_config_fn):
     shutdown_on_complete = data.get("shutdown_on_complete", False)
     if not isinstance(shutdown_on_complete, bool):
         raise ValueError("shutdown_on_complete 必须为布尔值")
+    if shutdown_on_complete and os.environ.get("CHAOXING_ANDROID") == "1":
+        raise ValueError("Android 端不支持完成后自动关机")
     config = {
         "username": username, "password": password, "use_cookies": use_cookies,
         "task_type": kind, "course_list": course_list,

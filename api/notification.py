@@ -17,6 +17,7 @@ from xml.sax.saxutils import escape
 import requests
 
 from api.logger import logger
+from api.paths import data_dir
 from api.privacy import redact, register_config
 
 
@@ -92,7 +93,10 @@ class NotificationService(ABC):
         """
         try:
             config = configparser.ConfigParser()
-            config.read(self.CONFIG_PATH, encoding="utf8")
+            cfg_path = self.CONFIG_PATH
+            if cfg_path == NotificationService.CONFIG_PATH and not os.path.isabs(cfg_path):
+                cfg_path = os.path.join(data_dir(), cfg_path)
+            config.read(cfg_path, encoding="utf8")
             register_config(config['notification'])
             return config['notification']
         except (KeyError, FileNotFoundError):
@@ -422,9 +426,9 @@ class Windows(NotificationService):
 
     def _init_service(self) -> None:
         """初始化Windows系统通知服务"""
-        if sys.platform != 'win32':
+        if sys.platform != 'win32' or os.environ.get("CHAOXING_ANDROID") == "1":
             self.disabled = True
-            logger.info("当前系统不是 Windows，已忽略Windows系统通知服务")
+            logger.warning("当前系统不支持 Windows 系统通知，已忽略该通知服务")
             return
 
         # 预先探测 PowerShell 能否成功弹出 Toast（同时作为启用确认）
@@ -483,6 +487,9 @@ class Windows(NotificationService):
         Args:
             message: 要发送的消息内容
         """
+        if sys.platform != 'win32' or os.environ.get("CHAOXING_ANDROID") == "1":
+            logger.warning("当前系统不支持 Windows 系统通知，跳过发送")
+            return False
         ok, err = self._run_powershell(message)
         if ok:
             logger.info("Windows系统通知发送成功")

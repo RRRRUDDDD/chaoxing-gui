@@ -321,6 +321,8 @@ def _handle_start_study(args: Dict[str, Any], ctx: ToolContext) -> Tuple[Dict[st
         if jobs_val is None or not (1 <= jobs_val <= 8):
             return {"ok": False, "error": "并发数必须在 1 到 8 之间"}, effects
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
+    if shutdown_val and os.environ.get("CHAOXING_ANDROID") == "1":
+        return {"ok": False, "error": "Android 端不支持完成后自动关机"}, effects
     include_hw_val = coerce_bool(args.get("include_homework"))
     start_kwargs: Dict[str, Any] = {
         "course_ids": resolved_ids,
@@ -509,6 +511,8 @@ def _handle_start_course_tool(args: Dict[str, Any], ctx: ToolContext) -> Tuple[D
             }
 
     shutdown_val = coerce_bool(args.get("shutdown_on_complete"))
+    if shutdown_val and os.environ.get("CHAOXING_ANDROID") == "1":
+        return {"ok": False, "error": "Android 端不支持完成后自动关机"}, effects
     call_kwargs: Dict[str, Any] = {
         "task_type": task_type,
         "course_ids": resolved_ids,
@@ -1191,5 +1195,23 @@ def register_chaoxing_tools(registry: ToolRegistry) -> None:
             summarizer=lambda _r: "设置已更新并保存",
         ),
     ]
+    is_android = os.environ.get("CHAOXING_ANDROID") == "1"
     for spec in specs:
+        if is_android and spec.name == "chaoxing_cancel_shutdown":
+            continue
+        if is_android and isinstance(spec.parameters, dict):
+            props = spec.parameters.get("properties")
+            if isinstance(props, dict) and "shutdown_on_complete" in props:
+                cleaned_props = {k: v for k, v in props.items() if k != "shutdown_on_complete"}
+                spec = ToolSpec(
+                    name=spec.name,
+                    label=spec.label,
+                    description=spec.description,
+                    parameters={**spec.parameters, "properties": cleaned_props},
+                    handler=spec.handler,
+                    read_only=spec.read_only,
+                    risk_level=spec.risk_level,
+                    approval_formatter=spec.approval_formatter,
+                    summarizer=spec.summarizer,
+                )
         registry.register(spec)

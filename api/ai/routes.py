@@ -5,10 +5,13 @@ import csv
 from dataclasses import dataclass
 import io
 import json
+import os
 import re
 from typing import Any, Callable, Dict, List, Optional
 
-from flask import Blueprint, jsonify, request
+from urllib.parse import quote
+
+from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from api.ai.agent_runs import agent_run_manager
 from api.ai.config import SEARCH_PROVIDERS_META, default_platforms
@@ -144,6 +147,15 @@ def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     clear_native_tool_capability_cache()
     default_rate_limiters.reset()
     # Sync local server state if enabled flag/port changed
+    if os.environ.get("CHAOXING_ANDROID") == "1":
+        cur = server.status()
+        if cur["running"]:
+            server.stop()
+        return {
+            "config": saved,
+            "summary": cfg_store.summary_stats(),
+            "server": server.status(),
+        }
     desired_running = bool(saved["engine"].get("localServerEnabled", False))
     desired_port = int(saved["engine"].get("localServerPort", 3005))
     cur = server.status()
@@ -164,6 +176,11 @@ def _save_config(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
 
 def _toggle_server(cfg_store, server, params: Dict[str, Any]) -> Dict[str, Any]:
     enable = bool(params.get("enable"))
+    if os.environ.get("CHAOXING_ANDROID") == "1":
+        if enable:
+            raise ValueError("Android 端不支持本地 OCS HTTP 题库服务")
+        cfg_store.update({"engine": {"localServerEnabled": False}})
+        return server.stop()
     port = params.get("port")
     patch: Dict[str, Any] = {"localServerEnabled": enable}
     if port is not None:
@@ -535,6 +552,32 @@ def create_ai_blueprint(get_db, get_config, get_engine, get_server, get_chaoxing
         except Exception as exc:
             logger.error("发现平台本地模型异常: {}", redact(exc))
             return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @bp.route("/api/ai/questions/export", methods=["GET"])
+    def ai_export_questions_stream():
+        fmt = str(request.args.get("format") or "json").strip().lower()
+        if fmt not in ("json", "csv"):
+            return jsonify({"status": False, "msg": "format 仅支持 json 或 csv"}), 400
+        raw_folder = request.args.get("folderId")
+        try:
+            folder_id = _optional_int(raw_folder)
+        except ValueError:
+            return jsonify({"status": False, "msg": "folderId 必须为整数"}), 400
+
+        filename = f"ai-questions.{fmt}"
+        mime = "text/csv; charset=utf-8" if fmt == "csv" else "application/json; charset=utf-8"
+        db = get_db()
+
+        def _generate():
+            yield from db.iter_export_questions(fmt=fmt, folder_id=folder_id)
+
+        resp = Response(stream_with_context(_generate()), mimetype=mime)
+        encoded_name = quote(filename, safe="")
+        resp.headers["Content-Disposition"] = (
+            f"attachment; filename=\"{filename}\"; filename*=UTF-8''{encoded_name}"
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @bp.route("/api/ai/local-models/scan", methods=["POST"])
     def ai_scan_local_models():

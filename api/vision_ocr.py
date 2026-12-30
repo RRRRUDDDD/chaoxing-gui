@@ -35,6 +35,7 @@ from typing import Optional, Dict, Any
 import requests
 
 from api.logger import logger
+from api.paths import data_dir
 
 # 按线程懒创建独立 requests.Session（requests.Session 非线程安全），退出时统一关闭。
 _SESSION_LOCAL = threading.local()
@@ -146,7 +147,10 @@ def _read_cli_ocr_config() -> Dict[str, Any]:
     source: Dict[str, Any] = {}
     parser = configparser.ConfigParser(interpolation=None)
     try:
-        parser.read(OCR_CONFIG_PATH, encoding="utf8")
+        cfg_path = OCR_CONFIG_PATH
+        if cfg_path == "config.ini" and not os.path.isabs(cfg_path):
+            cfg_path = os.path.join(data_dir(), cfg_path)
+        parser.read(cfg_path, encoding="utf8")
         for section in ("ocr", "vision_ocr"):
             if parser.has_section(section):
                 source.update(parser[section])

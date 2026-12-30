@@ -16,6 +16,7 @@ export type TauriApiOperation =
   | 'securityEncryptionRead'
   | 'securityEncryptionWrite'
   | 'diagnosticsReport'
+  | 'capabilities'
   | 'aiRpc'
   | 'aiLocalModelsScan'
   | 'taskResume'

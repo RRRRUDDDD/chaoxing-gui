@@ -854,6 +854,7 @@ class TaskStore:
                     "job_id": str(payload.get("job_id", "")),
                     "job_name": str(payload.get("job_name", "")),
                     "qr_base64": qr_data_uri,
+                    "qr_content_url": str(payload.get("qr_content_url") or ""),
                     "state": "waiting",
                     "message": "请使用登录当前账号的学习通 App 扫描二维码完成人脸识别",
                     "poll_count": 0,
@@ -1228,9 +1229,49 @@ class TaskStore:
             "captcha_prompt": prompt_snap,
         }
 
+    def cancel_all_running(self) -> int:
+        """Cancel every currently running task and wake any blocked interactive waiters."""
+        pending_writes = []
+        cancelled = 0
+        with self._lock:
+            self._load_locked()
+            for task_id, task in self._tasks.items():
+                if task.status.get("status") != "running":
+                    continue
+                task.cancel.set()
+                task.status.pop("pending_quiz_review", None)
+                task.active_review_id = None
+                task.review_event.set()
+                task.status.pop("pending_face_verify", None)
+                task.active_face_verify_id = None
+                task.face_action = "cancel"
+                task.face_event.set()
+                task.status.pop("captcha_prompt", None)
+                task.details.pop("captcha_prompt", None)
+                task.active_captcha_id = None
+                pending_captcha = task.captcha_action
+                if isinstance(pending_captcha, dict) and isinstance(pending_captcha.get("done_event"), threading.Event):
+                    pending_captcha["done_event"].set()
+                task.captcha_action = {"action": "cancelled"}
+                task.captcha_event.set()
+                task.status["cancel_requested"] = True
+                self._pause_video_preview_locked(task)
+                pending_writes.append(self._prepare_write_locked(task_id, task))
+                cancelled += 1
+        for pending in pending_writes:
+            if pending is not None:
+                try:
+                    self._write_record(*pending)
+                except OSError:
+                    pass
+        return cancelled
+
     def _start_cleaner_locked(self):
-        if self._cleanup_interval is None or self._cleaner is not None:
+        if self._cleanup_interval is None:
             return
+        if self._cleaner is not None and self._cleaner.is_alive():
+            return
+        self._stop.clear()
         self._cleaner = threading.Thread(target=self._cleanup_loop, name="web-task-cleanup", daemon=True)
         try:
             self._cleaner.start()
@@ -1562,6 +1603,43 @@ class TaskStore:
                 preview["video"]["paused"] = True
                 preview["video"]["updated_at"] = now
 
+    def get_cancel_event(self, task_id: str) -> threading.Event | None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            return task.cancel if task is not None else None
+
+    def get_face_verify_image(self, task_id: str) -> tuple[bytes, str] | None:
+        """Decode the active face-verification QR image bytes for HTTP image download."""
+        import base64
+
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return None
+            pending = task.status.get("pending_face_verify")
+            if not isinstance(pending, dict):
+                return None
+            raw = str(pending.get("qr_base64") or "").strip()
+        if not raw:
+            return None
+        mime = "image/png"
+        b64_part = raw
+        if raw.startswith("data:"):
+            head, sep, body = raw.partition(",")
+            if not sep:
+                return None
+            mime_candidate = head[5:].split(";", 1)[0].strip().lower()
+            if mime_candidate.startswith("image/"):
+                mime = mime_candidate
+            b64_part = body
+        try:
+            decoded = base64.b64decode(b64_part, validate=False)
+        except Exception:
+            return None
+        if not decoded:
+            return None
+        return decoded, mime
+
     def update_video_preview(
         self,
         task_id: str,
@@ -1594,6 +1672,18 @@ class TaskStore:
                 raise TaskNotFound(task_id)
             if task.status.get("status") in TERMINAL_STATES:
                 entry["paused"] = True
+            if os.environ.get("CHAOXING_ANDROID") == "1" and not entry.get("paused"):
+                existing_preview = task.status.get("live_preview")
+                existing_video = existing_preview.get("video") if isinstance(existing_preview, dict) else None
+                if (
+                    isinstance(existing_video, dict)
+                    and existing_video.get("video_id") == entry.get("video_id")
+                    and not existing_video.get("paused")
+                ):
+                    prev_ts = float(existing_video.get("updated_at") or 0.0)
+                    curr_ts = float(entry.get("updated_at") or 0.0)
+                    if 0.0 <= (curr_ts - prev_ts) < 3.5:
+                        return deepcopy(existing_video)
             for container in (task.status, task.details):
                 preview = container.get("live_preview")
                 if not isinstance(preview, dict):
@@ -1905,4 +1995,4 @@ class TaskStore:
         with self._lock:
             cleaner = self._cleaner
         if cleaner is not None and cleaner is not threading.current_thread():
-            cleaner.join()
+            cleaner.join(timeout=2.0)

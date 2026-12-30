@@ -38,15 +38,27 @@ _runtime_lock = threading.RLock()
 _runtime_state: dict[str, Any] = {}
 
 
-def _format_status_summary(running_study: int, running_course_tool: int) -> str:
-    total = running_study + running_course_tool
+def _format_status_summary(running_study: int, running_course_tool: int, running_agent: int = 0) -> str:
+    total = running_study + running_course_tool + running_agent
     if total <= 0:
         return "空闲中"
-    if running_study > 0 and running_course_tool > 0:
-        return f"正在运行 {running_study} 个学习任务、{running_course_tool} 个课程工具任务"
+    parts = []
     if running_study > 0:
-        return f"正在运行 {running_study} 个学习任务"
-    return f"正在运行 {running_course_tool} 个课程工具任务"
+        parts.append(f"{running_study} 个学习任务")
+    if running_course_tool > 0:
+        parts.append(f"{running_course_tool} 个课程工具任务")
+    if running_agent > 0:
+        parts.append(f"{running_agent} 个 AI 任务")
+    return "正在运行 " + "、".join(parts)
+
+
+def _collect_running_agent_count() -> int:
+    try:
+        from api.ai.agent_runs import agent_run_manager
+
+        return max(0, int(agent_run_manager.active_count()))
+    except Exception:
+        return 0
 
 
 def _resolve_default_task_store() -> Any:
@@ -81,14 +93,18 @@ def _collect_running_task_counts(task_store: Any) -> tuple[int, int]:
 def build_android_status_payload(task_store: Any) -> dict[str, Any]:
     """构建 ``GET /api/android/status`` 的快速无阻塞状态响应（异常安全回退至 0）。"""
     running_study, running_course_tool = _collect_running_task_counts(task_store)
-    active_tasks = running_study + running_course_tool
-    return {
+    running_agent = _collect_running_agent_count()
+    active_tasks = running_study + running_course_tool + running_agent
+    payload: dict[str, Any] = {
         "status": True,
         "activeTasks": active_tasks,
         "runningStudyTasks": running_study,
         "runningCourseToolTasks": running_course_tool,
-        "summary": _format_status_summary(running_study, running_course_tool),
+        "summary": _format_status_summary(running_study, running_course_tool, running_agent),
     }
+    if running_agent > 0:
+        payload["runningAgentRuns"] = running_agent
+    return payload
 
 
 def _token_matches(candidate: str, expected: str) -> bool:
@@ -101,6 +117,7 @@ def _can_bind_port(host: str, port: int) -> bool:
     """使用独立 socket 探测端口可绑定性，避免 Werkzeug make_server 失败时直接 sys.exit(1)。"""
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind((host, port))
         return True
     except OSError:
@@ -130,6 +147,22 @@ def bind_android_server(
     return server, int(server.server_address[1])
 
 
+SESSION_COOKIE_MAX_AGE = 7 * 24 * 3600
+
+
+def _sanitize_bootstrap_next(raw_next: str) -> str:
+    candidate = str(raw_next or "").strip()
+    if (
+        not candidate
+        or not candidate.startswith("/")
+        or candidate.startswith("//")
+        or candidate.startswith(AUTH_BOOTSTRAP_PATH)
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate)
+    ):
+        return "/"
+    return candidate
+
+
 def register_android_auth(
     flask_app: Flask,
     launch_token: str,
@@ -157,13 +190,13 @@ def register_android_auth(
     @flask_app.before_request
     def _android_auth_guard():
         if request.host != expected_host:
-            return jsonify({"status": False, "msg": "bad host"}), 401
+            return jsonify({"status": False, "msg": "bad host", "code": "ANDROID_AUTH_REQUIRED"}), 401
 
         path = request.path or ""
         if path == "/api" or path.startswith("/api/"):
             origin = request.headers.get("Origin")
             if origin is not None and origin != expected_origin:
-                return jsonify({"status": False, "msg": "bad origin"}), 401
+                return jsonify({"status": False, "msg": "bad origin", "code": "ANDROID_AUTH_REQUIRED"}), 401
 
             cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "")
             header_token = request.headers.get(TOKEN_HEADER, "")
@@ -171,24 +204,26 @@ def register_android_auth(
                 _token_matches(cookie_token, launch_token)
                 or _token_matches(header_token, launch_token)
             ):
-                return jsonify({"status": False, "msg": "unauthorized"}), 401
+                return jsonify({"status": False, "msg": "unauthorized", "code": "ANDROID_AUTH_REQUIRED"}), 401
         return None
 
     def _android_auth_bootstrap():
         if request.host != expected_host:
-            return jsonify({"status": False, "msg": "bad host"}), 401
+            return jsonify({"status": False, "msg": "bad host", "code": "ANDROID_AUTH_REQUIRED"}), 401
         origin = request.headers.get("Origin")
         if origin is not None and origin != expected_origin:
-            return jsonify({"status": False, "msg": "bad origin"}), 401
+            return jsonify({"status": False, "msg": "bad origin", "code": "ANDROID_AUTH_REQUIRED"}), 401
 
         supplied = request.args.get("token", "")
         if not _token_matches(supplied, launch_token):
-            return jsonify({"status": False, "msg": "unauthorized"}), 401
+            return jsonify({"status": False, "msg": "unauthorized", "code": "ANDROID_AUTH_REQUIRED"}), 401
 
-        response = make_response(redirect("/", code=302))
+        target_path = _sanitize_bootstrap_next(request.args.get("next", "/"))
+        response = make_response(redirect(target_path, code=302))
         response.set_cookie(
             SESSION_COOKIE_NAME,
             launch_token,
+            max_age=SESSION_COOKIE_MAX_AGE,
             httponly=True,
             samesite="Strict",
             path="/",

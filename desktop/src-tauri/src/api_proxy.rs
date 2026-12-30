@@ -31,6 +31,7 @@ pub enum ApiOperation {
     SecurityEncryptionRead,
     SecurityEncryptionWrite,
     DiagnosticsReport,
+    Capabilities,
     AiRpc,
     AiLocalModelsScan,
 }
@@ -213,6 +214,7 @@ impl ApiOperation {
             ApiOperation::SecurityEncryptionRead => ("GET", "/api/security/encryption"),
             ApiOperation::SecurityEncryptionWrite => ("POST", "/api/security/encryption"),
             ApiOperation::DiagnosticsReport => ("GET", "/api/diagnostics/report"),
+            ApiOperation::Capabilities => ("GET", "/api/capabilities"),
             ApiOperation::AiRpc => ("POST", "/api/ai/rpc"),
             ApiOperation::AiLocalModelsScan => ("POST", "/api/ai/local-models/scan"),
         }

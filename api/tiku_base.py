@@ -30,6 +30,7 @@ from api.answer_check import (
     parse_options,
 )
 from api.logger import logger, truncated
+from api.paths import data_dir
 from api.ocr import ocr_image_to_text
 from api.paths import data_dir
 from api.privacy import redact, register_config
@@ -173,10 +174,17 @@ class CacheDAO:
     _shared_instance: Optional["CacheDAO"] = None
     _shared_lock = threading.Lock()
 
-    def __init__(self, file: str = DEFAULT_CACHE_FILE, *, flush_every: int = FLUSH_EVERY):
+    def __init__(self, file: Optional[str] = None, *, flush_every: int = FLUSH_EVERY):
         if isinstance(flush_every, bool) or not isinstance(flush_every, int) or flush_every < 1:
             raise ValueError("flush_every must be a positive integer")
-        self.cache_file = Path(file)
+        if file is None:
+            self.cache_file = Path(data_dir()) / self.DEFAULT_CACHE_FILE
+        else:
+            p = Path(file)
+            if file == self.DEFAULT_CACHE_FILE and not p.is_absolute():
+                self.cache_file = Path(data_dir()) / self.DEFAULT_CACHE_FILE
+            else:
+                self.cache_file = p
         self._lock = threading.RLock()
         self._memory_cache: Optional[dict] = None
         self._pending_writes = 0
@@ -200,14 +208,15 @@ class CacheDAO:
         return cls.KEY_PREFIX + hashlib.sha256(encoded).hexdigest()
 
     @classmethod
-    def get_shared(cls, file: str = DEFAULT_CACHE_FILE) -> "CacheDAO":
+    def get_shared(cls, file: Optional[str] = None) -> "CacheDAO":
         """获取进程级单例, 保证多线程共享同一把锁与内存缓存"""
+        resolved = Path(data_dir()) / cls.DEFAULT_CACHE_FILE if (file is None or file == cls.DEFAULT_CACHE_FILE) else Path(file)
         with cls._shared_lock:
             if cls._shared_instance is None:
-                cls._shared_instance = cls(file)
-            elif cls._shared_instance.cache_file != Path(file):
+                cls._shared_instance = cls(str(resolved))
+            elif cls._shared_instance.cache_file != resolved:
                 # 单例只绑定首次传入的文件；后续不同 file 参数会被忽略，必须显式暴露而非静默。
-                logger.error("题库缓存单例已绑定 {}，忽略后续请求的 {}", cls._shared_instance.cache_file, file)
+                logger.error("题库缓存单例已绑定 {}，忽略后续请求的 {}", cls._shared_instance.cache_file, resolved)
             return cls._shared_instance
 
     def _read_cache(self) -> dict:

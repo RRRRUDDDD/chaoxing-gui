@@ -632,6 +632,61 @@ class QuestionRepo(BaseRepo):
             "content": json.dumps(items, ensure_ascii=False, indent=2),
         }
 
+    def iter_export_questions(
+        self,
+        *,
+        fmt: str = "json",
+        folder_id: Optional[int] = None,
+        batch_size: int = 200,
+    ):
+        """Stream exported questions in bounded batches to avoid 3-4x memory spikes on mobile."""
+        clauses = ["FolderId = ?"] if (folder_id is not None and folder_id >= 0) else []
+        params = [int(folder_id)] if clauses else []
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        fmt_l = (fmt or "json").strip().lower()
+        size = max(1, min(1000, int(batch_size)))
+
+        with self._read() as conn:
+            cursor = conn.execute(f"SELECT * FROM AIResponses {where} ORDER BY Id ASC", params)
+            if fmt_l == "csv":
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(["question", "options", "questionType", "answer", "explanation", "folderName", "isAi"])
+                yield buf.getvalue()
+                while True:
+                    rows = cursor.fetchmany(size)
+                    if not rows:
+                        break
+                    buf = io.StringIO()
+                    writer = csv.writer(buf)
+                    for r in rows:
+                        it = row_to_question(r)
+                        writer.writerow([
+                            it["question"],
+                            it["options"],
+                            it["questionType"],
+                            it["answer"],
+                            it["explanation"],
+                            it["folderName"],
+                            "1" if it["isAi"] else "0",
+                        ])
+                    yield buf.getvalue()
+            else:
+                yield "[\n"
+                first = True
+                while True:
+                    rows = cursor.fetchmany(size)
+                    if not rows:
+                        break
+                    chunk_parts: List[str] = []
+                    for r in rows:
+                        it = row_to_question(r)
+                        prefix = "" if first else ",\n"
+                        first = False
+                        chunk_parts.append(prefix + json.dumps(it, ensure_ascii=False, indent=2))
+                    yield "".join(chunk_parts)
+                yield "\n]"
+
     # ------------------------------------------------------------------
     # Practice History & Smart Queue
     # ------------------------------------------------------------------

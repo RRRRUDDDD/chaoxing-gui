@@ -19,11 +19,13 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--check-captcha-ocr"]:
 import atexit
 import json
 import logging
+import mimetypes
 import threading
 from contextlib import contextmanager
 from typing import Dict
+from urllib.parse import quote
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
 from flask_cors import CORS
 import requests
 from werkzeug.exceptions import NotFound
@@ -34,10 +36,11 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 STATIC_DIR = os.environ.get("CHAOXING_STATIC_DIR") or os.path.join(SCRIPT_DIR, "web", "dist")
 
-from api import course_tool_tasks, tray_launcher, web_tasks
+from api import course_tool_tasks, lan_auth, tray_launcher, web_tasks
 from api.account_profile import sanitize_display_name
 from api.agent_bridge import ChaoxingAgentBridge
 from api.ai import ai_blueprint, get_ai_config, shutdown_ai_runtime
+from api.ai.agent_runs import agent_run_manager
 from api.answer import CacheDAO, Tiku
 from api.base import Account, Chaoxing, CookieSessionExpiredError
 from api.config import decrypt_config_mapping, prepare_config_mapping_for_disk
@@ -68,8 +71,9 @@ if TAURI_MODE or ANDROID_MODE or HEADLESS:
     # The desktop/Android host polls several times a second; one access line per poll
     # would fill backend.log.
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
-# 仅限本机访问时也绑定回环地址, 避免局域网内其他设备访问控制台/配置接口
-HOST = "127.0.0.1"
+# 默认绑定回环地址 127.0.0.1；若通过 CHAOXING_HOST=0.0.0.0 或局域网 IP 开放局域网访问，
+# 将自动启用动态私有网段 CORS 白名单与必选局域网访问口令（CHAOXING_LAN_TOKEN）鉴权。
+HOST = os.environ.get("CHAOXING_HOST", "127.0.0.1").strip() or "127.0.0.1"
 # 桌面宿主指定数据目录；独立 exe 写到程序旁，开发模式写到脚本目录。
 DATA_DIR = data_dir()
 CONFIG_FILE = os.path.join(DATA_DIR, "web_config.json")
@@ -246,8 +250,39 @@ chaoxing_agent_bridge = ChaoxingAgentBridge(
 )
 
 
+def _cancel_and_drain_background_workers(timeout: float = 1.5) -> None:
+    """Cancel active study/tool tasks and agent runs, then briefly join worker threads before closing DBs."""
+    try:
+        task_store.cancel_all_running()
+    except Exception as exc:
+        logger.warning(f"取消运行中任务失败: {redact(exc)}")
+    try:
+        agent_run_manager.cancel_all()
+    except Exception as exc:
+        logger.warning(f"取消运行中 AI 任务失败: {redact(exc)}")
+
+    import time
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    current = threading.current_thread()
+    prefixes = ("study-", "course-tool-", "agent-run-")
+    for thread in list(threading.enumerate()):
+        if thread is current or not thread.is_alive():
+            continue
+        if not thread.name.startswith(prefixes):
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            thread.join(timeout=remaining)
+        except RuntimeError:
+            pass
+
+
 def shutdown_backend_resources() -> None:
-    """Gracefully flush and close backend resources before stdin-EOF exit."""
+    """Gracefully cancel active workers, then flush and close backend resources."""
+    _cancel_and_drain_background_workers()
     steps = (
         ("task_store.close", task_store.close),
         ("qr_login_manager.close_all", qr_login_manager.close_all),
@@ -261,6 +296,53 @@ def shutdown_backend_resources() -> None:
         except Exception as exc:
             if name != "logger.complete":
                 logger.warning(f"退出清理步骤 {name} 失败: {redact(exc)}")
+
+
+def _content_disposition_attachment(filename: str) -> str:
+    clean = str(filename or "download.bin").replace("\r", "").replace("\n", "").strip() or "download.bin"
+    ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\", ";"} else "_" for ch in clean)
+    ascii_fallback = ascii_fallback.strip(" .") or "download.bin"
+    utf8_encoded = quote(clean, safe="")
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_encoded}"
+
+
+def build_capabilities_payload(*, android_mode: bool | None = None) -> Dict:
+    """Return runtime platform identity, default download path, and feature capability flags."""
+    is_android = (
+        bool(android_mode)
+        if android_mode is not None
+        else os.environ.get("CHAOXING_ANDROID") == "1"
+    )
+    if is_android:
+        platform_name = "android"
+        default_dir = (
+            os.environ.get("CHAOXING_ANDROID_DOWNLOAD_DIR", "").strip()
+            or os.path.join(DATA_DIR, "downloads")
+        )
+    elif sys.platform == "win32":
+        platform_name = "windows"
+        default_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+    elif sys.platform == "darwin":
+        platform_name = "macos"
+        default_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+    else:
+        platform_name = "linux"
+        default_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+
+    return {
+        "platform": platform_name,
+        "is_android": is_android,
+        "default_download_dir": default_dir,
+        "capabilities": {
+            "shutdown": not is_android,
+            "open_downloads": not is_android,
+            "local_captcha_ocr": not is_android,
+            "local_paddle_ocr": not is_android,
+            "local_ocs_server": not is_android,
+            "windows_toast": (not is_android) and (sys.platform == "win32"),
+            "http_file_downloads": True,
+        },
+    }
 
 
 # 托盘与启动引导兼容入口（独立 exe 与单测使用）
@@ -289,13 +371,16 @@ def create_app(
     *,
     tauri_mode: bool | None = None,
     android_mode: bool | None = None,
+    host: str | None = None,
     port: int | None = None,
     static_dir: str | None = None,
     get_bridge=None,
+    lan_token: str | None = None,
 ) -> Flask:
     """Create and configure the Flask application with all HTTP routes."""
     effective_tauri = TAURI_MODE if tauri_mode is None else bool(tauri_mode)
     effective_android = ANDROID_MODE if android_mode is None else bool(android_mode)
+    effective_host = (HOST if host is None else str(host)).strip() or "127.0.0.1"
     effective_port = PORT if port is None else int(port)
     effective_static = STATIC_DIR if static_dir is None else static_dir
 
@@ -304,9 +389,52 @@ def create_app(
     else:
         flask_app = Flask(__name__)
 
-    # CORS 限定为本机来源, 防止用户浏览器中打开的任意网页跨域读取配置接口
+    max_content_raw = os.environ.get("CHAOXING_MAX_CONTENT_LENGTH", "").strip()
+    try:
+        max_content_len = int(max_content_raw) if max_content_raw else 16 * 1024 * 1024
+    except ValueError:
+        max_content_len = 16 * 1024 * 1024
+    flask_app.config["MAX_CONTENT_LENGTH"] = max(1024 * 1024, max_content_len)
+
+    @flask_app.before_request
+    def _enforce_max_content_length():
+        limit = flask_app.config.get("MAX_CONTENT_LENGTH")
+        if limit and request.content_length is not None and request.content_length > limit:
+            return jsonify({"status": False, "msg": "请求体超过大小限制"}), 413
+        return None
+
+    # 缓存策略：
+    # - /api/* 与 HTML 入口/清单强制禁止缓存，防止升级后 WebView/浏览器加载旧 index.html 导致旧 hash JS 404 白屏
+    # - /assets/* 带内容 hash 的静态分包允许长期不可变缓存
+    @flask_app.after_request
+    def _apply_cache_headers(response):
+        if request.path.startswith("/api/"):
+            if "Cache-Control" not in response.headers:
+                response.headers["Cache-Control"] = "no-store"
+            return response
+        if (
+            request.path in {"/", "/index.html", "/manifest.webmanifest"}
+            or response.mimetype == "text/html"
+        ):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+        elif request.path.startswith("/assets/") and response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+    # CORS 与局域网鉴权：
+    # - 回环模式仅放行 localhost / 127.0.0.1
+    # - 非回环 CHAOXING_HOST 模式自动安装私有网段动态 CORS 与必选口令鉴权
     if not effective_tauri and not effective_android:
-        CORS(flask_app, origins=[f"http://localhost:{effective_port}", f"http://127.0.0.1:{effective_port}"])
+        lan_mgr = lan_auth.LanAuthManager(
+            host=effective_host,
+            port=effective_port,
+            token=lan_token,
+            enforce_loopback=os.environ.get("CHAOXING_LAN_AUTH_ALL") == "1",
+        )
+        lan_mgr.install(flask_app)
+        if not lan_mgr.enabled:
+            CORS(flask_app, origins=[f"http://localhost:{effective_port}", f"http://127.0.0.1:{effective_port}"])
 
     flask_app.register_blueprint(ai_blueprint(get_chaoxing_bridge=get_bridge or (lambda: chaoxing_agent_bridge)))
 
@@ -368,6 +496,18 @@ def create_app(
         except Exception as exc:
             logger.error(f"轮询扫码登录状态错误: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/login/qr/<token>/image", methods=["GET"])
+    def login_qr_image(token):
+        result = qr_login_manager.get_qr_image(token)
+        if result is None:
+            return jsonify({"status": False, "msg": "二维码已失效或不存在"}), 404
+        raw_bytes, mime_type = result
+        ext = "jpg" if mime_type == "image/jpeg" else "png"
+        resp = Response(raw_bytes, mimetype=mime_type)
+        resp.headers["Content-Disposition"] = _content_disposition_attachment(f"chaoxing-login-qr.{ext}")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @flask_app.route("/api/login/qr/cancel", methods=["POST"])
     def login_qr_cancel():
@@ -585,6 +725,51 @@ def create_app(
             logger.error(f"停止任务失败: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
 
+    @flask_app.route("/api/task/<task_id>/downloads", methods=["GET"])
+    def list_task_downloads(task_id):
+        try:
+            listing = course_tool_tasks.list_download_files(task_store, task_id, DATA_DIR)
+            return jsonify({"status": True, "data": listing})
+        except TaskNotFound:
+            return jsonify({"status": False, "msg": "任务不存在或已过期"}), 404
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error(f"获取下载文件清单失败: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/task/<task_id>/downloads/<file_id>", methods=["GET"])
+    def stream_task_download_file(task_id, file_id):
+        try:
+            file_path, filename = course_tool_tasks.resolve_download_file(
+                task_store, task_id, file_id, DATA_DIR
+            )
+            file_size = file_path.stat().st_size
+            mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+            def _generate():
+                with open(file_path, "rb") as fp:
+                    while True:
+                        chunk = fp.read(65536)
+                        if not chunk:
+                            break
+                        yield chunk
+
+            resp = Response(stream_with_context(_generate()), mimetype=mime_type)
+            resp.headers["Content-Disposition"] = _content_disposition_attachment(filename)
+            resp.headers["Content-Length"] = str(file_size)
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        except TaskNotFound:
+            return jsonify({"status": False, "msg": "任务不存在或已过期"}), 404
+        except FileNotFoundError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"status": False, "msg": redact(exc)}), 400
+        except Exception as exc:
+            logger.error(f"流式下载任务文件失败: {exc}")
+            return jsonify({"status": False, "msg": redact(exc)}), 500
+
     @flask_app.route("/api/task/<task_id>/open-downloads", methods=["POST"])
     def open_task_downloads(task_id):
         try:
@@ -634,6 +819,18 @@ def create_app(
         except Exception as exc:
             logger.error(f"提交人工核验决策失败: {exc}")
             return jsonify({"status": False, "msg": redact(exc)}), 500
+
+    @flask_app.route("/api/task/<task_id>/face-verify/image", methods=["GET"])
+    def get_task_face_verify_image(task_id):
+        result = task_store.get_face_verify_image(task_id)
+        if result is None:
+            return jsonify({"status": False, "msg": "当前没有可下载的人脸验证二维码"}), 404
+        raw_bytes, mime_type = result
+        ext = "jpg" if mime_type == "image/jpeg" else "png"
+        resp = Response(raw_bytes, mimetype=mime_type)
+        resp.headers["Content-Disposition"] = _content_disposition_attachment(f"face-verify-{task_id[:12]}.{ext}")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @flask_app.route("/api/task/<task_id>/face-verify", methods=["POST"])
     def resolve_task_face_verify(task_id):
@@ -787,10 +984,23 @@ def create_app(
         )
         return jsonify({"status": True, "data": report})
 
+    @flask_app.route("/api/capabilities", methods=["GET"])
+    def capabilities():
+        """返回当前后端运行平台与功能能力清单。"""
+        is_android_req = effective_android or os.environ.get("CHAOXING_ANDROID") == "1"
+        return jsonify({"status": True, "data": build_capabilities_payload(android_mode=is_android_req)})
+
     @flask_app.route("/api/health", methods=["GET"])
     def health():
         """健康检查"""
-        return jsonify({"status": True, "msg": "OK"})
+        is_android_req = effective_android or os.environ.get("CHAOXING_ANDROID") == "1"
+        caps = build_capabilities_payload(android_mode=is_android_req)
+        return jsonify({
+            "status": True,
+            "msg": "OK",
+            "platform": caps["platform"],
+            "is_android": caps["is_android"],
+        })
 
     @flask_app.route("/")
     def serve_index():
@@ -809,17 +1019,35 @@ def create_app(
         try:
             return send_from_directory(effective_static, path)
         except NotFound:
+            if path.startswith("assets/"):
+                return jsonify({"status": False, "msg": "Asset Not Found"}), 404
             return send_from_directory(effective_static, "index.html")
 
     return flask_app
 
 
-app = create_app()
+_default_app: Flask | None = None
+
+
+def get_default_app() -> Flask:
+    global _default_app
+    if _default_app is None:
+        _default_app = create_app()
+    return _default_app
+
+
+if not ANDROID_MODE:
+    app = get_default_app()
+else:
+    def __getattr__(name: str):
+        if name == "app":
+            return get_default_app()
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":
     tray_launcher.run_server_main(
-        flask_app=app,
+        flask_app=get_default_app(),
         host=HOST,
         port=PORT,
         headless=HEADLESS,

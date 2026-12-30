@@ -289,6 +289,19 @@ def run_server_main(
     )
     flask_thread.start()
 
+    lan_mgr = getattr(flask_app, "extensions", {}).get("lan_auth")
+    if lan_mgr is not None and getattr(lan_mgr, "enabled", False):
+        from api.lan_auth import discover_lan_ipv4_addresses
+
+        lan_ips = discover_lan_ipv4_addresses()
+        urls = [f"http://{ip}:{port}" for ip in lan_ips] or [f"http://{host}:{port}"]
+        logger.warning(
+            "局域网访问已启用（CHAOXING_HOST={}）：手机浏览器可访问 {}，访问口令: {}",
+            host,
+            " / ".join(urls),
+            lan_mgr.token,
+        )
+
     # HEADLESS 模式：启动 stdin 守护 + 等待就绪
     if headless:
         threading.Thread(

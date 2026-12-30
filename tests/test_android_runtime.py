@@ -731,5 +731,352 @@ class AndroidLoggerEnqueueFallbackTests(unittest.TestCase):
         self.assertTrue(any("android task log ok" in entry["message"] for entry in logs))
 
 
+class Phase1CapabilitiesAndRestartTests(unittest.TestCase):
+    def test_capabilities_endpoint_android_vs_desktop(self):
+        import app as web
+
+        android_app = web.create_app(android_mode=True, tauri_mode=False)
+        android_client = android_app.test_client()
+        with patch.dict(os.environ, {"CHAOXING_ANDROID": "1", "CHAOXING_ANDROID_DOWNLOAD_DIR": "/sdcard/Download/CX"}):
+            resp = android_client.get("/api/capabilities")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.get_json()
+            self.assertTrue(body["status"])
+            data = body["data"]
+            self.assertEqual(data["platform"], "android")
+            self.assertTrue(data["is_android"])
+            self.assertEqual(data["default_download_dir"], "/sdcard/Download/CX")
+            caps = data["capabilities"]
+            self.assertFalse(caps["shutdown"])
+            self.assertFalse(caps["local_ocs_server"])
+            self.assertFalse(caps["windows_toast"])
+            self.assertTrue(caps["http_file_downloads"])
+
+        desktop_app = web.create_app(android_mode=False, tauri_mode=False)
+        desktop_client = desktop_app.test_client()
+        with patch.dict(os.environ, {"CHAOXING_ANDROID": "0"}):
+            resp = desktop_client.get("/api/capabilities")
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()["data"]
+            self.assertFalse(data["is_android"])
+            self.assertTrue(data["capabilities"]["shutdown"])
+            self.assertTrue(data["capabilities"]["local_ocs_server"])
+
+    def test_android_rejects_shutdown_and_local_ocs_server(self):
+        from api import web_tasks
+        from api.ai import init_ai_runtime
+        from api.ai.routes import _toggle_server
+        from api.ai.tools.chaoxing_tools import register_chaoxing_tools
+        from api.ai.tools.registry import ToolRegistry
+
+        with patch.dict(os.environ, {"CHAOXING_ANDROID": "1"}):
+            with self.assertRaisesRegex(ValueError, "不支持完成后自动关机"):
+                web_tasks.build_study_config({
+                    "username": "u",
+                    "password": "p",
+                    "course_list": ["100"],
+                    "shutdown_on_complete": True,
+                })
+            with self.assertRaisesRegex(ValueError, "不支持完成后自动关机"):
+                web_tasks.build_tool_config(
+                    {
+                        "username": "u",
+                        "password": "p",
+                        "task_type": "visits",
+                        "course_list": ["100"],
+                        "shutdown_on_complete": True,
+                    },
+                    load_web_config_fn=lambda: {},
+                )
+
+            with patch("api.ai.get_ai_server") as server_mock:
+                init_ai_runtime()
+                server_mock.assert_not_called()
+
+            with self.assertRaisesRegex(ValueError, "本地 OCS"):
+                _toggle_server(MagicMock(), MagicMock(), {"enable": True})
+
+            registry = ToolRegistry()
+            register_chaoxing_tools(registry)
+            self.assertIsNone(registry.get("chaoxing_cancel_shutdown"))
+            start_spec = registry.get("chaoxing_start_study")
+            self.assertIsNotNone(start_spec)
+            self.assertNotIn("shutdown_on_complete", start_spec.parameters["properties"])
+
+    def test_task_store_restart_and_cancel_all_running(self):
+        store = TaskStore(ttl_seconds=60, cleanup_interval=0.05)
+        try:
+            tid = store.create("alice", {"progress": 0, "total": 1}, {"courses": []})
+            cancelled = store.cancel_all_running()
+            self.assertEqual(cancelled, 1)
+            self.assertTrue(store.is_cancelled(tid))
+            store.close()
+            self.assertFalse(store._cleaner.is_alive())
+            # Creating another task after close restarts the cleaner cleanly
+            tid2 = store.create("bob", {"progress": 0, "total": 1}, {"courses": []})
+            self.assertTrue(tid2)
+            self.assertIsNotNone(store._cleaner)
+            self.assertTrue(store._cleaner.is_alive())
+        finally:
+            store.close()
+
+    def test_diagnostic_report_includes_android_version_and_boot_log_tail(self):
+        from api.privacy import build_diagnostic_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "android_server.log").write_text(
+                "[2026-01-01 00:00:00.000][ServerService] Backend ready\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"CHAOXING_ANDROID": "1", "CHAOXING_APP_VERSION": "1.6.9-android"}):
+                report = build_diagnostic_report(data_dir=tmp, include_logs=True)
+            self.assertEqual(report["environment"]["version"], "1.6.9-android")
+            self.assertTrue(report["environment"]["is_android"])
+            self.assertIn("Android", report["environment"]["os"])
+            self.assertIn("Backend ready", report["markdown"])
+
+    def test_bootstrap_cookie_max_age_and_safe_next_redirect(self):
+        flask_app = Flask(__name__)
+        server, port = android_runtime.bind_android_server(flask_app, port_start=0, port_end=0)
+        android_runtime.register_android_auth(flask_app, LAUNCH_TOKEN, port)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, headers, cookies, _ = _raw_http_request(
+                port,
+                f"{android_runtime.AUTH_BOOTSTRAP_PATH}?token={LAUNCH_TOKEN}&next=/settings/preferences",
+            )
+            self.assertEqual(status, 302)
+            self.assertTrue(headers.get("location", "").endswith("/settings/preferences"))
+            self.assertIn("max-age=", cookies[0].lower())
+
+            # Unsafe protocol-relative next falls back to /
+            status2, headers2, _, _ = _raw_http_request(
+                port,
+                f"{android_runtime.AUTH_BOOTSTRAP_PATH}?token={LAUNCH_TOKEN}&next=//evil.example",
+            )
+            self.assertEqual(status2, 302)
+            self.assertTrue(headers2.get("location", "").endswith("/"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+
+class Phase2StreamingDownloadAndFsPolicyTests(unittest.TestCase):
+    def test_android_multi_user_symlinks_allowed(self):
+        import re as _re
+
+        fake_link = SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0)
+        fake_dir = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0)
+        data_root = Path("/data/data").absolute()
+        sdcard_root = Path("/sdcard").absolute()
+        target_data = Path("/data/data/com.chaoxing.gui/files/downloads")
+        target_sdcard = Path("/sdcard/Download/chaoxing")
+
+        pattern_map = {
+            data_root.as_posix(): _re.compile(r"^(?:/data/)?user/\d+$"),
+            sdcard_root.as_posix(): _re.compile(r"^(?:/storage/emulated/\d+|/storage/self/primary|/mnt/user/\d+/primary)$"),
+        }
+
+        with patch.dict(os.environ, {"CHAOXING_ANDROID": "1"}), \
+                patch("api.fs_policy._ANDROID_SYSTEM_ROOT_SYMLINK_PATTERNS", pattern_map), \
+                patch("api.fs_policy.os.readlink", side_effect=lambda p: "/data/user/10" if p == data_root else "/storage/emulated/10"), \
+                patch.object(Path, "lstat", lambda p: fake_link if p in (data_root, sdcard_root) else fake_dir):
+            self.assertEqual(reject_links(target_data), target_data.absolute())
+            self.assertEqual(reject_links(target_sdcard), target_sdcard.absolute())
+
+    def test_task_streaming_download_listing_and_file_stream(self):
+        import app as web
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            out_dir = data_dir / "downloads" / "task_dl"
+            out_dir.mkdir(parents=True)
+            pdf_file = out_dir / "高等数学讲义.pdf"
+            payload = b"%PDF-1.4\nhello mobile stream\n"
+            pdf_file.write_bytes(payload)
+
+            store = TaskStore(ttl_seconds=60)
+            self.addCleanup(store.close)
+            task_id = store.create(
+                "alice",
+                {"task_type": "download", "status": "completed", "progress": 1, "total": 1},
+                {
+                    "courses": [],
+                    "tool": {
+                        "purpose": "download",
+                        "output_dir": str(out_dir.resolve()),
+                        "resources": [],
+                        "results": [
+                            {
+                                "id": "res_1",
+                                "name": "高等数学讲义.pdf",
+                                "status": "completed",
+                                "bytes": len(payload),
+                                "path": str(pdf_file.resolve()),
+                            }
+                        ],
+                    },
+                },
+            )
+
+            client = web.create_app(android_mode=True, tauri_mode=False).test_client()
+            with patch.object(web, "task_store", store), patch.object(web, "DATA_DIR", str(data_dir)):
+                list_resp = client.get(f"/api/task/{task_id}/downloads")
+                self.assertEqual(list_resp.status_code, 200)
+                list_body = list_resp.get_json()
+                self.assertTrue(list_body["status"])
+                self.assertEqual(len(list_body["data"]["files"]), 1)
+                self.assertEqual(list_body["data"]["files"][0]["id"], "res_1")
+
+                dl_resp = client.get(f"/api/task/{task_id}/downloads/res_1")
+                self.assertEqual(dl_resp.status_code, 200)
+                self.assertEqual(dl_resp.data, payload)
+                self.assertIn("UTF-8''", dl_resp.headers.get("Content-Disposition", ""))
+                self.assertEqual(dl_resp.headers.get("Cache-Control"), "no-store")
+
+    def test_streaming_question_bank_export_json_and_csv(self):
+        from api.ai.config import AIConfigStore
+        from api.ai.db import AIDB
+        from api.ai.routes import create_ai_blueprint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = AIDB(os.path.join(tmp, "ai.db"))
+            try:
+                db.save_question({
+                    "question": "什么是 TCP 协议？",
+                    "options": "A. 传输层\nB. 应用层",
+                    "questionType": "single",
+                    "answer": "传输层",
+                    "explanation": "面向连接的传输层协议",
+                })
+
+                test_app = Flask(__name__)
+                cfg = AIConfigStore(os.path.join(tmp, "ai_cfg.json"))
+                test_app.register_blueprint(create_ai_blueprint(lambda: db, lambda: cfg, MagicMock, MagicMock))
+                tclient = test_app.test_client()
+
+                resp_json = tclient.get("/api/ai/questions/export?format=json")
+                self.assertEqual(resp_json.status_code, 200)
+                self.assertEqual(resp_json.headers.get("Cache-Control"), "no-store")
+                self.assertIn("attachment;", resp_json.headers.get("Content-Disposition", ""))
+                parsed = json.loads(resp_json.data.decode("utf-8"))
+                self.assertEqual(len(parsed), 1)
+                self.assertEqual(parsed[0]["answer"], "传输层")
+
+                resp_csv = tclient.get("/api/ai/questions/export?format=csv")
+                self.assertEqual(resp_csv.status_code, 200)
+                csv_text = resp_csv.data.decode("utf-8")
+                self.assertIn("什么是 TCP 协议？", csv_text)
+                self.assertIn("传输层", csv_text)
+            finally:
+                db.close()
+
+
+class Phase4QrCaptchaAndBackgroundTests(unittest.TestCase):
+    def test_android_status_counts_active_agent_runs(self):
+        store = TaskStore(ttl_seconds=60)
+        self.addCleanup(store.close)
+        with patch("api.ai.agent_runs.agent_run_manager.active_count", return_value=2):
+            payload = android_runtime.build_android_status_payload(store)
+        self.assertEqual(payload["activeTasks"], 2)
+        self.assertEqual(payload["runningAgentRuns"], 2)
+        self.assertIn("2 个 AI 任务", payload["summary"])
+
+    def test_android_captcha_ocr_short_circuits_without_probing(self):
+        from api.captcha_ocr import captcha_ocr
+
+        with patch.dict(os.environ, {"CHAOXING_ANDROID": "1"}), \
+                patch("api.captcha_ocr.CaptchaOcr", side_effect=AssertionError("must not init CaptchaOcr on Android")):
+            self.assertIsNone(captcha_ocr())
+
+    def test_qr_login_and_face_verify_image_endpoints(self):
+        import base64
+        import app as web
+
+        png_bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes"
+        b64_png = base64.b64encode(png_bytes).decode("ascii")
+        store = TaskStore(ttl_seconds=60)
+        self.addCleanup(store.close)
+        task_id = store.create("alice", {"status": "running"}, {})
+        with store.edit(task_id) as task:
+            task.status["pending_face_verify"] = {
+                "verify_id": "v99",
+                "qr_base64": f"data:image/png;base64,{b64_png}",
+            }
+
+        client = web.create_app(android_mode=True, tauri_mode=False).test_client()
+        with patch.object(web, "task_store", store), \
+                patch.object(web.qr_login_manager, "get_qr_image", return_value=(png_bytes, "image/png")):
+            qr_resp = client.get("/api/login/qr/tok123/image")
+            self.assertEqual(qr_resp.status_code, 200)
+            self.assertEqual(qr_resp.data, png_bytes)
+            self.assertEqual(qr_resp.headers.get("Cache-Control"), "no-store")
+            self.assertIn("attachment;", qr_resp.headers.get("Content-Disposition", ""))
+
+            face_resp = client.get(f"/api/task/{task_id}/face-verify/image")
+            self.assertEqual(face_resp.status_code, 200)
+            self.assertEqual(face_resp.data, png_bytes)
+            self.assertEqual(face_resp.headers.get("Cache-Control"), "no-store")
+
+    def test_course_tool_task_injects_captcha_handler(self):
+        store = TaskStore(ttl_seconds=60)
+        self.addCleanup(store.close)
+        task_id = store.create(
+            "alice",
+            {"task_type": "visits", "progress": 0, "total": 1},
+            {"courses": [], "tool": {"results": [], "completed_units": 0}},
+        )
+        injected_handlers = []
+
+        class _FakeClient:
+            captcha_handler = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def login(self, login_with_cookies=False):
+                injected_handlers.append(self.captcha_handler)
+                return {"status": False, "msg": "stop-early"}
+
+        config = {
+            "username": "alice",
+            "password": "secret",
+            "use_cookies": False,
+            "task_type": "visits",
+            "course_list": ["100"],
+            "tool_options": {"count": 1, "interval": 1},
+            "shutdown_on_complete": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            course_tool_tasks.run_tool_task(task_id, store, config, tmp, lambda u, p: _FakeClient())
+        self.assertEqual(len(injected_handlers), 1)
+        self.assertTrue(callable(injected_handlers[0]))
+
+    def test_wait_for_cancel_wakes_immediately_on_cancel_event(self):
+        import time
+        from api.base import _wait_for_cancel
+
+        ev = threading.Event()
+        check = lambda: ev.is_set()
+        check.cancel_event = ev
+
+        def _trigger():
+            time.sleep(0.05)
+            ev.set()
+
+        t = threading.Thread(target=_trigger, daemon=True)
+        t.start()
+        t0 = time.monotonic()
+        cancelled = _wait_for_cancel(5.0, check)
+        elapsed = time.monotonic() - t0
+        self.assertTrue(cancelled)
+        self.assertLess(elapsed, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

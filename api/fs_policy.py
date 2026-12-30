@@ -22,10 +22,18 @@ _MACOS_SYSTEM_ROOT_SYMLINKS = {
     "/etc": "private/etc",
 }
 # Android maps app data and primary external storage roots via built-in symlinks.
+# Support multi-user / work-profile / dual-app user IDs (e.g. /data/user/10, /storage/emulated/10).
 _ANDROID_SYSTEM_ROOT_SYMLINKS = {
     "/data/data": ("/data/user/0", "user/0"),
     "/sdcard": ("/storage/emulated/0", "/storage/self/primary", "/mnt/user/0/primary"),
     "/storage/self/primary": ("/storage/emulated/0", "/mnt/user/0/primary", "/mnt/user/0/emulated/0"),
+}
+_ANDROID_SYSTEM_ROOT_SYMLINK_PATTERNS = {
+    "/data/data": re.compile(r"^(?:/data/)?user/\d+$"),
+    "/sdcard": re.compile(r"^(?:/storage/emulated/\d+|/storage/self/primary|/mnt/user/\d+/primary)$"),
+    "/storage/self/primary": re.compile(
+        r"^(?:/storage/emulated/\d+|/mnt/user/\d+/primary|/mnt/user/\d+/emulated/\d+)$"
+    ),
 }
 
 
@@ -44,16 +52,24 @@ def _is_macos_system_root_symlink(candidate: Path) -> bool:
 def _is_android_system_root_symlink(candidate: Path) -> bool:
     if os.environ.get("CHAOXING_ANDROID") != "1":
         return False
-    expected = _ANDROID_SYSTEM_ROOT_SYMLINKS.get(str(candidate))
-    if expected is None:
+    key = str(candidate)
+    expected = _ANDROID_SYSTEM_ROOT_SYMLINKS.get(key)
+    posix_key = candidate.as_posix()
+    pattern = _ANDROID_SYSTEM_ROOT_SYMLINK_PATTERNS.get(posix_key)
+    if expected is None and pattern is None:
         return False
     try:
         target = os.readlink(candidate)
     except OSError:
         return False
-    if isinstance(expected, str):
-        return target == expected
-    return target in expected
+    if expected is not None:
+        if isinstance(expected, str) and target == expected:
+            return True
+        if not isinstance(expected, str) and target in expected:
+            return True
+    if pattern is not None and pattern.fullmatch(target):
+        return True
+    return False
 
 
 def reject_links(path) -> Path:
@@ -107,6 +123,8 @@ def parse_download_dir(value, *, platform: Optional[str] = None) -> Optional[str
         return text
     pure = PurePosixPath(text)
     if not pure.is_absolute() or len(pure.parts) < 2:
+        if os.environ.get("CHAOXING_ANDROID") == "1":
+            raise ValueError("下载目录必须是形如 /storage/emulated/0/Download 的绝对路径")
         raise ValueError("下载目录必须是形如 /home/user/Downloads 的绝对路径")
     if any(segment in {".", ".."} for segment in text.split("/")):
         raise ValueError("下载目录包含无效的路径片段")

@@ -20,6 +20,16 @@ const EXEMPT_BACKEND_API_ROUTES = new Map([
   // Legacy/compat REST endpoint superseded by POST /api/ai/rpc (action: platforms.discoverModels);
   // kept for backward compatibility and covered by tests/test_ai_config.py.
   ['POST /api/ai/platforms/discover-models', 'legacy REST compat endpoint superseded by /api/ai/rpc'],
+  // Direct HTTP streaming / file-download endpoints consumed by mobile browsers & Android WebView DownloadListener.
+  ['GET /api/task/{id}/downloads', 'mobile/browser download file listing'],
+  ['GET /api/task/{id}/downloads/{id}', 'streaming binary file download'],
+  ['GET /api/ai/questions/export', 'streaming question bank export'],
+  ['GET /api/login/qr/{id}/image', 'mobile QR login PNG download'],
+  ['GET /api/task/{id}/face-verify/image', 'mobile face-verify PNG download'],
+  // Desktop LAN mobile browser authentication endpoints (not used in Tauri loopback IPC).
+  ['GET /api/lan/status', 'LAN browser auth status probe'],
+  ['POST /api/lan/auth', 'LAN browser passcode login'],
+  ['POST /api/lan/logout', 'LAN browser passcode logout'],
 ]);
 
 function parseFlaskApiRoutes(source) {
@@ -148,6 +158,7 @@ test('Flask API routes, tauriAdapter.ts and api_proxy.rs stay in sync', () => {
   const backendRoutes = new Set([
     ...parseFlaskApiRoutes(readRepo('app.py')),
     ...parseFlaskApiRoutes(readRepo('api/ai/routes.py')),
+    ...parseFlaskApiRoutes(readRepo('api/lan_auth.py')),
   ]);
 
   for (const exemptRoute of EXEMPT_BACKEND_API_ROUTES.keys()) {

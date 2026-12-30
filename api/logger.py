@@ -94,4 +94,7 @@ logger.remove()
 set_console_level()
 # Resolve against the shared data directory so test runs (which import this
 # module from the repository root) never create ./chaoxing.log.
-logger.add(os.path.join(data_dir(), "chaoxing.log"), rotation="10 MB", retention=5, level="TRACE")
+if os.environ.get("CHAOXING_ANDROID") == "1":
+    logger.add(os.path.join(data_dir(), "chaoxing.log"), rotation="2 MB", retention=2, level="DEBUG")
+else:
+    logger.add(os.path.join(data_dir(), "chaoxing.log"), rotation="10 MB", retention=5, level="TRACE")

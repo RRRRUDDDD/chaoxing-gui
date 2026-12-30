@@ -370,4 +370,36 @@ class AgentRunManager:
         return state.snapshot()
 
 
+    def active_count(self) -> int:
+        events_to_wake: List[threading.Event] = []
+        with self._lock:
+            events_to_wake = self._reap_stale_running_locked(time.monotonic())
+            count = self._active_running_count_locked()
+        for ev in events_to_wake:
+            ev.set()
+        return count
+
+    def cancel_all(self) -> int:
+        events_to_wake: List[threading.Event] = []
+        cancelled = 0
+        now = time.monotonic()
+        with self._lock:
+            runs = list(self._runs.values())
+        for state in runs:
+            state.cancel_event.set()
+            with state.lock:
+                if state._approval_event is not None:
+                    events_to_wake.append(state._approval_event)
+                if state.status == "running":
+                    state.status = "cancelled"
+                    state.phase = "cancelled"
+                    state.active_tools = []
+                    state.pending_approval = None
+                    state.finished_at = now
+                    cancelled += 1
+        for ev in events_to_wake:
+            ev.set()
+        return cancelled
+
+
 agent_run_manager = AgentRunManager()

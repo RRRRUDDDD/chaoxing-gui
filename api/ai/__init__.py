@@ -1,6 +1,7 @@
 """Integrated AI Question Bank, Study Graph, Practice, and AI Tutor subsystem."""
 from __future__ import annotations
 
+import os
 import threading
 from typing import Optional
 
@@ -53,6 +54,8 @@ def get_ai_server() -> LocalOcsServer:
 
 def init_ai_runtime() -> None:
     """Auto-start local OCS HTTP server on backend startup if configured."""
+    if os.environ.get("CHAOXING_ANDROID") == "1":
+        return
     cfg = get_ai_config().load()
     if cfg["engine"].get("localServerEnabled"):
         get_ai_server().start(cfg["engine"].get("localServerPort"))

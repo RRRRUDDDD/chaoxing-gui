@@ -314,11 +314,21 @@ def selected_resources(store, account, course_ids, task_type, options):
 
 def download_directory(data_dir, task_id, *, create=False, custom=None):
     """Resolve where a download task stores files: a user-chosen absolute
-    directory, or the per-task folder under the data dir by default."""
+    directory, the Android injected external download root, or the per-task folder under data_dir."""
     if not isinstance(task_id, str) or not SAFE_ID.fullmatch(task_id):
         raise ValueError("任务 ID 格式错误")
     base = Path(os.path.abspath(data_dir))
-    directory = Path(custom) if custom else base / "downloads" / task_id
+    android_root = None
+    if not custom and os.environ.get("CHAOXING_ANDROID") == "1":
+        env_dir = str(os.environ.get("CHAOXING_ANDROID_DOWNLOAD_DIR") or "").strip()
+        if env_dir:
+            android_root = Path(os.path.abspath(env_dir))
+    if custom:
+        directory = Path(custom)
+    elif android_root is not None:
+        directory = android_root / task_id
+    else:
+        directory = base / "downloads" / task_id
     if custom and not directory.is_absolute():
         raise ValueError("下载目录必须是绝对路径")
     reject_links(directory)
@@ -329,7 +339,8 @@ def download_directory(data_dir, task_id, *, create=False, custom=None):
             raise ValueError(f"无法创建下载目录：{exc}") from exc
         reject_links(directory)
     resolved = directory.resolve()
-    if not custom and not resolved.is_relative_to(base.resolve()):
+    allowed_root = android_root.resolve() if android_root is not None else base.resolve()
+    if not custom and not resolved.is_relative_to(allowed_root):
         raise ValueError("下载目录超出允许范围")
     return resolved
 
@@ -390,6 +401,75 @@ def open_download_directory(store, account, task_id, data_dir):
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(directory)],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return str(directory)
+
+
+def list_download_files(store, task_id, data_dir):
+    """Return validated downloadable file entries for a completed/in-progress download task."""
+    try:
+        status = store.get_status(task_id)
+        details = store.get_details(task_id)
+    except KeyError as exc:
+        raise TaskNotFound(task_id) from exc
+    if status.get("task_type") != "download":
+        raise ValueError("此任务不是资源下载任务")
+    tool = details.get("tool") if isinstance(details, dict) else {}
+    stored_dir = tool.get("output_dir") if isinstance(tool, dict) else None
+    directory = Path(stored_dir).resolve() if stored_dir else download_directory(data_dir, task_id)
+    results = tool.get("results") if isinstance(tool, dict) and isinstance(tool.get("results"), list) else []
+    files = []
+    for item in results:
+        if not isinstance(item, dict) or item.get("status") != "completed":
+            continue
+        file_id = str(item.get("id") or "").strip()
+        if not file_id or not SAFE_ID.fullmatch(file_id):
+            continue
+        if not _valid_download(item, directory):
+            continue
+        raw_path = Path(item["path"])
+        resolved_path = raw_path if raw_path.is_absolute() else (directory / raw_path)
+        files.append({
+            "id": file_id,
+            "name": str(item.get("name") or resolved_path.name),
+            "filename": resolved_path.name,
+            "bytes": int(item.get("bytes") or resolved_path.stat().st_size),
+            "course_title": str(item.get("course_title") or ""),
+            "download_url": f"/api/task/{task_id}/downloads/{file_id}",
+        })
+    return {
+        "task_id": task_id,
+        "output_dir": str(directory),
+        "files": files,
+    }
+
+
+def resolve_download_file(store, task_id, file_id, data_dir):
+    """Resolve a single validated file path for streaming HTTP download."""
+    if not isinstance(file_id, str) or not SAFE_ID.fullmatch(file_id):
+        raise ValueError("文件 ID 格式错误")
+    try:
+        status = store.get_status(task_id)
+        details = store.get_details(task_id)
+    except KeyError as exc:
+        raise TaskNotFound(task_id) from exc
+    if status.get("task_type") != "download":
+        raise ValueError("此任务不是资源下载任务")
+    tool = details.get("tool") if isinstance(details, dict) else {}
+    stored_dir = tool.get("output_dir") if isinstance(tool, dict) else None
+    directory = Path(stored_dir).resolve() if stored_dir else download_directory(data_dir, task_id)
+    results = tool.get("results") if isinstance(tool, dict) and isinstance(tool.get("results"), list) else []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id") or "").strip() != file_id:
+            continue
+        if item.get("status") != "completed" or not _valid_download(item, directory):
+            raise FileNotFoundError("文件尚未就绪或已被移动")
+        raw_path = Path(item["path"])
+        resolved_path = (raw_path if raw_path.is_absolute() else (directory / raw_path)).resolve()
+        if not resolved_path.is_relative_to(directory) or not resolved_path.is_file():
+            raise FileNotFoundError("文件不存在或路径无效")
+        return resolved_path, resolved_path.name
+    raise FileNotFoundError("未找到对应的下载文件")
 
 
 def create_service(client, cancel_check, purpose=None):
@@ -703,6 +783,9 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
     """Run only authenticated, bounded operations; publish terminal state last."""
     progress = _Progress(store, task_id, config)
     cancelled = lambda: store.is_cancelled(task_id)
+    get_cancel_ev = getattr(store, "get_cancel_event", None)
+    if callable(get_cancel_ev):
+        cancelled.cancel_event = get_cancel_ev(task_id)
     outcome, error = "error", None
 
     try:
@@ -711,6 +794,14 @@ def run_tool_task(task_id, store, config, data_dir, client_factory):
                 if cancelled():
                     return
                 with client_factory(config["username"], config["password"]) as client:
+                    request_captcha_fn = getattr(store, "request_captcha", None)
+                    if callable(request_captcha_fn) and hasattr(client, "captcha_handler"):
+                        def _tool_captcha_handler(payload=None, **kwargs):
+                            params = dict(payload) if isinstance(payload, dict) else {}
+                            params.update(kwargs)
+                            params.setdefault("cancel_check", cancelled)
+                            return request_captcha_fn(task_id, **params)
+                        client.captcha_handler = _tool_captcha_handler
                     result = client.login(login_with_cookies=config["use_cookies"])
                     if not result["status"]:
                         raise LoginError(result.get("msg", "登录失败"))

@@ -56,6 +56,23 @@ def get_search_http_session() -> requests.Session:
     return new_sess
 
 
+def reset_search_thread_session() -> None:
+    """Discard the calling thread's pooled search HTTP session after a network handoff error."""
+    old = getattr(_search_session_local, "session", None)
+    _search_session_local.session = None
+    _search_session_local.generation = -1
+    if old is not None:
+        with _search_sessions_lock:
+            try:
+                _search_sessions_all.remove(old)
+            except ValueError:
+                pass
+        try:
+            old.close()
+        except Exception as exc:
+            logger.debug("关闭旧搜索 HTTP 会话失败: {}", exc)
+
+
 def close_search_http_sessions() -> int:
     """Close and discard all pooled search HTTP sessions created across threads."""
     global _search_sessions_generation
@@ -469,6 +486,8 @@ def perform_web_search(
         _cache.set(cache_key, outcome)
         return outcome
     except Exception as exc:
+        if isinstance(exc, requests.RequestException):
+            reset_search_thread_session()
         duration_ms = int((time.monotonic() - started) * 1000)
         err = redact(exc)
         if not isinstance(exc, ValueError):

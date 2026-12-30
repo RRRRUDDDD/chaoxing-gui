@@ -12,6 +12,7 @@ import hashlib
 from importlib import metadata
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -121,6 +122,8 @@ _ocr_retry_at = 0.0
 
 def captcha_ocr() -> Optional[CaptchaOcr]:
     """Process-wide OCR engine; a failed start is retried after 60 seconds."""
+    if os.environ.get("CHAOXING_ANDROID") == "1":
+        return None
     global _ocr_engine, _ocr_retry_at
     with _ocr_lock:
         if _ocr_engine is not None:

@@ -63,6 +63,23 @@ def get_llm_http_session() -> requests.Session:
     return new_sess
 
 
+def reset_llm_thread_session() -> None:
+    """Discard only the calling thread's pooled HTTP session after a network/handoff error."""
+    old = getattr(_llm_session_local, "session", None)
+    _llm_session_local.session = None
+    _llm_session_local.generation = -1
+    if old is not None:
+        with _llm_sessions_lock:
+            try:
+                _llm_sessions_all.remove(old)
+            except ValueError:
+                pass
+        try:
+            old.close()
+        except Exception as exc:
+            logger.debug("关闭旧 LLM HTTP 会话失败: {}", exc)
+
+
 def close_llm_http_sessions() -> int:
     """Close and discard all pooled LLM HTTP sessions created across threads."""
     global _llm_sessions_generation
@@ -1388,6 +1405,7 @@ def call_model(
                 raise err from exc
             _cancellable_sleep(_compute_retry_backoff(general_attempt), cancel_check)
         except requests.RequestException as exc:
+            reset_llm_thread_session()
             general_attempt += 1
             err = ModelCallError(f"网络请求失败: {redact(exc)}", retryable=True)
             if general_attempt >= max_general_attempts:

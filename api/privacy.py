@@ -383,7 +383,10 @@ def diagnostic_title(description: str = '') -> str:
 
 
 def read_app_version() -> str:
-    """Read application version from pyproject.toml when available."""
+    """Read application version from CHAOXING_APP_VERSION env or pyproject.toml when available."""
+    env_ver = str(os.environ.get('CHAOXING_APP_VERSION') or '').strip()
+    if env_ver:
+        return env_ver
     pyproject = Path(__file__).resolve().parents[1] / 'pyproject.toml'
     try:
         text = pyproject.read_text(encoding='utf-8')
@@ -391,6 +394,44 @@ def read_app_version() -> str:
         return 'unknown'
     match = re.search(r'(?m)^version\s*=\s*["\']([^"\']+)["\']', text)
     return match.group(1).strip() if match else 'unknown'
+
+
+_DIAGNOSTIC_LOG_TAIL_BYTES = 256 * 1024
+_ANDROID_BOOT_LOG_TAIL_BYTES = 8 * 1024
+
+
+def _read_tail_text(path: Path, max_bytes: int = _DIAGNOSTIC_LOG_TAIL_BYTES) -> str:
+    """Read at most the trailing `max_bytes` of a file without loading multi-MB logs into RAM."""
+    with path.open('rb') as fp:
+        fp.seek(0, os.SEEK_END)
+        size = fp.tell()
+        start = max(0, size - max_bytes)
+        fp.seek(start)
+        raw_bytes = fp.read(size - start)
+    text = raw_bytes.decode('utf-8', errors='replace')
+    if start > 0:
+        newline_idx = text.find('\n')
+        if newline_idx >= 0:
+            text = text[newline_idx + 1:]
+    return text
+
+
+def _collect_android_boot_log_tail(
+    log_dir: str | os.PathLike[str] | None,
+    *,
+    max_lines: int = 30,
+) -> list[str] | None:
+    if not log_dir or max_lines <= 0:
+        return None
+    boot_log = Path(log_dir) / 'android_server.log'
+    if not boot_log.is_file():
+        return None
+    try:
+        raw = _read_tail_text(boot_log, _ANDROID_BOOT_LOG_TAIL_BYTES)
+    except OSError:
+        return None
+    lines = [redact(line.strip()) for line in raw.splitlines() if line.strip()]
+    return lines[-max_lines:] if len(lines) > max_lines else lines
 
 
 def _log_files(log_dir: Path) -> list[Path]:
@@ -422,7 +463,7 @@ def collect_recent_log_problems(
         return None
     newest = max(files, key=lambda p: p.stat().st_mtime if p.exists() else 0.0)
     try:
-        raw = newest.read_text(encoding='utf-8', errors='replace')
+        raw = _read_tail_text(newest, _DIAGNOSTIC_LOG_TAIL_BYTES)
     except OSError:
         return None
 
@@ -483,10 +524,18 @@ def build_diagnostic_report(
 ) -> dict[str, Any]:
     """Generate a sanitized, GitHub-issue-ready diagnostic report."""
     app_version = version or read_app_version()
+    is_android = os.environ.get('CHAOXING_ANDROID') == '1'
     os_info = f'{platform.system()} {platform.release()} ({platform.machine() or sys.platform})'.strip()
+    if is_android:
+        os_info = f'Android ({os_info})'
     python_version = platform.python_version()
     safe_cfg = summarize_safe_config(config)
     problems = collect_recent_log_problems(data_dir, max_lines=max_log_lines) if include_logs else None
+    android_boot_tail = (
+        _collect_android_boot_log_tail(data_dir)
+        if include_logs and (is_android or (data_dir and (Path(data_dir) / 'android_server.log').is_file()))
+        else None
+    )
     clean_desc = redact(str(description or '').strip())
 
     lines: list[str] = [
@@ -524,6 +573,11 @@ def build_diagnostic_report(
             lines.extend(problems)
             lines.append('```')
 
+    if include_logs and android_boot_tail:
+        lines.extend(['', '### Android 引擎启动日志（尾部）', '', '```text'])
+        lines.extend(android_boot_tail)
+        lines.append('```')
+
     lines.extend(['', '（已自动脱敏：不包含账号、密码、Cookie、API Key、代理或推送地址。）'])
     markdown = redact('\n'.join(lines))
     return {
@@ -533,8 +587,9 @@ def build_diagnostic_report(
             'version': app_version,
             'os': os_info,
             'python': python_version,
+            'is_android': is_android,
         },
         'config_summary': safe_cfg,
         'recent_problems': problems if problems is not None else [],
-        'has_log_file': problems is not None,
+        'has_log_file': (problems is not None) or bool(android_boot_tail),
     }

@@ -984,6 +984,13 @@ class JobProcessor:
         trip_circuit = False
         enter_backoff: tuple[int, float, int, int] | None = None
         count = 0
+        manager = getattr(self.chaoxing, "session_manager", None)
+        reset_fn = getattr(manager, "reset_connections", None)
+        if callable(reset_fn):
+            try:
+                reset_fn()
+            except Exception as reset_exc:
+                logger.debug("网络失败后重置连接池失败: {}", redact(reset_exc))
         with self._network_lock:
             if self._network_circuit_open:
                 return True

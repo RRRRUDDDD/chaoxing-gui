@@ -140,6 +140,7 @@ def produce_face_qr(session, tokens: dict) -> dict:
 
     return {
         "qr_base64": base64.b64encode(bytes(image)).decode("ascii"),
+        "qr_content_url": str(data.get("url") or ""),
         "status_tokens": {
             "uuid": data.get("newUuid", ""),
             "enc": data.get("newEnc", ""),

@@ -56,6 +56,8 @@ class _QrSessionEntry:
     forbid_other: str
     created_at: float
     expires_at: float
+    qr_image_bytes: bytes = b""
+    qr_image_mime: str = "image/png"
     nickname: str = ""
     uid: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -248,6 +250,8 @@ class QrLoginManager:
             forbid_other=forbid_other,
             created_at=now,
             expires_at=now + self._ttl_seconds,
+            qr_image_bytes=bytes(qr_resp.content),
+            qr_image_mime=mime,
         )
         with self._lock:
             evicted = self._evict_expired_locked(now)
@@ -259,6 +263,18 @@ class QrLoginManager:
             "qr_image": qr_image,
             "expires_in": int(self._ttl_seconds),
         }
+
+    def get_qr_image(self, token: str) -> Optional[tuple[bytes, str]]:
+        """Return cached raw QR image bytes and MIME type for an active non-expired session."""
+        if not isinstance(token, str) or not token.strip() or len(token) > 128:
+            return None
+        cleaned = token.strip()
+        now = self._clock()
+        with self._lock:
+            entry = self._sessions.get(cleaned)
+            if entry is None or entry.closed or entry.expires_at <= now or not entry.qr_image_bytes:
+                return None
+            return entry.qr_image_bytes, entry.qr_image_mime or "image/png"
 
     def poll_session(self, token: str) -> dict:
         if not isinstance(token, str) or not token.strip() or len(token) > 128:

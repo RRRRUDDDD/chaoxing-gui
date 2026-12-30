@@ -198,6 +198,15 @@ class AIDB:
     def export_questions(self, *, fmt: str = "json", folder_id: Optional[int] = None) -> Dict[str, Any]:
         return self.questions.export_questions(fmt=fmt, folder_id=folder_id)
 
+    def iter_export_questions(
+        self,
+        *,
+        fmt: str = "json",
+        folder_id: Optional[int] = None,
+        batch_size: int = 200,
+    ):
+        return self.questions.iter_export_questions(fmt=fmt, folder_id=folder_id, batch_size=batch_size)
+
     def list_practice_candidates(
         self,
         *,
