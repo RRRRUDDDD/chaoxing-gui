@@ -5,6 +5,12 @@ import { AlertTriangle, BrainCircuit, Settings } from 'lucide-react';
 import { aiApi } from '../../api/aiApi';
 import { queryKeys } from '../../app/queryClient';
 import { Skeleton, SkeletonCard } from '../../components/ui/Skeleton';
+import {
+  WorkspaceBar,
+  WorkspacePillTrack,
+  workspacePillTabClass,
+  workspaceStatusPillClass,
+} from '../../components/ui/WorkspaceBar';
 import { COMPANION_SUB_ROUTES } from '../../shell/navConfig';
 import { cn } from '../../lib/utils';
 
@@ -221,17 +227,14 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
       )}
     >
       {/* Compact Sticky Workspace Bar (52px) */}
-      <div
-        data-testid="companion-workspace-bar"
-        className="sticky top-0 z-10 flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-outline-variant/45 bg-[var(--app-canvas-main)]/95 px-3 py-1.5 backdrop-blur-sm sm:px-5"
-      >
+      <WorkspaceBar data-testid="companion-workspace-bar">
         {/* Left: 5 Learning-Loop Pill Tabs (Horizontally scrollable on compact viewports) */}
         <div
           role="tablist"
           aria-label="伴学工具视图"
           className="no-scrollbar flex max-w-full min-w-0 items-center overflow-x-auto"
         >
-          <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-container-low p-1">
+          <WorkspacePillTrack>
             {COMPANION_SUB_ROUTES.map((sub) => {
               const Icon = sub.icon;
               const active = sub.tab === activeTab;
@@ -251,12 +254,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
                   aria-label={sub.shortLabel}
                   data-companion-tab={sub.tab}
                   onClick={() => onSwitchTab(sub.tab)}
-                  className={cn(
-                    'md-state-layer inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors duration-150 ease-md-emphasized',
-                    active
-                      ? 'bg-secondary-container font-semibold text-on-secondary-container'
-                      : 'font-medium text-on-surface-variant hover:text-on-surface',
-                  )}
+                  className={workspacePillTabClass(active)}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{sub.shortLabel}</span>
@@ -277,7 +275,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
                 </button>
               );
             })}
-          </div>
+          </WorkspacePillTrack>
         </div>
 
         {/* Right: Lightweight Clickable Status Pills (>= 768px) */}
@@ -290,11 +288,8 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
               type="button"
               onClick={() => navigate('/settings/models')}
               title={configuredPlatformCount > 0 ? '管理 AI 模型与平台配置' : '前往配置 AI 模型平台'}
-              className={cn(
-                'md-state-layer inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors',
-                configuredPlatformCount > 0
-                  ? 'bg-surface-container-low text-on-surface-variant hover:text-on-surface'
-                  : 'bg-warning-container/85 text-on-warning-container',
+              className={workspaceStatusPillClass(
+                configuredPlatformCount > 0 ? 'neutral' : 'warning',
               )}
             >
               <span
@@ -321,7 +316,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
             <button
               type="button"
               onClick={() => onSwitchTab('bank', { openTriage: true })}
-              className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full bg-warning-container px-2.5 text-[12px] font-medium text-on-warning-container tnum"
+              className={workspaceStatusPillClass('warning', 'gap-1 tnum')}
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden lg:inline">待核对</span>
@@ -333,7 +328,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
             <button
               type="button"
               onClick={() => onSwitchTab('graph', { focusDue: true })}
-              className="md-state-layer inline-flex h-7 items-center gap-1 rounded-full bg-primary-container/75 px-2.5 text-[12px] font-medium text-on-primary-container tnum"
+              className={workspaceStatusPillClass('primary', 'gap-1 tnum')}
             >
               <BrainCircuit className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="hidden lg:inline">到期</span>
@@ -351,7 +346,7 @@ export function CompanionWorkspacePage({ tabComponents }: CompanionWorkspacePage
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
-      </div>
+      </WorkspaceBar>
 
       {/* Unified Content Canvas */}
       <div

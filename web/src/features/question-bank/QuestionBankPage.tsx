@@ -113,7 +113,7 @@ export function QuestionBankPage({
   };
 
   return (
-    <div className={cn('space-y-4', embedded ? 'pb-16' : 'pb-20')}>
+    <div className={cn('w-full space-y-4 p-4 sm:p-5', embedded ? 'pb-16' : 'pb-20')}>
       {inRouter && <RouterBridge navRef={navRef} onRouteState={bank.applyRouteState} />}
 
       {bank.errorMsg && (
@@ -161,7 +161,7 @@ export function QuestionBankPage({
         />
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-          <aside className="hidden w-[240px] shrink-0 rounded-[16px] bg-app-card-tonal p-3 lg:sticky lg:top-0 lg:block">
+          <aside className="hidden w-[240px] shrink-0 rounded-[16px] bg-app-card-tonal p-3 lg:sticky lg:top-[68px] lg:block">
             <FolderTree {...folderTreeProps} />
           </aside>
 

@@ -136,7 +136,7 @@ export function PracticePage({
   const progressPct = p.queue.length > 0 ? Math.round((p.sessionScore.answered / p.queue.length) * 100) : 0;
 
   return (
-    <div className={cn('space-y-4 pb-36 min-[600px]:pb-20', embedded ? 'md:pb-6' : 'md:pb-8')}>
+    <div className={cn('w-full space-y-4 p-4 pb-36 sm:p-5 min-[600px]:pb-20', embedded ? 'md:pb-6' : 'md:pb-8')}>
       {inRouter && <RouterBridge navRef={navRef} onRouteState={p.applyRouteState} />}
 
       {p.errorMsg && (
@@ -207,12 +207,12 @@ export function PracticePage({
       )}
 
       {p.loading ? (
-        <div className="flex flex-col items-center justify-center gap-2 rounded-[20px] bg-app-card-tonal py-20 text-xs text-on-surface-variant">
+        <div className="flex flex-col items-center justify-center gap-2 rounded-[16px] bg-app-card-tonal py-20 text-xs text-on-surface-variant">
           <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
           <span>正在编排练习队列...</span>
         </div>
       ) : !p.current ? (
-        <div className="rounded-[20px] bg-app-card-tonal">
+        <div className="rounded-[16px] bg-app-card-tonal">
           <EmptyState
             icon={ClipboardCheck}
             title="当前条件下没有可练习的题目"
