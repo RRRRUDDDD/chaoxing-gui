@@ -564,7 +564,7 @@ def parse_homework_list(
 
 def parse_homework_list_total_pages(html_content: str) -> int:
     """Detect total pages from a mooc2 homework list page (defaults to 1, capped)."""
-    soup = BeautifulSoup(html_content, "lxml")
+    soup = BeautifulSoup(html_content, "html.parser")
     for selector in ("input#totalPage", "input[name='totalPage']", "input#pageCount", "input[name='pageCount']"):
         node = soup.select_one(selector)
         if node is not None and str(node.get("value") or "").isdigit():
@@ -909,7 +909,7 @@ def _extract_mobilelearn_fragment(raw_html: Any) -> Tuple[str, List[str]]:
     text = str(raw_html or "").strip()
     if not text:
         return "", []
-    soup = BeautifulSoup(f"<div>{text}</div>", "lxml")
+    soup = BeautifulSoup(f"<div>{text}</div>", "html.parser")
     root = soup.div or soup
     extracted, urls, _ = extract_image_text_with_meta(root)
     cleaned = re.sub(r"\s+", " ", extracted).strip()

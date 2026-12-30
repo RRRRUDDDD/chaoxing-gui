@@ -663,6 +663,21 @@ class TaskStore:
             self._cleanup_locked()
             return sum(task.status.get("status") == "running" for task in self._tasks.values())
 
+    def running_task_counts(self) -> dict[str, int]:
+        """Fast in-memory count of running study vs course-tool tasks (no disk I/O)."""
+        study = 0
+        course_tool = 0
+        with self._lock:
+            for task in self._tasks.values():
+                if task.status.get("status") != "running":
+                    continue
+                task_type = task.status.get("task_type")
+                if not task_type or task_type == "study":
+                    study += 1
+                else:
+                    course_tool += 1
+        return {"study": study, "course_tool": course_tool}
+
     def get_active_task_id(self, account: str) -> str | None:
         """Return the active (non-terminal) task_id for an account, if any."""
         with self._lock:

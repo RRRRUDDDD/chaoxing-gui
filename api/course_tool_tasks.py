@@ -380,6 +380,10 @@ def open_download_directory(store, account, task_id, data_dir):
         directory = download_directory(data_dir, task_id)
     if not directory.is_dir():
         raise ValueError("下载目录尚未创建或已被移动")
+    if os.environ.get("CHAOXING_ANDROID") == "1":
+        raise ValueError(
+            f"文件已保存至 {directory}，请在手机文件管理器的下载目录查看，或点击应用内打开目录"
+        )
     if sys.platform == "win32":
         os.startfile(str(directory))
     else:

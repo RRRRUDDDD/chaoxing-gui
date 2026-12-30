@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 
-from api.logger import logger
+from api.logger import add_log_sink, logger
 
 
 @contextmanager
@@ -18,8 +18,10 @@ def task_log_sink(store, task_id):
                          timestamp=record["time"].timestamp(), redacted=True)
 
     with logger.contextualize(task_id=task_id):
-        sink_id = logger.add(capture, enqueue=True,
-                             filter=lambda record: record["extra"].get("task_id") == task_id)
+        sink_id = add_log_sink(
+            capture,
+            filter=lambda record: record["extra"].get("task_id") == task_id,
+        )
         try:
             yield
         finally:

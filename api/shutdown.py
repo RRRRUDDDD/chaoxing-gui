@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import locale
+import os
 import subprocess
 import sys
 import threading
@@ -17,7 +18,12 @@ from api.task_state import TaskNotFound
 DEFAULT_SHUTDOWN_DELAY = 60
 SHUTDOWN_OUTCOMES = frozenset({"completed", "partial"})
 WINDOWS_NO_SHUTDOWN_IN_PROGRESS = 1116
+ANDROID_SHUTDOWN_UNSUPPORTED_MSG = "Android 端不支持自动关机功能"
 _COMMAND_TIMEOUT = 5
+
+
+def _is_android_runtime() -> bool:
+    return os.environ.get("CHAOXING_ANDROID") == "1"
 
 
 def _decode_output(raw: bytes | str | None) -> str:
@@ -47,6 +53,9 @@ def _run_command(args: list[str], *, runner: Callable, platform: str):
 
 
 def _execute_posix_shutdown(runner: Callable, platform: str) -> None:
+    if _is_android_runtime():
+        logger.warning("Android 环境不支持系统自动关机，已忽略本次关机请求")
+        return
     try:
         if platform == "darwin":
             result = _run_command(
@@ -95,6 +104,8 @@ class ShutdownManager:
         return self._platform if self._platform is not None else sys.platform
 
     def _schedule_os(self, task_id: str) -> None:
+        if _is_android_runtime():
+            raise RuntimeError(ANDROID_SHUTDOWN_UNSUPPORTED_MSG)
         platform = self._current_platform()
         if platform == "win32":
             comment = f"超星学习通：刷取任务已完成，系统将在 {self._delay} 秒后关机"
@@ -126,6 +137,13 @@ class ShutdownManager:
         _execute_posix_shutdown(self._runner, platform)
 
     def _cancel_os(self, task_id: str) -> None:
+        if _is_android_runtime():
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if self._active_task_id == task_id:
+                self._active_task_id = None
+            return
         platform = self._current_platform()
         if platform == "win32":
             result = _run_command(["shutdown", "/a"], runner=self._runner, platform=platform)

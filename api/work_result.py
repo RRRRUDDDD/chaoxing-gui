@@ -358,7 +358,7 @@ def _records_meta_snapshot(records_meta):
 
 def parse_records_meta(text):
     """解析作答记录列表，返回 {times: {'score': float|None, 'status': str|None, 'submit_time': str|None}}。"""
-    soup = BeautifulSoup(text, 'lxml')
+    soup = BeautifulSoup(text, 'html.parser')
     records = {}
     for number in soup.select('.viewNum'):
         match = re.fullmatch(r'第\s*(\d+)\s*次', number.get_text(strip=True))
@@ -438,7 +438,7 @@ def _normalize_grade_text(value: str) -> str:
 
 
 def parse_detail(text):
-    soup = BeautifulSoup(text, 'lxml')
+    soup = BeautifulSoup(text, 'html.parser')
     rows = []
     for node in soup.select('.TiMu.singleQuesId'):
         answers = []
@@ -552,7 +552,7 @@ def _extract_retest_params(soup: BeautifulSoup) -> dict[str, str]:
 
 def parse_detail_meta(text, *, score=None):
     """Parse pass/fail verdict and redo eligibility/remaining attempts from a work result page."""
-    soup = BeautifulSoup(text or '', 'lxml')
+    soup = BeautifulSoup(text or '', 'html.parser')
     full_text = soup.get_text(' ', strip=True)
 
     # 1. Pass / fail detection

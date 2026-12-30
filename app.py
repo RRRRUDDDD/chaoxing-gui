@@ -32,7 +32,7 @@ from werkzeug.exceptions import NotFound
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-STATIC_DIR = os.path.join(SCRIPT_DIR, "web", "dist")
+STATIC_DIR = os.environ.get("CHAOXING_STATIC_DIR") or os.path.join(SCRIPT_DIR, "web", "dist")
 
 from api import course_tool_tasks, tray_launcher, web_tasks
 from api.account_profile import sanitize_display_name
@@ -59,12 +59,13 @@ from api.secrets_store import (
 from api.shutdown import shutdown_manager
 from api.task_state import TaskAlreadyRunning, TaskNotFound, TaskStore
 
-# === 环境变量：桌面版无头模式 ===
+# === 环境变量：桌面版无头模式 / Android 进程内模式 ===
 HEADLESS = os.environ.get("CHAOXING_HEADLESS") == "1"
 TAURI_MODE = os.environ.get("CHAOXING_TAURI") == "1"
+ANDROID_MODE = os.environ.get("CHAOXING_ANDROID") == "1"
 PORT = 0 if TAURI_MODE else int(os.environ.get("CHAOXING_PORT", "5000"))
-if TAURI_MODE or HEADLESS:
-    # The desktop host polls several times a second; one access line per poll
+if TAURI_MODE or ANDROID_MODE or HEADLESS:
+    # The desktop/Android host polls several times a second; one access line per poll
     # would fill backend.log.
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
 # 仅限本机访问时也绑定回环地址, 避免局域网内其他设备访问控制台/配置接口
@@ -287,12 +288,14 @@ def setup_tray_icon():
 def create_app(
     *,
     tauri_mode: bool | None = None,
+    android_mode: bool | None = None,
     port: int | None = None,
     static_dir: str | None = None,
     get_bridge=None,
 ) -> Flask:
     """Create and configure the Flask application with all HTTP routes."""
     effective_tauri = TAURI_MODE if tauri_mode is None else bool(tauri_mode)
+    effective_android = ANDROID_MODE if android_mode is None else bool(android_mode)
     effective_port = PORT if port is None else int(port)
     effective_static = STATIC_DIR if static_dir is None else static_dir
 
@@ -302,7 +305,7 @@ def create_app(
         flask_app = Flask(__name__)
 
     # CORS 限定为本机来源, 防止用户浏览器中打开的任意网页跨域读取配置接口
-    if not effective_tauri:
+    if not effective_tauri and not effective_android:
         CORS(flask_app, origins=[f"http://localhost:{effective_port}", f"http://127.0.0.1:{effective_port}"])
 
     flask_app.register_blueprint(ai_blueprint(get_chaoxing_bridge=get_bridge or (lambda: chaoxing_agent_bridge)))

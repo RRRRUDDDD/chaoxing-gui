@@ -21,6 +21,12 @@ _MACOS_SYSTEM_ROOT_SYMLINKS = {
     "/tmp": "private/tmp",
     "/etc": "private/etc",
 }
+# Android maps app data and primary external storage roots via built-in symlinks.
+_ANDROID_SYSTEM_ROOT_SYMLINKS = {
+    "/data/data": ("/data/user/0", "user/0"),
+    "/sdcard": ("/storage/emulated/0", "/storage/self/primary", "/mnt/user/0/primary"),
+    "/storage/self/primary": ("/storage/emulated/0", "/mnt/user/0/primary", "/mnt/user/0/emulated/0"),
+}
 
 
 def _is_macos_system_root_symlink(candidate: Path) -> bool:
@@ -35,6 +41,21 @@ def _is_macos_system_root_symlink(candidate: Path) -> bool:
         return False
 
 
+def _is_android_system_root_symlink(candidate: Path) -> bool:
+    if os.environ.get("CHAOXING_ANDROID") != "1":
+        return False
+    expected = _ANDROID_SYSTEM_ROOT_SYMLINKS.get(str(candidate))
+    if expected is None:
+        return False
+    try:
+        target = os.readlink(candidate)
+    except OSError:
+        return False
+    if isinstance(expected, str):
+        return target == expected
+    return target in expected
+
+
 def reject_links(path) -> Path:
     """Refuse a path whose existing parts include a symlink, junction or other
     reparse point; missing parts are fine. Returns the absolute path.
@@ -46,7 +67,7 @@ def reject_links(path) -> Path:
         except (FileNotFoundError, NotADirectoryError):
             continue
         if stat.S_ISLNK(info.st_mode):
-            if _is_macos_system_root_symlink(candidate):
+            if _is_macos_system_root_symlink(candidate) or _is_android_system_root_symlink(candidate):
                 continue
             raise ValueError("下载目录不能包含符号链接、目录联接或重解析点")
         if getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:

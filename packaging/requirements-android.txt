@@ -1,0 +1,17 @@
+requests>=2.32.5
+urllib3>=2.5.0
+chardet>=3.0.2,<6.0.0
+certifi
+pyaes>=1.6.1
+beautifulsoup4>=4.14.2
+flask>=3.1.2
+flask-cors>=5.0.0
+loguru>=0.7.3
+fonttools>=4.60.1
+tqdm>=4.67.1
+# Chaquopy prebuilt ARM64 wheel (api/question_images.py imports PIL at top level).
+# numpy is intentionally omitted: it is only used with onnxruntime (excluded in Android MVP)
+# and pulls ~33 MB uncompressed (numpy + OpenBLAS).
+Pillow>=10.1.0
+# Optional fallback if lxml is ever preferred over stdlib html.parser:
+# lxml>=5.0.0,<7.0.0

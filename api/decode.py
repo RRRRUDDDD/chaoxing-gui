@@ -48,7 +48,7 @@ def decode_course_list(html_text: str) -> List[Dict[str, str]]:
         课程信息列表，每个课程包含id、title、teacher等信息
     """
     logger.trace("开始解码课程列表...")
-    soup = BeautifulSoup(html_text, "lxml")
+    soup = BeautifulSoup(html_text, "html.parser")
     raw_courses = soup.select("div.course")
     course_list = []
     
@@ -94,7 +94,7 @@ def decode_course_folder(html_text: str) -> List[Dict[str, str]]:
         课程文件夹信息列表
     """
     logger.trace("开始解码二级课程列表...")
-    soup = BeautifulSoup(html_text, "lxml")
+    soup = BeautifulSoup(html_text, "html.parser")
     raw_courses = soup.select("ul.file-list>li")
     course_folder_list = []
     
@@ -114,7 +114,7 @@ def decode_course_folder(html_text: str) -> List[Dict[str, str]]:
 
 def decode_job_progress(html_text: str):
     """Only accept an explicit, consistent platform aggregate; never infer it."""
-    soup = BeautifulSoup(html_text, "lxml")
+    soup = BeautifulSoup(html_text, "html.parser")
     for node in soup(["script", "style"]):
         node.decompose()
     values = re.findall(r"已完成任务点\s*[:：]\s*(\d+)\s*/\s*(\d+)", soup.get_text(" ", strip=True))
@@ -135,7 +135,7 @@ def decode_course_point(html_text: str) -> Dict[str, Any]:
         章节信息字典，包含是否锁定状态和章节点列表
     """
     logger.trace("开始解码章节列表...")
-    soup = BeautifulSoup(html_text, "lxml")
+    soup = BeautifulSoup(html_text, "html.parser")
     course_point = {
         "hasLocked": False,  # 用于判断该课程任务是否是需要解锁
         "points": [],
@@ -265,7 +265,7 @@ def extract_card_count(html_text: str) -> Optional[int]:
                 return parsed
 
     if "prev_tab" in html_text or "tabtags" in html_text:
-        soup = BeautifulSoup(html_text, "lxml")
+        soup = BeautifulSoup(html_text, "html.parser")
         tab_container = soup.select_one(".prev_tab, .tabtags")
         if tab_container is not None:
             tabs = tab_container.select('span[id^="dct"]') or tab_container.select("li")
@@ -740,7 +740,7 @@ def decode_questions_info(html_content: str) -> Dict[str, Any]:
     Returns:
         包含表单数据和问题列表的字典
     """
-    soup = BeautifulSoup(html_content, "lxml")
+    soup = BeautifulSoup(html_content, "html.parser")
     submitted_status = _submitted_work_status(soup)
     if submitted_status:
         return {"submitted_status": submitted_status, "questions": []}
@@ -835,7 +835,7 @@ _DOWORK_SCRIPT_ACTION_RE = re.compile(
 
 def decode_homework_page(html_content: str) -> Dict[str, Any]:
     """解析独立作业页面（/mooc-ans/mooc2/work/dowork），返回表单元信息与全部题目列表。"""
-    soup = BeautifulSoup(html_content, "lxml")
+    soup = BeautifulSoup(html_content, "html.parser")
     form_tag = soup.find("form", id="submitForm") or soup.find("form")
     data = decode_questions_info(html_content)
 
@@ -1146,7 +1146,7 @@ def _strip_meta_and_extract_stem(root_node, title_node, meta_selector: str, font
     if title_node is None:
         return "", "", []
 
-    wrapper = BeautifulSoup("<div></div>", "lxml").div
+    wrapper = BeautifulSoup("<div></div>", "html.parser").div
     sibling = title_node
     while sibling is not None:
         if getattr(sibling, "name", None):
@@ -1156,7 +1156,7 @@ def _strip_meta_and_extract_stem(root_node, title_node, meta_selector: str, font
                 or bool(sib_classes & _TITLE_END_CLASSES)
             ):
                 break
-            cloned = BeautifulSoup(str(sibling), "lxml").find(sibling.name)
+            cloned = BeautifulSoup(str(sibling), "html.parser").find(sibling.name)
             if cloned is not None:
                 for junk in cloned.select("script, style, input"):
                     junk.decompose()
