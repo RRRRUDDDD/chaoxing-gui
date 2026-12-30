@@ -79,10 +79,12 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   return bytesToBase64(new Uint8Array(buffer));
 }
 
+export const DEFAULT_BLOB_REVOKE_DELAY_MS = 60_000;
+
 function triggerBrowserBlobDownload(
   blob: Blob,
   filename: string,
-  revokeDelayMs = 1000,
+  revokeDelayMs = DEFAULT_BLOB_REVOKE_DELAY_MS,
 ): DownloadFileResult {
   if (
     typeof document === 'undefined'
@@ -146,6 +148,30 @@ export async function downloadBlobFile(
   return triggerBrowserBlobDownload(blob, filename, options.revokeDelayMs);
 }
 
+export function triggerHttpDownload(
+  url: string,
+  filename?: string,
+): DownloadFileResult {
+  const via: 'android' | 'browser' = isAndroidShell() ? 'android' : 'browser';
+  if (typeof document === 'undefined' || !url) {
+    return { ok: false, error: '当前环境不支持直接下载', via };
+  }
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    if (filename) anchor.download = filename;
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    return { ok: true, via };
+  } catch (err) {
+    const message = err instanceof Error && err.message ? err.message : '触发下载失败';
+    return { ok: false, error: message, via };
+  }
+}
+
 export async function downloadDataUrlFile(
   dataUrl: string,
   filename: string,
@@ -180,11 +206,10 @@ export async function downloadDataUrlFile(
       bytes = base64ToBytes(parsed.body.replace(/\s+/g, ''));
     } else {
       const decoded = decodeURIComponent(parsed.body);
-      const buffer = new ArrayBuffer(decoded.length);
+      const encoded = new TextEncoder().encode(decoded);
+      const buffer = new ArrayBuffer(encoded.byteLength);
       bytes = new Uint8Array(buffer);
-      for (let i = 0; i < decoded.length; i += 1) {
-        bytes[i] = decoded.charCodeAt(i);
-      }
+      bytes.set(encoded);
     }
     const blob = new Blob([bytes], { type: mimeType });
     return await downloadBlobFile(blob, filename, { ...options, mimeType });

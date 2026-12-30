@@ -21,14 +21,19 @@ function copyWithExecCommand(text: string): boolean {
   const textarea = document.createElement('textarea');
   textarea.value = text;
   textarea.setAttribute('readonly', '');
+  textarea.setAttribute('inputmode', 'none');
   textarea.style.position = 'fixed';
   textarea.style.top = '0';
-  textarea.style.left = '-9999px';
+  textarea.style.left = '0';
+  textarea.style.width = '1px';
+  textarea.style.height = '1px';
+  textarea.style.fontSize = '16px';
   textarea.style.opacity = '0';
+  textarea.style.pointerEvents = 'none';
   document.body.appendChild(textarea);
 
   try {
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     textarea.select();
     textarea.setSelectionRange(0, text.length);
     return typeof document.execCommand === 'function' && Boolean(document.execCommand('copy'));
@@ -74,7 +79,13 @@ export function useClipboard(options: UseClipboardOptions = {}): UseClipboardRes
       const text = rawText === null || rawText === undefined ? '' : String(rawText);
       if (!text) return false;
 
-      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      const isSecure = typeof window === 'undefined' || window.isSecureContext !== false;
+      if (
+        isSecure
+        && typeof navigator !== 'undefined'
+        && navigator.clipboard
+        && typeof navigator.clipboard.writeText === 'function'
+      ) {
         try {
           await navigator.clipboard.writeText(text);
           markCopied();

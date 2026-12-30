@@ -33,11 +33,22 @@ export interface AndroidNotificationPermissionResult {
   error?: string;
 }
 
+export interface AndroidReauthResult {
+  ok: boolean;
+  reauthenticated?: boolean;
+  reloading?: boolean;
+  error?: string;
+}
+
 export interface AndroidShellNativeBridge {
   getShellInfo(): string;
   saveBase64File(filename: string, mimeType: string, base64Data: string, target: AndroidSaveTarget): string;
+  reauthenticate?(): string;
   syncThemeBars(isDark: boolean): void;
   openDownloadsFolder(): string;
+  shareFile?(filePath: string, mimeType?: string): string;
+  openFile?(filePath: string, mimeType?: string): string;
+  exportToDownloads?(filePath: string, filename?: string, mimeType?: string): string;
   requestIgnoreBatteryOptimizations(): string;
   requestNotificationPermission(): string;
 }
@@ -133,6 +144,27 @@ export function saveBase64FileOnAndroid(
   }
 }
 
+export function reauthenticateAndroidShell(): AndroidReauthResult {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.reauthenticate !== 'function') {
+    return { ok: false, error: 'Android 重认证接口不可用' };
+  }
+  try {
+    const parsed = parseBridgeJson(bridge.reauthenticate());
+    if (!parsed) {
+      return { ok: false, error: 'Android 重认证返回数据异常' };
+    }
+    return {
+      ok: parsed.ok === true,
+      reauthenticated: parsed.reauthenticated === true,
+      reloading: parsed.reloading === true,
+      error: typeof parsed.error === 'string' && parsed.error ? parsed.error : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: extractBridgeError(err, 'Android 重认证失败') };
+  }
+}
+
 export function syncAndroidThemeBars(isDark: boolean): void {
   const bridge = getAndroidBridge();
   if (!bridge || typeof bridge.syncThemeBars !== 'function') return;
@@ -163,6 +195,62 @@ export function openAndroidDownloadsFolder(): AndroidActionResult {
     };
   } catch (err) {
     return { ok: false, error: extractBridgeError(err, '打开下载目录失败') };
+  }
+}
+
+export function shareAndroidFile(filePath: string, mimeType = ''): AndroidActionResult {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.shareFile !== 'function') {
+    return { ok: false, error: 'Android 文件分享接口不可用' };
+  }
+  try {
+    const parsed = parseBridgeJson(bridge.shareFile(filePath, mimeType));
+    if (!parsed) return { ok: false, error: '分享文件返回数据异常' };
+    return {
+      ok: parsed.ok === true,
+      error: typeof parsed.error === 'string' && parsed.error ? parsed.error : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: extractBridgeError(err, '分享文件失败') };
+  }
+}
+
+export function openAndroidFile(filePath: string, mimeType = ''): AndroidActionResult {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.openFile !== 'function') {
+    return { ok: false, error: 'Android 打开文件接口不可用' };
+  }
+  try {
+    const parsed = parseBridgeJson(bridge.openFile(filePath, mimeType));
+    if (!parsed) return { ok: false, error: '打开文件返回数据异常' };
+    return {
+      ok: parsed.ok === true,
+      error: typeof parsed.error === 'string' && parsed.error ? parsed.error : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: extractBridgeError(err, '打开文件失败') };
+  }
+}
+
+export function exportAndroidFileToDownloads(
+  filePath: string,
+  filename = '',
+  mimeType = '',
+): AndroidSaveFileResult {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.exportToDownloads !== 'function') {
+    return { ok: false, error: 'Android 导出下载接口不可用' };
+  }
+  try {
+    const parsed = parseBridgeJson(bridge.exportToDownloads(filePath, filename, mimeType));
+    if (!parsed) return { ok: false, error: '导出文件返回数据异常' };
+    return {
+      ok: parsed.ok === true,
+      displayPath: typeof parsed.displayPath === 'string' && parsed.displayPath ? parsed.displayPath : undefined,
+      error: typeof parsed.error === 'string' && parsed.error ? parsed.error : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: extractBridgeError(err, '导出文件失败') };
   }
 }
 

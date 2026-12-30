@@ -53,6 +53,7 @@ interface ErrorWithDetails {
   message?: string;
   cancelled?: boolean;
   response?: {
+    status?: number;
     data?: {
       msg?: string;
     };
@@ -139,6 +140,60 @@ async function runAgentWithProgress<T = AiRecord>(
   let reasoningOffset = 0;
   let accumulatedContent = '';
   let accumulatedReasoning = '';
+  let consecutivePollErrors = 0;
+  const MAX_POLL_RETRIES = 4;
+
+  const isTransientPollError = (err: unknown): boolean => {
+    const like = asErrorLike(err);
+    const status = like?.response?.status;
+    if (typeof status === 'number') {
+      return status >= 500 || status === 408 || status === 429;
+    }
+    const msg = String(like?.message || '');
+    return !msg.includes('不存在') && !msg.includes('已过期');
+  };
+
+  const applySnapshot = (snap: AgentProgressSnapshot | null): { done: boolean; value?: T } => {
+    if (snap) {
+      if (snap.streamContentReset) {
+        accumulatedContent = String(snap.streamContentDelta || '');
+      } else if (typeof snap.streamContentDelta === 'string') {
+        accumulatedContent += snap.streamContentDelta;
+      } else if (typeof snap.streamContent === 'string') {
+        accumulatedContent = snap.streamContent;
+      }
+      contentOffset = typeof snap.streamContentLength === 'number'
+        ? snap.streamContentLength
+        : accumulatedContent.length;
+
+      if (snap.streamReasoningReset) {
+        accumulatedReasoning = String(snap.streamReasoningDelta || '');
+      } else if (typeof snap.streamReasoningDelta === 'string') {
+        accumulatedReasoning += snap.streamReasoningDelta;
+      } else if (typeof snap.streamReasoning === 'string') {
+        accumulatedReasoning = snap.streamReasoning;
+      }
+      reasoningOffset = typeof snap.streamReasoningLength === 'number'
+        ? snap.streamReasoningLength
+        : accumulatedReasoning.length;
+
+      onProgress?.({
+        ...snap,
+        streamContent: accumulatedContent,
+        streamReasoning: accumulatedReasoning,
+      });
+    }
+    if (snap?.status === 'completed') {
+      return { done: true, value: snap.result as T };
+    }
+    if (snap?.status === 'cancelled') {
+      throw makeCancelledError();
+    }
+    if (snap?.status === 'error') {
+      throw new Error(snap.error || 'AI 助教响应失败');
+    }
+    return { done: false };
+  };
 
   try {
     while (true) {
@@ -147,56 +202,60 @@ async function runAgentWithProgress<T = AiRecord>(
         throw makeCancelledError();
       }
       if (Date.now() > deadline) {
+        // Before failing on timeout (e.g. after returning from mobile background), perform one final status check.
+        try {
+          const finalSnap = await aiRpc<AgentProgressSnapshot | null>(
+            'agent.chat.poll',
+            { runId, contentOffset, reasoningOffset },
+            { timeout: 8000, signal },
+          );
+          const finalRes = applySnapshot(finalSnap);
+          if (finalRes.done) return finalRes.value as T;
+        } catch {
+          // Proceed with timeout error below
+        }
         sendCancel();
         throw new Error('Agent 执行超时，已自动停止，请稍后重试');
       }
-      const snap = await aiRpc<AgentProgressSnapshot | null>(
-        'agent.chat.poll',
-        { runId, contentOffset, reasoningOffset },
-        { timeout: 15000, signal },
-      );
-      if (snap) {
-        if (snap.streamContentReset) {
-          accumulatedContent = String(snap.streamContentDelta || '');
-        } else if (typeof snap.streamContentDelta === 'string') {
-          accumulatedContent += snap.streamContentDelta;
-        } else if (typeof snap.streamContent === 'string') {
-          accumulatedContent = snap.streamContent;
-        }
-        contentOffset = typeof snap.streamContentLength === 'number'
-          ? snap.streamContentLength
-          : accumulatedContent.length;
 
-        if (snap.streamReasoningReset) {
-          accumulatedReasoning = String(snap.streamReasoningDelta || '');
-        } else if (typeof snap.streamReasoningDelta === 'string') {
-          accumulatedReasoning += snap.streamReasoningDelta;
-        } else if (typeof snap.streamReasoning === 'string') {
-          accumulatedReasoning = snap.streamReasoning;
+      let snap: AgentProgressSnapshot | null = null;
+      try {
+        snap = await aiRpc<AgentProgressSnapshot | null>(
+          'agent.chat.poll',
+          { runId, contentOffset, reasoningOffset },
+          { timeout: 10000, signal },
+        );
+        consecutivePollErrors = 0;
+      } catch (pollErr) {
+        const pollErrLike = asErrorLike(pollErr);
+        if (
+          signal?.aborted
+          || pollErrLike?.name === 'CanceledError'
+          || pollErrLike?.name === 'AbortError'
+          || pollErrLike?.cancelled
+        ) {
+          throw pollErr;
         }
-        reasoningOffset = typeof snap.streamReasoningLength === 'number'
-          ? snap.streamReasoningLength
-          : accumulatedReasoning.length;
+        consecutivePollErrors += 1;
+        if (!isTransientPollError(pollErr) || consecutivePollErrors > MAX_POLL_RETRIES) {
+          throw pollErr;
+        }
+        const backoffMs = Math.min(4000, 500 * (2 ** (consecutivePollErrors - 1)));
+        await sleepWithSignal(backoffMs, signal);
+        continue;
+      }
 
-        onProgress?.({
-          ...snap,
-          streamContent: accumulatedContent,
-          streamReasoning: accumulatedReasoning,
-        });
+      const applied = applySnapshot(snap);
+      if (applied.done) {
+        return applied.value as T;
       }
-      if (snap?.status === 'completed') {
-        return snap.result as T;
-      }
-      if (snap?.status === 'cancelled') {
-        throw makeCancelledError();
-      }
-      if (snap?.status === 'error') {
-        throw new Error(snap.error || 'AI 助教响应失败');
-      }
+
+      const isHidden = typeof document !== 'undefined' && document.hidden;
       const isStreamingActive = snap?.phase === 'streaming'
         || Boolean(snap?.streamContentDelta)
         || Boolean(snap?.streamReasoningDelta);
-      await sleepWithSignal(isStreamingActive ? 180 : 320, signal);
+      const nextDelay = isHidden ? 2500 : (isStreamingActive ? 180 : 320);
+      await sleepWithSignal(nextDelay, signal);
     }
   } catch (err) {
     const errLike = asErrorLike(err);

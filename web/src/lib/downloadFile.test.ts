@@ -55,7 +55,28 @@ describe('downloadFile', () => {
     expect(clickedDownloads).toEqual([{ href: 'blob:mock-url', download: 'notes.md' }]);
 
     vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(59_000);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
+  });
+
+  it('preserves UTF-8 Chinese characters in non-base64 data URLs', async () => {
+    const saveBase64File = vi.fn(() => JSON.stringify({
+      ok: true,
+      displayPath: 'Download/utf8.txt',
+    }));
+    setAndroidBridge({ saveBase64File });
+
+    const utf8Text = '超星学习通移动端测试 🎉';
+    const dataUrl = `data:text/plain;charset=utf-8,${encodeURIComponent(utf8Text)}`;
+    const result = await downloadDataUrlFile(dataUrl, 'utf8.txt', { target: 'downloads' });
+
+    expect(result.ok).toBe(true);
+    expect(saveBase64File).toHaveBeenCalledTimes(1);
+    const [, , base64Data] = saveBase64File.mock.calls[0] as unknown as [string, string, string, string];
+    const decoded = new TextDecoder().decode(Uint8Array.from(atob(base64Data), (c) => c.charCodeAt(0)));
+    expect(decoded).toBe(utf8Text);
   });
 
   it('routes downloadBlobFile and downloadTextFile through cxAndroid.saveBase64File on Android', async () => {

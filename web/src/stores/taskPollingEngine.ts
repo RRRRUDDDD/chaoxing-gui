@@ -41,6 +41,7 @@ export interface TaskRuntime {
   generation: number;
   pollTimer: ReturnType<typeof setTimeout> | null;
   pollInFlight: boolean;
+  pollStartedAt: number;
   pollController: AbortController | null;
   resyncDetailsAfterRound: boolean;
   detailSeenForGeneration: boolean;
@@ -264,6 +265,7 @@ export function createTaskRuntime(): TaskRuntime {
     generation: 0,
     pollTimer: null,
     pollInFlight: false,
+    pollStartedAt: 0,
     pollController: null,
     resyncDetailsAfterRound: false,
     detailSeenForGeneration: false,
@@ -303,6 +305,9 @@ export function abortAllActionControllers(runtime: TaskRuntime): void {
   }
 }
 
+const POLL_REQUEST_TIMEOUT_MS = 9000;
+const STALE_INFLIGHT_RESUME_MS = 3000;
+
 export function createPollingEngine({ runtime, get, patchState }: PollingEngineDeps): PollingEngine {
   const detachEnvironmentListeners = () => {
     if (!runtime.listenersAttached) return;
@@ -312,6 +317,7 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pageshow', handlePageShow);
     }
   };
 
@@ -323,6 +329,7 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnline);
+      window.addEventListener('pageshow', handlePageShow);
     }
   };
 
@@ -331,6 +338,7 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     abortController(runtime.pollController);
     runtime.pollController = null;
     runtime.pollInFlight = false;
+    runtime.pollStartedAt = 0;
     runtime.resyncDetailsAfterRound = false;
     if (!keepListeners) {
       detachEnvironmentListeners();
@@ -409,6 +417,7 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     const controller = new AbortController();
     runtime.pollController = controller;
     runtime.pollInFlight = true;
+    runtime.pollStartedAt = Date.now();
     runtime.resyncDetailsAfterRound = false;
 
     const { signal } = controller;
@@ -419,7 +428,10 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     let triggerAutoRecover = false;
 
     try {
-      const statusBody = responseBody<TaskData>(await api.get<ApiResponseEnvelope<TaskData>>(taskPath, { signal }));
+      const statusBody = responseBody<TaskData>(await api.get<ApiResponseEnvelope<TaskData>>(taskPath, {
+        signal,
+        timeout: POLL_REQUEST_TIMEOUT_MS,
+      }));
       if (signal.aborted || generation !== runtime.generation) return;
       const statusData: TaskData = statusBody.data || {};
       const nextStatus = statusData.status ?? null;
@@ -482,9 +494,13 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
         runtime.resyncDetailsAfterRound = false;
         const cursorBefore = get().logCursor;
         const results = await Promise.allSettled([
-          api.get<ApiResponseEnvelope<TaskDetails>>(`${taskPath}/details`, { signal }).then(responseBody),
+          api.get<ApiResponseEnvelope<TaskDetails>>(`${taskPath}/details`, {
+            signal,
+            timeout: POLL_REQUEST_TIMEOUT_MS,
+          }).then(responseBody),
           api.get<ApiResponseEnvelope<TaskLogEntry[]>>(`/logs/${encodeURIComponent(taskId)}`, {
             signal,
+            timeout: POLL_REQUEST_TIMEOUT_MS,
             params: { after: cursorBefore },
           }).then(responseBody),
         ]);
@@ -610,9 +626,8 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     } finally {
       if (runtime.pollController === controller) {
         runtime.pollController = null;
-      }
-      if (generation === runtime.generation) {
         runtime.pollInFlight = false;
+        runtime.pollStartedAt = 0;
       }
     }
 
@@ -640,29 +655,52 @@ export function createPollingEngine({ runtime, get, patchState }: PollingEngineD
     }
   };
 
+  function resumeFreshPollIfNeeded(resetRetry = false) {
+    const gen = runtime.generation;
+    const state = get();
+    if (!needsPolling(state)) return;
+
+    if (runtime.pollInFlight) {
+      const elapsed = runtime.pollStartedAt > 0 ? Date.now() - runtime.pollStartedAt : 0;
+      if (elapsed < STALE_INFLIGHT_RESUME_MS) return;
+      // Abort stale pre-sleep / pre-network-switch request so foreground catches up immediately.
+      abortController(runtime.pollController);
+      runtime.pollController = null;
+      runtime.pollInFlight = false;
+      runtime.pollStartedAt = 0;
+    }
+
+    clearPollTimer(runtime);
+    if (resetRetry) {
+      patchState({ retryAttempt: 0 });
+    }
+    void runPollRound(gen);
+  }
+
   function handleVisibilityChange() {
     const gen = runtime.generation;
     const state = get();
-    if (runtime.pollInFlight || !needsPolling(state)) return;
-    if (runtime.pollTimer === null) return;
+    if (!needsPolling(state)) return;
 
-    clearPollTimer(runtime);
     if (!isDocumentHidden()) {
-      // Returning to foreground: catch up immediately instead of waiting out 15s.
-      void runPollRound(gen);
-    } else {
+      resumeFreshPollIfNeeded(false);
+    } else if (!runtime.pollInFlight && runtime.pollTimer !== null) {
+      clearPollTimer(runtime);
       scheduleNextPoll(gen);
     }
   }
 
   function handleOnline() {
-    const gen = runtime.generation;
     const state = get();
-    if (runtime.pollInFlight || !needsPolling(state)) return;
-    if (state.isOfflineRetrying || runtime.pollTimer !== null) {
-      clearPollTimer(runtime);
-      patchState({ retryAttempt: 0 });
-      void runPollRound(gen);
+    if (!needsPolling(state)) return;
+    if (state.isOfflineRetrying || runtime.pollTimer !== null || runtime.pollInFlight) {
+      resumeFreshPollIfNeeded(true);
+    }
+  }
+
+  function handlePageShow() {
+    if (!isDocumentHidden()) {
+      resumeFreshPollIfNeeded(false);
     }
   }
 

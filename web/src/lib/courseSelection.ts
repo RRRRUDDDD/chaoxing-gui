@@ -1,3 +1,5 @@
+import { getCapabilitiesSnapshot } from './capabilities';
+
 export interface TikuWrapper {
   name?: string;
   url?: string;
@@ -71,13 +73,17 @@ export interface RestoredCourseSelection {
   saved: boolean;
 }
 
+function defaultNotificationProvider(): string {
+  return getCapabilitiesSnapshot().capabilities.windows_toast ? 'Windows' : '';
+}
+
 export function defaultSettings(): StudySettings {
   return {
     speed: 1.0,
     jobs: 1,
     notopen_action: 'retry',
     tiku_config: {},
-    notification_config: { provider: 'Windows' },
+    notification_config: { provider: defaultNotificationProvider() },
     ocr_config: {},
     shutdown_on_complete: false,
     include_homework: false,
@@ -97,7 +103,7 @@ export function restoreSettings(
     settings.tiku_config = tiku;
   }
   if (typeof settings.notification_config?.provider !== 'string') {
-    settings.notification_config = { ...settings.notification_config, provider: 'Windows' };
+    settings.notification_config = { ...settings.notification_config, provider: defaultNotificationProvider() };
   }
   if (!['retry', 'continue'].includes(settings.notopen_action)) settings.notopen_action = 'retry';
   settings.shutdown_on_complete = settings.shutdown_on_complete === true;

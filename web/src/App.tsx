@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { HashRouter, useNavigate } from 'react-router-dom';
 import { AppProviders } from './app/providers';
+import { LanAuthModal } from './components/LanAuthModal';
 import { createAppQueryClient } from './app/queryClient';
 import {
   APP_ROUTES,
@@ -9,6 +10,7 @@ import {
   initPreviewGuard,
   type LoginUserPayload,
 } from './app/router';
+import { fetchCapabilities } from './lib/capabilities';
 import { sessionStore, validTaskId } from './lib/sessionStore';
 import { useSessionStore } from './stores/useSessionStore';
 import { useTaskStore } from './stores/useTaskStore';
@@ -121,6 +123,10 @@ function App() {
   useEffect(() => {
     // Re-run preview guard on mount so React.StrictMode double-invocation keeps preview active.
     initPreviewGuard(initialSearch);
+    const isPreview = Boolean(new URLSearchParams(initialSearch).get('preview'));
+    if (!isPreview) {
+      void fetchCapabilities();
+    }
     return () => {
       useSessionStore.getState().clearSession();
       queryClient.clear();
@@ -130,6 +136,7 @@ function App() {
   return (
     <div className="App">
       <AppProviders queryClient={queryClient}>
+        <LanAuthModal />
         <HashRouter future={ROUTER_FUTURE_FLAGS}>
           <AppRouterContent queryClient={queryClient} initialSearch={initialSearch} />
         </HashRouter>
