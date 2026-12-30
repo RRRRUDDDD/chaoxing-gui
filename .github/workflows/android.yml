@@ -1,0 +1,215 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - "api/**"
+      - "app.py"
+      - "resource/**"
+      - "packaging/requirements-android.txt"
+      - "web/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - "api/**"
+      - "app.py"
+      - "resource/**"
+      - "packaging/requirements-android.txt"
+      - "web/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Android APK build variant (release falls back to debug if signing secrets are not set)
+        required: false
+        default: release
+        type: choice
+        options:
+          - debug
+          - release
+      abis:
+        description: Comma-separated Android ABIs to package
+        required: false
+        default: "arm64-v8a"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        timeout-minutes: 10
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web frontend bundle
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          test -f web/dist/index.html
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.11"
+
+      - name: Verify Python 3.11 and wheel tooling
+        run: |
+          python3 --version
+          python3 -m pip install --upgrade pip setuptools wheel
+          echo "BUILD_PYTHON=$(which python3)" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        timeout-minutes: 10
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        timeout-minutes: 10
+
+      - name: Resolve build configuration and optional release keystore
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_ABIS: ${{ inputs.abis }}
+          CHAOXING_KEYSTORE_BASE64: ${{ secrets.CHAOXING_KEYSTORE_BASE64 }}
+          CHAOXING_KEYSTORE_PASSWORD: ${{ secrets.CHAOXING_KEYSTORE_PASSWORD }}
+          CHAOXING_KEY_ALIAS: ${{ secrets.CHAOXING_KEY_ALIAS }}
+          CHAOXING_KEY_PASSWORD: ${{ secrets.CHAOXING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          app_version="$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          text = Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'(?m)^\s*version\s*=\s*"([^"]+)"\s*$', text)
+          print(m.group(1).strip() if m else "1.6.0")
+          PY
+          )"
+          echo "APP_VERSION=${app_version}" >> "$GITHUB_ENV"
+
+          target_abis="${INPUT_ABIS:-arm64-v8a}"
+          echo "TARGET_ABIS=${target_abis}" >> "$GITHUB_ENV"
+
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            requested_type="debug"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            requested_type="${INPUT_BUILD_TYPE:-release}"
+          else
+            requested_type="release"
+          fi
+
+          if [[ "${requested_type}" == "release" ]]; then
+            if [[ -n "${CHAOXING_KEYSTORE_BASE64:-}" \
+               && -n "${CHAOXING_KEYSTORE_PASSWORD:-}" \
+               && -n "${CHAOXING_KEY_ALIAS:-}" \
+               && -n "${CHAOXING_KEY_PASSWORD:-}" ]]; then
+              keystore_path="${RUNNER_TEMP}/chaoxing-android-release.jks"
+              printf '%s' "${CHAOXING_KEYSTORE_BASE64}" | base64 --decode > "${keystore_path}"
+              chmod 600 "${keystore_path}"
+              echo "CHAOXING_KEYSTORE_PATH=${keystore_path}" >> "$GITHUB_ENV"
+              echo "EFFECTIVE_BUILD_TYPE=release" >> "$GITHUB_ENV"
+              echo "GRADLE_TASK=:app:assembleRelease" >> "$GITHUB_ENV"
+            else
+              echo "::warning::Release signing secrets (CHAOXING_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD) are not fully configured; falling back to debug APK."
+              echo "EFFECTIVE_BUILD_TYPE=debug" >> "$GITHUB_ENV"
+              echo "GRADLE_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "EFFECTIVE_BUILD_TYPE=debug" >> "$GITHUB_ENV"
+            echo "GRADLE_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Android APK
+        working-directory: android
+        env:
+          CHAOXING_KEYSTORE_PASSWORD: ${{ secrets.CHAOXING_KEYSTORE_PASSWORD }}
+          CHAOXING_KEY_ALIAS: ${{ secrets.CHAOXING_KEY_ALIAS }}
+          CHAOXING_KEY_PASSWORD: ${{ secrets.CHAOXING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew "${GRADLE_TASK}" \
+            --no-daemon \
+            --stacktrace \
+            -PchaoxingBuildPython="${BUILD_PYTHON}" \
+            -PchaoxingAbis="${TARGET_ABIS}" \
+            -PversionCode="${{ github.run_number }}"
+
+      - name: Remove temporary release keystore
+        if: always()
+        run: |
+          if [[ -n "${CHAOXING_KEYSTORE_PATH:-}" && -f "${CHAOXING_KEYSTORE_PATH}" ]]; then
+            rm -f "${CHAOXING_KEYSTORE_PATH}"
+          fi
+
+      - name: Package APK and generate SHA-256 checksum
+        run: |
+          set -euo pipefail
+          apk_dir="android/app/build/outputs/apk/${EFFECTIVE_BUILD_TYPE}"
+          mapfile -t apks < <(find "${apk_dir}" -maxdepth 2 -type f -name "*.apk" | sort)
+          if [[ "${#apks[@]}" -eq 0 ]]; then
+            echo "No APK found under ${apk_dir}" >&2
+            exit 1
+          fi
+
+          out_dir="release/android"
+          mkdir -p "${out_dir}"
+
+          abi_slug="${TARGET_ABIS//,/-}"
+          abi_slug="${abi_slug// /}"
+
+          if [[ "${#apks[@]}" -eq 1 ]]; then
+            dest_name="chaoxing-gui-${APP_VERSION}-android-${abi_slug}-${EFFECTIVE_BUILD_TYPE}.apk"
+            cp "${apks[0]}" "${out_dir}/${dest_name}"
+            (cd "${out_dir}" && sha256sum "${dest_name}" > "${dest_name}.sha256")
+          else
+            for apk in "${apks[@]}"; do
+              base_name="$(basename "${apk}")"
+              cp "${apk}" "${out_dir}/${base_name}"
+              (cd "${out_dir}" && sha256sum "${base_name}" > "${base_name}.sha256")
+            done
+          fi
+
+          ls -lh "${out_dir}"
+          cat "${out_dir}"/*.sha256
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaoxing-gui-${{ env.APP_VERSION }}-android-${{ env.EFFECTIVE_BUILD_TYPE }}
+          path: release/android/
+          if-no-files-found: error
