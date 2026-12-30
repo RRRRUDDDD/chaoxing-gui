@@ -14,9 +14,9 @@ const VARIANT_CLASSES: Record<CopyButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<CopyButtonSize, string> = {
-  xs: 'h-7 px-2 text-xs gap-1',
-  sm: 'h-8 px-2.5 text-xs gap-1.5',
-  md: 'h-9 px-3.5 text-[13px] gap-1.5',
+  xs: 'h-7 px-2 text-xs gap-1 [@media(pointer:coarse)]:min-h-[38px]',
+  sm: 'h-8 px-2.5 text-xs gap-1.5 [@media(pointer:coarse)]:min-h-[40px]',
+  md: 'h-9 px-3.5 text-[13px] gap-1.5 [@media(pointer:coarse)]:min-h-[42px]',
 };
 
 export interface CopyButtonProps
@@ -106,7 +106,7 @@ const CopyButton = React.forwardRef<HTMLButtonElement, CopyButtonProps>(
               value={fallbackText}
               aria-label="请手动复制以下内容"
               onFocus={(e) => e.target.select()}
-              className="selectable-content w-28 bg-transparent font-mono text-xs text-on-surface focus:outline-none"
+              className="selectable-content w-28 bg-transparent font-mono text-base text-on-surface focus:outline-none [@media(pointer:fine)]:text-xs"
             />
             <button
               type="button"

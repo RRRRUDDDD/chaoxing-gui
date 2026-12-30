@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { Toaster, toast } from 'sonner';
 import { TooltipProvider } from '../components/ui/Tooltip';
+import { useWindowSizeClass } from '../hooks/useMediaQuery';
 import { createAppQueryClient } from './queryClient';
 
 export interface AppProvidersProps {
@@ -14,7 +15,8 @@ export interface AppProvidersProps {
  * Application root providers aggregating:
  * - TanStack Query (`QueryClientProvider`)
  * - Radix Tooltip (`TooltipProvider`)
- * - MD3 Snackbar-styled Sonner `Toaster` (`z-[75]`)
+ * - MD3 Snackbar-styled Sonner `Toaster` (`z-[75]`), pinned at `top-center` on compact mobile
+ *   so toasts never cover bottom navigation or Home Bar.
  */
 export function AppProviders({
   children,
@@ -23,13 +25,16 @@ export function AppProviders({
 }: AppProvidersProps) {
   const [fallbackQueryClient] = useState(() => createAppQueryClient());
   const activeQueryClient = queryClient ?? fallbackQueryClient;
+  const sizeClass = useWindowSizeClass();
+  const isCompact = sizeClass === 'compact';
 
   return (
     <QueryClientProvider client={activeQueryClient}>
       <TooltipProvider delayDuration={tooltipDelayDuration}>
         {children}
         <Toaster
-          position="bottom-center"
+          position={isCompact ? 'top-center' : 'bottom-center'}
+          offset={isCompact ? 'calc(env(safe-area-inset-top, 0px) + 12px)' : 16}
           closeButton={false}
           richColors={false}
           className="z-[75]"

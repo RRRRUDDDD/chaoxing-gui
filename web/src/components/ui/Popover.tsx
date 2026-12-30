@@ -20,7 +20,7 @@ const PopoverContent = React.forwardRef<
       sideOffset={sideOffset}
       avoidCollisions={avoidCollisions}
       className={cn(
-        'z-50 w-72 rounded-[16px] bg-surface-container-high p-4 text-on-surface shadow-md-2 outline-none',
+        'z-[68] max-h-[var(--radix-popover-content-available-height,75dvh)] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-[16px] bg-surface-container-high p-4 text-on-surface shadow-md-2 outline-none',
         'data-[state=open]:animate-in data-[state=closed]:animate-out',
         'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
         'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',

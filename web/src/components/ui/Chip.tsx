@@ -30,7 +30,7 @@ const FilterChip = React.forwardRef<HTMLButtonElement, FilterChipProps>(
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'md-state-layer inline-flex h-8 select-none items-center justify-center gap-1.5 rounded-[8px] px-3 text-[13px] font-medium leading-none',
+        'md-state-layer inline-flex h-8 select-none items-center justify-center gap-1.5 rounded-[8px] px-3 text-[13px] font-medium leading-none [@media(pointer:coarse)]:min-h-[40px]',
         'transition-[background-color,color,border-color,padding] duration-150 ease-md-emphasized',
         'disabled:pointer-events-none disabled:opacity-38',
         selected

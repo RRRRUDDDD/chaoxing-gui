@@ -17,7 +17,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
       <textarea
         ref={ref}
         className={cn(
-          'selectable-content flex w-full rounded-[8px] border border-outline bg-app-canvas px-3.5 py-2.5 text-base text-on-surface sm:text-sm',
+          'selectable-content flex w-full rounded-[8px] border border-outline bg-app-canvas px-3.5 py-2.5 text-base text-on-surface [@media(pointer:fine)]:text-sm',
           'placeholder:text-on-surface-variant/70',
           'transition-[border-color,box-shadow] duration-150 ease-md-emphasized',
           'hover:border-on-surface/70',

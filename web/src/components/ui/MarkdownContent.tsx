@@ -61,7 +61,7 @@ function renderInline(
       parts.push(
         <code
           key={key++}
-          className="rounded-[4px] bg-surface-container-high px-1.5 py-0.5 font-mono text-[0.88em] text-on-primary-container"
+          className="break-words [overflow-wrap:anywhere] rounded-[4px] bg-surface-container-high px-1.5 py-0.5 font-mono text-[0.88em] text-on-primary-container"
         >
           {token.slice(1, -1)}
         </code>,
@@ -75,7 +75,7 @@ function renderInline(
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
+            className="break-words [overflow-wrap:anywhere] text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
           >
             {renderInline(linkMatch[1], { allowLinks: false })}
           </a>,
@@ -176,7 +176,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   const rootSize = compact ? 'space-y-1.5 text-xs' : 'space-y-2 text-[14.5px]';
 
   return (
-    <div className={cn('select-text selectable-content leading-relaxed text-on-surface-variant', rootSize, className)}>
+    <div className={cn('min-w-0 max-w-full break-words [overflow-wrap:anywhere] select-text selectable-content leading-relaxed text-on-surface-variant', rootSize, className)}>
       {segments.map((seg, sIdx) => {
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const inner = seg.slice(3, -3).replace(/\r\n/g, '\n');

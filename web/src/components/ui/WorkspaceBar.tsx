@@ -38,7 +38,7 @@ export const WorkspacePillTrack = React.forwardRef<HTMLDivElement, WorkspacePill
     <div
       ref={ref}
       className={cn(
-        'inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-container-low p-1',
+        'no-scrollbar inline-flex max-w-full shrink-0 items-center gap-0.5 overflow-x-auto rounded-full bg-surface-container-low p-1',
         className,
       )}
       {...props}
@@ -54,7 +54,7 @@ WorkspacePillTrack.displayName = 'WorkspacePillTrack';
  */
 export function workspacePillTabClass(active: boolean, extra?: string): string {
   return cn(
-    'md-state-layer inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px]',
+    'md-state-layer inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] [@media(pointer:coarse)]:min-h-[40px]',
     'transition-colors duration-150 ease-md-emphasized',
     active
       ? 'bg-secondary-container font-semibold text-on-secondary-container'

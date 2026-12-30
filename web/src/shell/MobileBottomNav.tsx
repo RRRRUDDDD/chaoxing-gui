@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { MOBILE_NAV_TABS, matchesRoutePrefixes } from './navConfig';
-import { useTaskStore } from '../stores/useTaskStore';
+import { selectCaptchaPrompt, useTaskStore } from '../stores/useTaskStore';
 import { useUiStore } from '../stores/useUiStore';
+import { useCapabilities } from '../lib/capabilities';
 import { cn } from '../lib/utils';
 import type { ShellBadges } from './AppShell';
 
@@ -31,8 +32,11 @@ export function MobileBottomNav({
 
   const isRunning = useTaskStore((s) => s.isRunning);
   const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
+  const pendingCaptcha = useTaskStore(selectCaptchaPrompt);
   const pendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
-  const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const rawScheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const { capabilities } = useCapabilities();
+  const scheduledShutdown = capabilities.shutdown && rawScheduledShutdown;
   const settingsDirtyCount = useUiStore((s) => s.settingsDirtyCount);
 
   const lastCompanionRouteRef = useRef('/companion/query');
@@ -51,7 +55,7 @@ export function MobileBottomNav({
     }
   }, [pathname]);
 
-  const monitorDotTone = scheduledShutdown || pendingFaceVerify
+  const monitorDotTone = scheduledShutdown || pendingFaceVerify || pendingCaptcha
     ? 'bg-error'
     : pendingQuizReview
       ? 'bg-[var(--md-sys-color-warning)]'

@@ -13,7 +13,7 @@ const Select = React.forwardRef<HTMLSelectElement, SelectProps>(({ className, ..
   <select
     ref={ref}
     className={cn(
-      'h-10 w-full cursor-pointer rounded-[8px] border border-outline bg-app-canvas px-3 py-0 text-base leading-[2.375rem] text-on-surface sm:text-sm',
+      'h-10 w-full cursor-pointer rounded-[8px] border border-outline bg-app-canvas px-3 py-0 text-base leading-[2.375rem] text-on-surface [@media(pointer:fine)]:text-sm',
       'transition-[border-color,box-shadow] duration-150 ease-md-emphasized',
       'hover:border-on-surface/70',
       'focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20',
@@ -39,7 +39,7 @@ const RadixSelectTrigger = React.forwardRef<
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
-      'md-state-layer flex h-10 w-full items-center justify-between gap-2 rounded-[8px] border border-outline bg-app-canvas px-3.5 text-base text-on-surface sm:text-sm',
+      'md-state-layer flex h-10 w-full items-center justify-between gap-2 rounded-[8px] border border-outline bg-app-canvas px-3.5 text-base text-on-surface [@media(pointer:fine)]:text-sm',
       'placeholder:text-on-surface-variant/70',
       'transition-[border-color,box-shadow] duration-150 ease-md-emphasized',
       'hover:border-on-surface/70',
@@ -95,7 +95,7 @@ const RadixSelectContent = React.forwardRef<
       ref={ref}
       position={position}
       className={cn(
-        'relative z-50 max-h-80 min-w-[8rem] overflow-hidden rounded-[12px] bg-surface-container-high text-on-surface shadow-md-2',
+        'relative z-[68] max-h-[var(--radix-select-content-available-height,20rem)] max-w-[calc(100vw-1rem)] min-w-[8rem] overflow-hidden rounded-[12px] bg-surface-container-high text-on-surface shadow-md-2',
         'data-[state=open]:animate-in data-[state=closed]:animate-out',
         'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
         'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',

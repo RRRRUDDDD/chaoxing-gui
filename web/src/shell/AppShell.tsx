@@ -1,5 +1,5 @@
 import type React from 'react';
-import { Fragment, Suspense, lazy, useState } from 'react';
+import { Fragment, Suspense, lazy, useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeftClose } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/Tooltip';
@@ -9,7 +9,7 @@ import { ResponsiveSheet } from '../components/ui/ResponsiveSheet';
 import { Skeleton, SkeletonCard } from '../components/ui/Skeleton';
 import { useMediaQuery, useWindowSizeClass } from '../hooks/useMediaQuery';
 import { useVisualViewport } from '../hooks/useVisualViewport';
-import { useTaskStore } from '../stores/useTaskStore';
+import { selectCaptchaPrompt, useTaskStore } from '../stores/useTaskStore';
 import { useUiStore } from '../stores/useUiStore';
 import { TopUtilityBar } from './TopUtilityBar';
 import { MobileBottomNav } from './MobileBottomNav';
@@ -27,6 +27,7 @@ import {
   isCompanionChatRoute,
   matchesRoutePrefixes,
 } from './navConfig';
+import { useCapabilities } from '../lib/capabilities';
 import { cn } from '../lib/utils';
 
 const XL_DESKTOP_QUERY = '(min-width: 1440px)';
@@ -160,7 +161,7 @@ function ExpandedDrawerNav({
       data-nav-mode="drawer"
       aria-label="主导航侧栏"
       className={cn(
-        'flex w-64 shrink-0 flex-col justify-between bg-surface-container px-3 pb-3 pt-1 text-on-surface',
+        'flex w-64 shrink-0 flex-col justify-between bg-surface-container px-3 pb-3 pt-1 pl-safe pb-safe text-on-surface',
         className,
       )}
     >
@@ -240,7 +241,7 @@ function NavigationRail({
       data-nav-mode="rail"
       aria-label="主导航栏"
       className={cn(
-        'flex w-20 shrink-0 flex-col items-center bg-surface-container pb-3 pt-1 text-on-surface',
+        'flex w-20 shrink-0 flex-col items-center bg-surface-container pb-3 pt-1 pl-safe pb-safe text-on-surface',
         className,
       )}
     >
@@ -349,22 +350,49 @@ export function AppShell({
   const closeCopilot = useUiStore((s) => s.closeCopilot);
   const settingsDirtyCount = useUiStore((s) => s.settingsDirtyCount);
 
+  const taskId = useTaskStore((s) => s.taskId);
   const isRunning = useTaskStore((s) => s.isRunning);
   const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
+  const pendingCaptcha = useTaskStore(selectCaptchaPrompt);
   const pendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
-  const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const rawScheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const { capabilities } = useCapabilities();
+  const scheduledShutdown = capabilities.shutdown && rawScheduledShutdown;
 
   const pathname = location.pathname || '/courses';
   const routeMeta = getRouteMeta(pathname);
   const suppressCopilot = isCompanionChatRoute(pathname);
 
   const isCompact = sizeClass === 'compact';
+  const isMedium = sizeClass === 'medium';
   const isLarge = sizeClass === 'large';
   const isDesktopLocked = sizeClass === 'large' || sizeClass === 'expanded';
-  const isFullHeightMobile = isCompact && routeMeta.fullHeightMobile;
+  const isFullHeightMobile = (isCompact || isMedium) && routeMeta.fullHeightMobile;
   const shouldLockHeight = isDesktopLocked || isFullHeightMobile;
 
-  useVisualViewport({ enabled: isFullHeightMobile });
+  const { isKeyboardOpen } = useVisualViewport({ enabled: isCompact || isMedium });
+
+  const isMonitorRoute = pathname === '/monitor' || pathname.startsWith('/monitor/');
+  const isCoursesRoute = pathname === '/courses' || pathname.startsWith('/courses/');
+  const hasInterrupt = scheduledShutdown
+    || Boolean(pendingFaceVerify)
+    || Boolean(pendingCaptcha)
+    || Boolean(pendingQuizReview);
+  const showMobileChrome = isCompact && !hideBottomNav && !isKeyboardOpen;
+  const mobilePillVisible = showMobileChrome
+    && Boolean(taskId)
+    && (isRunning || hasInterrupt)
+    && !isMonitorRoute
+    && !(isCoursesRoute && (isRunning || hasInterrupt));
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const root = document.documentElement;
+    root.style.setProperty('--app-floating-pill-offset', mobilePillVisible ? '56px' : '0px');
+    return () => {
+      root.style.setProperty('--app-floating-pill-offset', '0px');
+    };
+  }, [mobilePillVisible]);
 
   const resolvedCopilotSlot = copilotSlot === undefined
     ? ({ docked, close }: CopilotSlotRenderArgs) => (
@@ -406,6 +434,7 @@ export function AppShell({
       data-testid="app-shell"
       data-size-class={sizeClass}
       data-height-locked={shouldLockHeight ? 'true' : 'false'}
+      data-keyboard-open={isKeyboardOpen ? 'true' : 'false'}
       style={isFullHeightMobile ? { height: 'var(--vkb-viewport-height, 100dvh)' } : undefined}
       className={cn(
         'flex w-full flex-col bg-surface-container text-on-surface',
@@ -452,16 +481,16 @@ export function AppShell({
         <div
           className={cn(
             'flex min-w-0 flex-1 flex-col',
-            !isCompact && 'pb-3 pr-3',
-            isCompact && !hideBottomNav && (
+            !isCompact && 'pb-3 pr-3 pr-safe',
+            showMobileChrome && (
               isFullHeightMobile
-                ? 'pb-[calc(var(--app-mobile-nav-height,76px)+8px+env(safe-area-inset-bottom,0px))]'
-                : 'pb-[calc(var(--app-mobile-nav-height,76px)+env(safe-area-inset-bottom,0px)+12px)]'
+                ? 'pb-[calc(var(--app-bottom-dock-offset,76px)+8px)]'
+                : 'pb-[calc(var(--app-bottom-dock-offset,76px)+12px)]'
             ),
             shouldLockHeight && 'min-h-0 overflow-hidden',
           )}
         >
-          <AndroidBatteryBanner />
+          {!isFullHeightMobile && <AndroidBatteryBanner />}
           <main
             data-testid="app-main-canvas"
             className={cn(
@@ -495,8 +524,8 @@ export function AppShell({
         )}
       </div>
 
-      {/* Compact (<600px) Mobile Bottom Navigation & Floating Task Pill */}
-      {isCompact && !hideBottomNav && (
+      {/* Compact (<600px) Mobile Bottom Navigation & Floating Task Pill (hidden while soft keyboard is open) */}
+      {showMobileChrome && (
         <>
           <FloatingTaskPill placement="mobile-floating" isCompact />
           <MobileBottomNav badges={badges} />
@@ -535,8 +564,8 @@ export function AppShell({
           showCloseButton={false}
           desktopVariant="side"
           desktopSize="md"
-          snapPoints={[0.65, 0.95]}
-          zIndexClass={pendingQuizReview ? 'z-[52]' : 'z-40'}
+          zIndexClass="z-[52]"
+          contentClassName="h-[var(--vkb-viewport-height,95dvh)] max-h-[var(--vkb-viewport-height,95dvh)] bg-app-canvas md:h-auto md:max-h-[calc(100dvh-1.5rem)]"
           bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
         >
           <div data-testid="copilot-overlay-slot" className="flex h-full min-h-0 flex-1 flex-col">

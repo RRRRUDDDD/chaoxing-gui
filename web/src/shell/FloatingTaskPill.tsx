@@ -5,13 +5,16 @@ import {
   Loader2,
   Power,
   ScanFace,
+  ShieldAlert,
   type LucideIcon,
 } from 'lucide-react';
 import {
   useTaskStore,
+  selectCaptchaPrompt,
   selectShutdownInfo,
 } from '../stores/useTaskStore';
 import { ShutdownCountdown } from '../components/ShutdownBanner';
+import { useCapabilities } from '../lib/capabilities';
 import { cn } from '../lib/utils';
 
 export type FloatingTaskPillPlacement = 'topbar' | 'mobile-floating';
@@ -62,16 +65,23 @@ export function FloatingTaskPill({
   const isRunning = useTaskStore((s) => s.isRunning);
   const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
   const pendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
-  const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const pendingCaptcha = useTaskStore(selectCaptchaPrompt);
+  const rawScheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
+  const { capabilities } = useCapabilities();
+  const scheduledShutdown = capabilities.shutdown && rawScheduledShutdown;
   const shutdownInfo = useTaskStore(selectShutdownInfo);
   const lastActiveCourse = useTaskStore((s) => s.lastActiveCourse);
   const restoreFaceVerify = useTaskStore((s) => s.restoreFaceVerify);
   const restoreQuizReview = useTaskStore((s) => s.restoreQuizReview);
+  const restoreCaptcha = useTaskStore((s) => s.restoreCaptcha);
 
   const pathname = location.pathname || '';
   const isMonitorRoute = pathname === '/monitor' || pathname.startsWith('/monitor/');
   const isCoursesRoute = pathname === '/courses' || pathname.startsWith('/courses/');
-  const hasInterrupt = scheduledShutdown || Boolean(pendingFaceVerify) || Boolean(pendingQuizReview);
+  const hasInterrupt = scheduledShutdown
+    || Boolean(pendingFaceVerify)
+    || Boolean(pendingCaptcha)
+    || Boolean(pendingQuizReview);
 
   if (!taskId || (!isRunning && !hasInterrupt)) {
     return null;
@@ -81,9 +91,9 @@ export function FloatingTaskPill({
     return null;
   }
 
-  // Mobile `/courses` single-slot fusion rule: hide floating pill when task is running
+  // Mobile `/courses` single-slot fusion rule: hide floating pill when task is running or an interrupt is active
   // so bottom area stays strictly within 1 action/status slot + 1 BottomNav.
-  if ((placement === 'mobile-floating' || isCompact) && isCoursesRoute && isRunning) {
+  if ((placement === 'mobile-floating' || isCompact) && isCoursesRoute && (isRunning || hasInterrupt)) {
     return null;
   }
 
@@ -102,6 +112,10 @@ export function FloatingTaskPill({
   let stateKind = 'running';
 
   const handleClick = () => {
+    if (pendingCaptcha) {
+      restoreCaptcha();
+      return;
+    }
     if (pendingFaceVerify) {
       restoreFaceVerify();
       return;
@@ -121,6 +135,14 @@ export function FloatingTaskPill({
     primaryLabel = '自动关机已排程';
     secondaryLabel = null;
     ariaLabel = '查看或取消自动关机倒计时';
+  } else if (pendingCaptcha) {
+    stateKind = 'captcha';
+    toneClasses = 'bg-error-container text-on-error-container';
+    Icon = ShieldAlert;
+    iconClassName = 'h-4 w-4 shrink-0';
+    primaryLabel = '验证码待输入';
+    secondaryLabel = '点击处理';
+    ariaLabel = '打开图片验证码弹窗';
   } else if (pendingFaceVerify) {
     stateKind = 'face-verify';
     toneClasses = 'bg-error-container text-on-error-container';

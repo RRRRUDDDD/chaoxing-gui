@@ -24,6 +24,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../components/ui/DropdownMenu';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useTheme } from '../lib/themeContext';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useUiStore } from '../stores/useUiStore';
@@ -84,8 +85,9 @@ export function TopUtilityBar({
 
   const isCompact = sizeClass === 'compact';
   const isLarge = sizeClass === 'large';
+  const isCoarsePointer = useMediaQuery('(pointer: coarse)', false);
   const routeMeta = getRouteMeta(location.pathname);
-  const resolvedTitle = pageTitle || routeMeta.title;
+  const resolvedTitle = pageTitle || (isCompact ? routeMeta.shortTitle : routeMeta.title);
   const inFullChatRoute = isCompanionChatRoute(location.pathname);
 
   const displayName = userInfo?.display_name || userInfo?.username || '学习通账号';
@@ -119,10 +121,10 @@ export function TopUtilityBar({
     <header
       data-testid="top-utility-bar"
       className={cn(
-        'z-20 flex shrink-0 items-center justify-between gap-2 bg-surface-container text-on-surface',
+        'z-20 flex shrink-0 items-center justify-between gap-2 bg-surface-container text-on-surface pl-safe pr-safe',
         isCompact
           ? 'min-h-[56px] px-3 pb-1 pt-[calc(env(safe-area-inset-top,0px)+4px)]'
-          : 'h-14 px-4 [@media(max-height:680px)]:h-[52px]',
+          : 'min-h-[56px] px-4 pt-safe [@media(max-height:680px)]:min-h-[52px]',
         className,
       )}
     >
@@ -176,7 +178,7 @@ export function TopUtilityBar({
           >
             <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="hidden md:inline">搜索命令或跳转…</span>
-            <kbd className="kbd-chip hidden sm:inline-flex">Ctrl+K</kbd>
+            <kbd className="kbd-chip hidden [@media(pointer:fine)]:sm:inline-flex">Ctrl+K</kbd>
           </button>
         )}
 
@@ -212,13 +214,13 @@ export function TopUtilityBar({
         </button>
 
         {/* Theme Menu */}
-        <DropdownMenu modal={false}>
+        <DropdownMenu modal={isCoarsePointer}>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               aria-label="切换外观主题"
               title="切换外观主题"
-              className="md-state-layer inline-flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
+              className="md-state-layer md-touch-target inline-flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
             >
               <ThemeIcon className="h-4.5 w-4.5" aria-hidden="true" />
             </button>
@@ -241,13 +243,13 @@ export function TopUtilityBar({
         </DropdownMenu>
 
         {/* Account Menu */}
-        <DropdownMenu modal={false}>
+        <DropdownMenu modal={isCoarsePointer}>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               disabled={isLoggingOut}
               aria-label="账号菜单"
-              className="md-state-layer inline-flex h-9 items-center gap-2 rounded-full bg-surface-container-high pl-1.5 pr-2.5 text-[13px] font-medium text-on-surface disabled:pointer-events-none disabled:opacity-50"
+              className="md-state-layer md-touch-target inline-flex h-9 items-center gap-2 rounded-full bg-surface-container-high pl-1.5 pr-2.5 text-[13px] font-medium text-on-surface disabled:pointer-events-none disabled:opacity-50"
             >
               <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary-container text-xs font-semibold text-on-primary-container">
                 {avatarChar}

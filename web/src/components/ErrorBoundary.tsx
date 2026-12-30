@@ -82,7 +82,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
     }
 
     return (
-      <main className="flex min-h-screen items-center justify-center bg-surface-container px-[clamp(1rem,4vw,4rem)] py-12">
+      <main className="flex min-h-dvh items-center justify-center bg-surface-container px-[clamp(1rem,4vw,4rem)] py-12 pt-safe pb-safe">
         {card}
       </main>
     );

@@ -95,7 +95,7 @@ function SegmentedButtonInner<T extends string | number = string>(
       role={multiple ? 'group' : 'radiogroup'}
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex overflow-hidden rounded-full border border-outline bg-transparent divide-x divide-outline',
+        'no-scrollbar inline-flex max-w-full overflow-x-auto rounded-full border border-outline bg-transparent divide-x divide-outline',
         fullWidth && 'flex w-full',
         className,
       )}
@@ -118,8 +118,10 @@ function SegmentedButtonInner<T extends string | number = string>(
               'md-state-layer inline-flex select-none items-center justify-center gap-1.5 font-medium leading-none',
               'transition-[background-color,color] duration-150 ease-md-emphasized',
               'disabled:pointer-events-none disabled:opacity-38',
-              fullWidth ? 'flex-1' : 'shrink-0',
-              size === 'sm' ? 'h-8 px-3 text-xs' : 'h-10 px-4 text-[13px]',
+              fullWidth ? 'min-w-fit flex-1' : 'shrink-0',
+              size === 'sm'
+                ? 'h-8 px-3 text-xs [@media(pointer:coarse)]:min-h-[40px]'
+                : 'h-10 px-4 text-[13px] [@media(pointer:coarse)]:min-h-[42px]',
               selected
                 ? 'bg-secondary-container text-on-secondary-container'
                 : 'bg-transparent text-on-surface-variant hover:text-on-surface',

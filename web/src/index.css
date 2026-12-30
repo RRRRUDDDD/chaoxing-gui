@@ -232,12 +232,24 @@
     @apply border-outline-variant;
   }
 
+  :root {
+    --app-mobile-nav-height: 76px;
+    --app-floating-pill-offset: 0px;
+    --app-bottom-dock-offset: calc(
+      var(--app-mobile-nav-height, 76px) + env(safe-area-inset-bottom, 0px) + var(--app-floating-pill-offset, 0px)
+    );
+  }
+
+  html[data-keyboard-open="true"] {
+    --app-bottom-dock-offset: 0px;
+  }
+
   html {
     min-width: 320px;
     font-size: 16px;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    scroll-behavior: smooth;
+    overscroll-behavior-y: none;
     background-color: var(--md-sys-color-surface-container);
   }
 
@@ -245,7 +257,21 @@
     @apply bg-surface-container text-on-surface font-sans;
     min-width: 320px;
     min-height: 100vh;
+    min-height: 100dvh;
     overflow-x: clip;
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="switch"] {
+    touch-action: manipulation;
   }
 
   :root[data-theme="dark"] select option {
@@ -256,6 +282,14 @@
   #root,
   .App {
     min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  .App:has([data-height-locked="true"]) {
+    display: flex;
+    flex-direction: column;
+    height: var(--vkb-viewport-height, 100dvh);
+    min-height: 0;
   }
 
   @media (min-width: 840px) {
@@ -538,8 +572,10 @@
     pointer-events: none;
     transition: opacity 150ms var(--md-sys-motion-emphasized);
   }
-  .md-state-layer:hover:not(:disabled):not([aria-disabled="true"])::after {
-    opacity: 0.08;
+  @media (hover: hover) and (pointer: fine) {
+    .md-state-layer:hover:not(:disabled):not([aria-disabled="true"])::after {
+      opacity: 0.08;
+    }
   }
   .md-state-layer:focus-visible:not(:disabled):not([aria-disabled="true"]) {
     outline: 2px solid var(--md-sys-color-primary);
@@ -602,16 +638,23 @@
   }
 }
 
-/* Android WebView 原生紧凑移动端比例（不影响桌面 Tauri 与 PC 浏览器） */
+/* Android WebView 原生移动端比例：保持 16px 根字号不缩放 rem 触控热区 */
 html[data-android="true"] {
-  font-size: 13.5px;
-  --app-mobile-nav-height: 58px;
+  --app-mobile-nav-height: 64px;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
 html[data-android="true"] .page-shell {
   padding-inline: 12px;
+}
+
+/* 触屏粗指针最小可点击热区保障（不影响桌面鼠标密度） */
+@media (pointer: coarse) {
+  .md-touch-target {
+    min-width: 40px;
+    min-height: 40px;
+  }
 }
 
 /* Hidden panels retain React drafts but never participate in focus or layout. */

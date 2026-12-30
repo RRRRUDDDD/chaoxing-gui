@@ -28,7 +28,9 @@ const CountUp = ({ value = 0, duration = 800, className, suffix = '' }: CountUpP
       el.textContent = `${to}${suffix}`;
       return;
     }
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduced = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduced) {
       el.textContent = `${to}${suffix}`;
       return;

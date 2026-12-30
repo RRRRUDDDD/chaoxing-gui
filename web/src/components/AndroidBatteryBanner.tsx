@@ -8,12 +8,16 @@ import {
 } from '../lib/androidBridge';
 import Button from './ui/Button';
 
-const DISMISS_STORAGE_KEY = 'chaoxing_android_battery_banner_dismissed';
+const DISMISS_STORAGE_KEY = 'chaoxing_android_battery_banner_dismissed_at';
+const DISMISS_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function readDismissed(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    return window.sessionStorage.getItem(DISMISS_STORAGE_KEY) === '1';
+    const raw = window.localStorage.getItem(DISMISS_STORAGE_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts < DISMISS_COOLDOWN_MS;
   } catch {
     return false;
   }
@@ -22,7 +26,7 @@ function readDismissed(): boolean {
 function writeDismissed(): void {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(DISMISS_STORAGE_KEY, '1');
+    window.localStorage.setItem(DISMISS_STORAGE_KEY, String(Date.now()));
   } catch {
     // Ignore storage unavailability.
   }
@@ -62,9 +66,11 @@ export function AndroidBatteryBanner() {
     };
 
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('cx-android-shell-changed', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('cx-android-shell-changed', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [refreshStatus]);
@@ -114,7 +120,7 @@ export function AndroidBatteryBanner() {
           size="sm"
           disabled={requesting}
           onClick={handleRequest}
-          className="h-7 px-2.5 text-xs"
+          className="h-8 px-3 text-xs [@media(pointer:coarse)]:min-h-[40px]"
         >
           前往设置
         </Button>
@@ -122,9 +128,9 @@ export function AndroidBatteryBanner() {
           type="button"
           aria-label="暂时关闭电池优化提示"
           onClick={handleDismiss}
-          className="md-state-layer inline-flex h-7 w-7 items-center justify-center rounded-full text-on-warning-container/80 hover:text-on-warning-container"
+          className="md-state-layer md-touch-target inline-flex h-8 w-8 items-center justify-center rounded-full text-on-warning-container/80 hover:text-on-warning-container"
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
     </div>

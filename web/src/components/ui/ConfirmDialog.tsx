@@ -1,6 +1,8 @@
 import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
+import { useRegisterBackHandler } from '../../lib/backHandler';
 import Button from './Button';
 
 export type ConfirmDialogVariant = 'warning' | 'danger';
@@ -80,8 +82,11 @@ function ConfirmDialogModal({
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     cancelBtnRef.current?.focus();
     return () => {
+      document.body.style.overflow = prevOverflow;
       if (previousFocus && previousFocus.isConnected) previousFocus.focus();
     };
   }, []);
@@ -102,6 +107,11 @@ function ConfirmDialogModal({
     if (loading) return;
     onCancel?.();
   }, [loading, onCancel]);
+
+  useRegisterBackHandler(true, () => {
+    handleCancel();
+    return true;
+  });
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -134,10 +144,10 @@ function ConfirmDialogModal({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [handleCancel]);
 
-  return (
+  const modalNode = (
     <div
       role="presentation"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-md-scrim px-4 animate-fade-in"
+      className="fixed inset-0 z-[68] flex items-center justify-center bg-md-scrim px-4 py-4 animate-fade-in"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) handleCancel();
       }}
@@ -148,7 +158,7 @@ function ConfirmDialogModal({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={message ? descId : undefined}
-        className="w-full max-w-md rounded-[28px] bg-surface-container-high p-6 text-on-surface shadow-md-3 animate-pop-in"
+        className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-[28px] bg-surface-container-high p-6 text-on-surface shadow-md-3 animate-pop-in"
       >
         <div className="flex items-start gap-3.5">
           <div className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[16px] ${iconCls}`}>
@@ -192,6 +202,11 @@ function ConfirmDialogModal({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 }
 
 /**

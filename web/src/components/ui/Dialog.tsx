@@ -1,9 +1,20 @@
 import React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { useRegisterBackHandler } from '../../lib/backHandler';
 import { cn } from '../../lib/utils';
 
-const Dialog = DialogPrimitive.Root;
+const Dialog: React.FC<React.ComponentPropsWithoutRef<typeof DialogPrimitive.Root>> = ({
+  open,
+  onOpenChange,
+  ...props
+}) => {
+  useRegisterBackHandler(Boolean(open && onOpenChange), () => {
+    onOpenChange?.(false);
+    return true;
+  });
+  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange} {...props} />;
+};
 const DialogTrigger = DialogPrimitive.Trigger;
 const DialogPortal = DialogPrimitive.Portal;
 const DialogClose = DialogPrimitive.Close;
@@ -15,7 +26,7 @@ const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      'fixed inset-0 z-40 bg-md-scrim',
+      'fixed inset-0 z-[50] bg-md-scrim',
       'data-[state=open]:animate-in data-[state=closed]:animate-out',
       'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
       'duration-200 ease-md-emphasized',
@@ -53,7 +64,7 @@ const DialogContent = React.forwardRef<
       <DialogPrimitive.Content
         ref={ref}
         className={cn(
-          'fixed left-1/2 top-1/2 z-40 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4',
+          'fixed left-1/2 top-1/2 z-[50] grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain',
           'rounded-[28px] bg-surface-container-high p-6 text-on-surface shadow-md-3',
           'focus:outline-none',
           'data-[state=open]:animate-in data-[state=closed]:animate-out',
@@ -70,7 +81,7 @@ const DialogContent = React.forwardRef<
             type="button"
             aria-label={closeLabel}
             className={cn(
-              'md-state-layer absolute right-4 top-4 inline-flex h-9 w-9 items-center justify-center rounded-full',
+              'md-state-layer md-touch-target absolute right-4 top-4 inline-flex h-9 w-9 items-center justify-center rounded-full',
               'text-on-surface-variant hover:text-on-surface',
               'transition-colors duration-150 ease-md-emphasized',
             )}

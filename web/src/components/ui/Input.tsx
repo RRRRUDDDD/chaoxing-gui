@@ -20,7 +20,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
       <input
         type={type}
         className={cn(
-          'flex h-10 w-full px-3.5 py-2 text-base text-on-surface sm:text-sm',
+          'flex h-10 w-full px-3.5 py-2 text-base text-on-surface [@media(pointer:fine)]:text-sm',
           'placeholder:text-on-surface-variant/70',
           'transition-[border-color,background-color,box-shadow] duration-150 ease-md-emphasized',
           'focus:outline-none',

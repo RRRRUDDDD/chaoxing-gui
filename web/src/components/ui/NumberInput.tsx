@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import Input, { type InputProps } from './Input';
 import { cn } from '../../lib/utils';
 
@@ -35,6 +35,8 @@ const NumberInput = ({
   className,
   ...props
 }: NumberInputProps) => {
+  const autoId = useId();
+  const resolvedId = id || autoId;
   const [text, setText] = useState(String(value));
   const [prevValue, setPrevValue] = useState(value);
 
@@ -55,7 +57,7 @@ const NumberInput = ({
       ? `不小于 ${min} `
       : `不大于 ${max} `;
   const error = inRange(parse(text)) ? '' : `请输入${bounds}的${integer ? '整数' : '数值'}`;
-  const hintId = `${id}-hint`;
+  const hintId = `${resolvedId}-hint`;
 
   const onValidityChangeRef = useRef(onValidityChange);
   useEffect(() => {
@@ -90,7 +92,7 @@ const NumberInput = ({
   return (
     <>
       <Input
-        id={id}
+        id={resolvedId}
         type="number"
         inputMode={integer ? 'numeric' : 'decimal'}
         min={min}

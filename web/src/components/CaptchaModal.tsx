@@ -79,7 +79,11 @@ export function CaptchaModal({
   }, [hasExpiry, open]);
 
   useEffect(() => {
-    if (open && prompt) {
+    if (!open || !prompt) return;
+    const isCoarsePointer = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(pointer: coarse)').matches;
+    if (!isCoarsePointer) {
       inputRef.current?.focus();
     }
   }, [open, prompt]);
@@ -260,8 +264,11 @@ export function CaptchaModal({
             value={code}
             disabled={busy}
             autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            enterKeyHint="done"
             spellCheck={false}
-            placeholder="请输入上方图片中的验证码，按回车提交"
+            placeholder="请输入上方图片中的验证码"
             invalid={Boolean(displayError)}
             aria-invalid={Boolean(displayError)}
             onChange={(event) => {

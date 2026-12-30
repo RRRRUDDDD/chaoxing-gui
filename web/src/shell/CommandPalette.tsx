@@ -11,6 +11,7 @@ import {
   Power,
   ScanFace,
   Search,
+  ShieldAlert,
   Square,
   Sun,
 } from 'lucide-react';
@@ -21,11 +22,13 @@ import {
   DialogTitle,
 } from '../components/ui/Dialog';
 import { useKeyboardShortcut } from '../hooks/useKeyboardShortcut';
+import { useWindowSizeClass } from '../hooks/useMediaQuery';
 import { useTheme } from '../lib/themeContext';
 import { isAndroidShell } from '../lib/androidBridge';
+import { useCapabilities } from '../lib/capabilities';
 import { isTauriDesktop } from '../lib/desktopBridge';
 import { useUiStore } from '../stores/useUiStore';
-import { useTaskStore } from '../stores/useTaskStore';
+import { selectCaptchaPrompt, useTaskStore } from '../stores/useTaskStore';
 import {
   ALL_NAV_ITEMS,
   COMPANION_SUB_ROUTES,
@@ -61,10 +64,12 @@ export function CommandPalette() {
   const isRunning = useTaskStore((s) => s.isRunning);
   const scheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
   const pendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
+  const pendingCaptcha = useTaskStore(selectCaptchaPrompt);
   const pendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
   const stopTask = useTaskStore((s) => s.stopTask);
   const cancelShutdown = useTaskStore((s) => s.cancelShutdown);
   const restoreFaceVerify = useTaskStore((s) => s.restoreFaceVerify);
+  const restoreCaptcha = useTaskStore((s) => s.restoreCaptcha);
   const restoreQuizReview = useTaskStore((s) => s.restoreQuizReview);
 
   useKeyboardShortcut('mod+k', () => {
@@ -86,10 +91,13 @@ export function CommandPalette() {
   };
 
   const androidShell = isAndroidShell();
+  const { capabilities } = useCapabilities();
+  const sizeClass = useWindowSizeClass();
+  const isCompact = sizeClass === 'compact';
   const showDesktopSettings = isTauriDesktop() && !androidShell;
-  const visibleSettingsSubRoutes = androidShell
-    ? SETTINGS_SUB_ROUTES.filter((sub) => !sub.desktopOnly)
-    : SETTINGS_SUB_ROUTES;
+  const visibleSettingsSubRoutes = showDesktopSettings
+    ? SETTINGS_SUB_ROUTES
+    : SETTINGS_SUB_ROUTES.filter((sub) => !sub.desktopOnly);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -112,9 +120,9 @@ export function CommandPalette() {
             <Search className="h-4.5 w-4.5 shrink-0 text-on-surface-variant" aria-hidden="true" />
             <Command.Input
               placeholder="搜索页面、设置或快捷操作…"
-              className="h-12 w-full bg-transparent text-base text-on-surface placeholder:text-on-surface-variant focus:outline-none sm:text-sm"
+              className="h-12 w-full bg-transparent text-base text-on-surface placeholder:text-on-surface-variant focus:outline-none [@media(pointer:fine)]:text-sm"
             />
-            <kbd className="kbd-chip shrink-0">ESC</kbd>
+            <kbd className="kbd-chip hidden shrink-0 [@media(pointer:fine)]:inline-flex">ESC</kbd>
           </div>
 
           <Command.List className="flex-1 overflow-y-auto overscroll-contain p-2">
@@ -123,12 +131,12 @@ export function CommandPalette() {
             </Command.Empty>
 
             {/* Active Task & Interrupt Controls */}
-            {(isRunning || scheduledShutdown || pendingFaceVerify || pendingQuizReview) && (
+            {(isRunning || scheduledShutdown || pendingFaceVerify || pendingCaptcha || pendingQuizReview) && (
               <Command.Group
                 heading="当前任务控制"
                 className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-on-surface-variant"
               >
-                {scheduledShutdown && !androidShell && (
+                {scheduledShutdown && capabilities.shutdown && (
                   <Command.Item
                     value="立即取消自动关机 cancel shutdown"
                     onSelect={() => runAction(() => { void cancelShutdown(); })}
@@ -136,6 +144,16 @@ export function CommandPalette() {
                   >
                     <Power className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
                     <span className="flex-1 truncate font-medium">立即取消自动关机</span>
+                  </Command.Item>
+                )}
+                {pendingCaptcha && (
+                  <Command.Item
+                    value="打开图片验证码验证 captcha verify"
+                    onSelect={() => runAction(() => restoreCaptcha())}
+                    className={ITEM_CLASS}
+                  >
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-error" aria-hidden="true" />
+                    <span className="flex-1 truncate font-medium">打开图片验证码校验弹窗</span>
                   </Command.Item>
                 )}
                 {pendingFaceVerify && (
@@ -270,18 +288,20 @@ export function CommandPalette() {
                 >
                   <MessageSquare className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
                   <span className="flex-1 truncate">切换 AI 助手面板</span>
-                  <kbd className="kbd-chip">Ctrl+J</kbd>
+                  <kbd className="kbd-chip hidden [@media(pointer:fine)]:inline-flex">Ctrl+J</kbd>
                 </Command.Item>
               )}
-              <Command.Item
-                value="折叠 展开 侧边栏 toggle sidebar drawer rail"
-                onSelect={() => runAction(() => toggleSidebar())}
-                className={ITEM_CLASS}
-              >
-                <PanelLeft className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
-                <span className="flex-1 truncate">折叠 / 展开侧边导航栏</span>
-                <kbd className="kbd-chip">Ctrl+B</kbd>
-              </Command.Item>
+              {!isCompact && (
+                <Command.Item
+                  value="折叠 展开 侧边栏 toggle sidebar drawer rail"
+                  onSelect={() => runAction(() => toggleSidebar())}
+                  className={ITEM_CLASS}
+                >
+                  <PanelLeft className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+                  <span className="flex-1 truncate">折叠 / 展开侧边导航栏</span>
+                  <kbd className="kbd-chip hidden [@media(pointer:fine)]:inline-flex">Ctrl+B</kbd>
+                </Command.Item>
+              )}
               <Command.Item
                 value="切换 浅色 主题 light theme"
                 onSelect={() => runAction(() => setPreference('light'))}

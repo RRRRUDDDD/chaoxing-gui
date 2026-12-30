@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Drawer } from 'vaul';
 import { X } from 'lucide-react';
 import { useIsMobileSheet } from '../../hooks/useMediaQuery';
+import { useRegisterBackHandler } from '../../lib/backHandler';
 import { cn } from '../../lib/utils';
 
 export type ResponsiveSheetDesktopVariant = 'dialog' | 'side';
@@ -21,6 +22,7 @@ export interface ResponsiveSheetProps {
   snapPoints?: (number | string)[];
   activeSnapPoint?: number | string | null;
   setActiveSnapPoint?: (snapPoint: number | string | null) => void;
+  handleOnly?: boolean;
   dismissible?: boolean;
   showCloseButton?: boolean;
   closeLabel?: string;
@@ -64,10 +66,11 @@ export function ResponsiveSheet({
   snapPoints,
   activeSnapPoint,
   setActiveSnapPoint,
+  handleOnly = true,
   dismissible = true,
   showCloseButton = true,
   closeLabel = '关闭',
-  zIndexClass = 'z-40',
+  zIndexClass = 'z-[50]',
   overlayClassName,
   contentClassName,
   headerClassName,
@@ -75,6 +78,11 @@ export function ResponsiveSheet({
   footerClassName,
 }: ResponsiveSheetProps) {
   const isMobileSheet = useIsMobileSheet();
+
+  useRegisterBackHandler(open && dismissible, () => {
+    onOpenChange?.(false);
+    return true;
+  });
 
   const handleInteractOutside = (event: Event) => {
     if (!dismissible) event.preventDefault();
@@ -94,6 +102,7 @@ export function ResponsiveSheet({
       onOpenChange,
       onClose: () => onOpenChange?.(false),
       dismissible,
+      handleOnly,
       modal: true,
       shouldScaleBackground: false,
     };
@@ -119,11 +128,10 @@ export function ResponsiveSheet({
           />
           <Drawer.Content
             data-sheet-mode="mobile-sheet"
-            aria-describedby={description ? undefined : undefined}
             onPointerDownOutside={handleInteractOutside}
             onEscapeKeyDown={handleEscapeKeyDown}
             className={cn(
-              'fixed inset-x-0 bottom-0 flex max-h-[95dvh] flex-col',
+              'fixed inset-x-0 bottom-0 flex max-h-[var(--vkb-viewport-height,95dvh)] flex-col',
               'rounded-t-[28px] bg-surface-container-high text-on-surface shadow-md-3',
               'pb-safe focus:outline-none',
               zIndexClass,
@@ -132,7 +140,7 @@ export function ResponsiveSheet({
           >
             {/* MD3 Modal Bottom Sheet drag handle (36x4px) */}
             <div className="flex shrink-0 flex-col items-center pt-3 pb-1">
-              <span
+              <Drawer.Handle
                 aria-hidden="true"
                 data-sheet-handle="true"
                 className="h-1 w-9 rounded-full bg-outline/40"
@@ -171,7 +179,7 @@ export function ResponsiveSheet({
                   type="button"
                   aria-label={closeLabel}
                   onClick={() => onOpenChange?.(false)}
-                  className="md-state-layer inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
+                  className="md-state-layer md-touch-target inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </Drawer.Close>
@@ -179,6 +187,7 @@ export function ResponsiveSheet({
             </div>
 
             <div
+              data-vaul-no-drag=""
               className={cn(
                 'min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-5',
                 bodyClassName,
