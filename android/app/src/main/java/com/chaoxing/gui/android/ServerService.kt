@@ -1,12 +1,14 @@
 package com.chaoxing.gui.android
 
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -52,6 +54,7 @@ class ServerService : Service() {
         const val NOTIFICATION_CHANNEL_ID = "chaoxing_server_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.chaoxing.gui.android.action.START_SERVER"
+        const val ACTION_RESTART = "com.chaoxing.gui.android.action.RESTART_SERVER"
         const val ACTION_STOP = "com.chaoxing.gui.android.action.STOP_SERVER"
 
         private const val DEFAULT_HOST = "127.0.0.1"
@@ -62,6 +65,8 @@ class ServerService : Service() {
         private const val STATUS_HTTP_TIMEOUT_MS = 2_000
         private const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
         private const val WAKE_LOCK_TAG = "chaoxing:StudyTaskWakeLock"
+        private const val WIFI_LOCK_TAG = "chaoxing:StudyTaskWifiLock"
+        private const val MAX_CONSECUTIVE_POLL_FAILURES = 3
 
         private val stateLock = Any()
         private val stateRef = AtomicReference(Snapshot())
@@ -81,6 +86,8 @@ class ServerService : Service() {
 
     private val wakeLockGuard = Any()
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val consecutivePollFailures = AtomicInteger(0)
 
     private val monitorGuard = Any()
     private var monitorExecutor: ScheduledExecutorService? = null
@@ -88,25 +95,54 @@ class ServerService : Service() {
 
     @Volatile
     private var lastNotificationText: String = ""
+    @Volatile
+    private var hasActiveTasks: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
         if (action == ACTION_STOP) {
-            stopBackendAndSelf()
+            stopBackendAndSelf(startId)
             return START_NOT_STICKY
         }
 
         val current = stateRef.get()
-        val initialText = when (current.status) {
-            Status.RUNNING -> lastNotificationText.ifEmpty {
+        val initialText = when {
+            action == ACTION_RESTART -> getString(R.string.service_starting)
+            current.status == Status.RUNNING -> lastNotificationText.ifEmpty {
                 "${getString(R.string.service_running)} · ${current.host}:${current.port}"
             }
             else -> getString(R.string.service_starting)
         }
         lastNotificationText = initialText
-        startAsForeground(buildNotification(initialText))
+        if (!tryStartAsForeground(buildNotification(initialText))) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_RESTART) {
+            stopStatusMonitor()
+            releaseWakeLock()
+            hasActiveTasks = false
+            val token = generateLaunchToken()
+            val generationToStart = synchronized(stateLock) {
+                val gen = lifecycleGeneration.incrementAndGet()
+                stateRef.set(Snapshot(status = Status.STARTING, launchToken = token))
+                gen
+            }
+            worker.execute {
+                try {
+                    if (Python.isStarted()) {
+                        Python.getInstance().getModule("chaoxing_android_boot").callAttr("stop")
+                    }
+                } catch (t: Throwable) {
+                    LogTailer.append(this, "ServerService", "Restart pre-stop warning: ${t.message}")
+                }
+                startPythonBackend(token, generationToStart)
+            }
+            return START_NOT_STICKY
+        }
 
         var tokenToStart: String? = null
         var generationToStart = 0
@@ -118,7 +154,7 @@ class ServerService : Service() {
                     alreadyRunning = true
                 }
                 Status.STARTING -> {
-                    return START_STICKY
+                    return if (hasActiveTasks) START_STICKY else START_NOT_STICKY
                 }
                 Status.STOPPED, Status.FAILED -> {
                     val token = generateLaunchToken()
@@ -131,26 +167,40 @@ class ServerService : Service() {
 
         if (alreadyRunning) {
             startStatusMonitor()
-            return START_STICKY
+            return if (hasActiveTasks) START_STICKY else START_NOT_STICKY
         }
 
-        val token = tokenToStart ?: return START_STICKY
+        val token = tokenToStart ?: return START_NOT_STICKY
         worker.execute {
             startPythonBackend(token, generationToStart)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    private fun startAsForeground(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    private fun tryStartAsForeground(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: SecurityException) {
+            LogTailer.append(this, "ServerService", "startForeground SecurityException: ${e.message}")
+            false
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                LogTailer.append(this, "ServerService", "ForegroundServiceStartNotAllowedException: ${e.message}")
+                false
+            } else {
+                LogTailer.append(this, "ServerService", "startForeground failed: ${e.message}")
+                false
+            }
         }
     }
 
@@ -165,6 +215,7 @@ class ServerService : Service() {
             }
             val dataDir = filesDir.canonicalPath
             val logPath = LogTailer.logFile(this).canonicalPath
+            val downloadDir = AndroidWebBridge.getCanonicalDefaultDownloadDir(applicationContext)
             val py = Python.getInstance()
             val bootModule = py.getModule("chaoxing_android_boot")
             val rawResult = bootModule.callAttr(
@@ -175,6 +226,8 @@ class ServerService : Service() {
                 PREFERRED_PORT,
                 MAX_PORT,
                 logPath,
+                BuildConfig.VERSION_NAME,
+                downloadDir,
             ).toString()
 
             val json = JSONObject(rawResult)
@@ -286,12 +339,14 @@ class ServerService : Service() {
             }
             try {
                 if (conn.responseCode != 200) {
+                    recordStatusPollFailure()
                     return
                 }
                 val body = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use {
                     it.readText()
                 }
                 val json = JSONObject(body)
+                consecutivePollFailures.set(0)
                 val activeTasks = json.optInt("activeTasks", 0)
                 val summary = json.optString("summary", "").trim()
 
@@ -302,6 +357,7 @@ class ServerService : Service() {
                 }
 
                 if (activeTasks > 0) {
+                    hasActiveTasks = true
                     acquireOrRenewWakeLock()
                     val taskLabel = if (summary.isNotEmpty() && summary != "空闲中") {
                         summary
@@ -310,6 +366,7 @@ class ServerService : Service() {
                     }
                     updateNotificationIfChanged("$taskLabel · ${state.host}:${state.port}")
                 } else {
+                    hasActiveTasks = false
                     releaseWakeLock()
                     updateNotificationIfChanged("${getString(R.string.service_running)} · ${state.host}:${state.port}")
                 }
@@ -317,7 +374,16 @@ class ServerService : Service() {
                 conn.disconnect()
             }
         } catch (_: Exception) {
-            // Ignore transient loopback poll errors; next interval will retry
+            recordStatusPollFailure()
+        }
+    }
+
+    private fun recordStatusPollFailure() {
+        val count = consecutivePollFailures.incrementAndGet()
+        if (count >= MAX_CONSECUTIVE_POLL_FAILURES) {
+            hasActiveTasks = false
+            releaseWakeLock()
+            updateNotificationIfChanged("本地后端连接异常，请点击查看并重试")
         }
     }
 
@@ -325,40 +391,83 @@ class ServerService : Service() {
     private fun acquireOrRenewWakeLock() {
         synchronized(wakeLockGuard) {
             try {
-                val pm = getSystemService(PowerManager::class.java) ?: return
-                val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-                    setReferenceCounted(false)
-                    wakeLock = this
+                val pm = getSystemService(PowerManager::class.java)
+                if (pm != null) {
+                    val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                        setReferenceCounted(false)
+                        wakeLock = this
+                    }
+                    // Non-refcounted with 15-minute renewal safety timeout prevents indefinite leak on unexpected failure.
+                    lock.acquire(WAKE_LOCK_TIMEOUT_MS)
                 }
-                // Non-refcounted with 15-minute renewal safety timeout prevents indefinite leak on unexpected failure.
-                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
             } catch (e: Exception) {
                 LogTailer.append(this, "ServerService", "WakeLock acquire failed: ${e.message}")
+            }
+            try {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                if (wm != null) {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    val lock = wifiLock ?: wm.createWifiLock(mode, WIFI_LOCK_TAG).apply {
+                        setReferenceCounted(false)
+                        wifiLock = this
+                    }
+                    if (!lock.isHeld) {
+                        lock.acquire()
+                    }
+                }
+            } catch (e: Exception) {
+                LogTailer.append(this, "ServerService", "WifiLock acquire failed: ${e.message}")
             }
         }
     }
 
     private fun releaseWakeLock() {
         synchronized(wakeLockGuard) {
-            val lock = wakeLock ?: return
-            try {
-                if (lock.isHeld) {
-                    lock.release()
+            val lock = wakeLock
+            if (lock != null) {
+                try {
+                    if (lock.isHeld) {
+                        lock.release()
+                    }
+                } catch (_: Exception) {
+                    // Ignore double-release races
+                } finally {
+                    wakeLock = null
                 }
-            } catch (_: Exception) {
-                // Ignore double-release races
-            } finally {
-                wakeLock = null
+            }
+            val wLock = wifiLock
+            if (wLock != null) {
+                try {
+                    if (wLock.isHeld) {
+                        wLock.release()
+                    }
+                } catch (_: Exception) {
+                    // Ignore double-release races
+                } finally {
+                    wifiLock = null
+                }
             }
         }
     }
 
-    private fun stopBackendAndSelf() {
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        LogTailer.append(this, "ServerService", "Foreground service timeout reached (fgsType=$fgsType); releasing locks cleanly")
+        stopBackendAndSelf(startId)
+    }
+
+    private fun stopBackendAndSelf(startId: Int) {
         stopStatusMonitor()
         releaseWakeLock()
-        synchronized(stateLock) {
-            lifecycleGeneration.incrementAndGet()
+        hasActiveTasks = false
+        val stopGeneration = synchronized(stateLock) {
+            val gen = lifecycleGeneration.incrementAndGet()
             stateRef.set(Snapshot(status = Status.STOPPED))
+            gen
         }
         worker.execute {
             try {
@@ -368,10 +477,12 @@ class ServerService : Service() {
             } catch (t: Throwable) {
                 LogTailer.append(this, "ServerService", "Backend stop error: ${t.message}")
             } finally {
-                stopStatusMonitor()
-                releaseWakeLock()
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                if (lifecycleGeneration.get() == stopGeneration) {
+                    stopStatusMonitor()
+                    releaseWakeLock()
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelfResult(startId)
+                }
             }
         }
     }

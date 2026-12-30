@@ -10,8 +10,8 @@ import java.util.Locale
 
 object LogTailer {
     const val LOG_FILE_NAME = "android_server.log"
-    private const val MAX_LOG_FILE_BYTES = 256 * 1024L
-    private const val KEEP_LOG_BYTES = 64 * 1024
+    private const val BACKUP_LOG_FILE_NAME = "android_server.log.1"
+    private const val MAX_LOG_FILE_BYTES = 1024 * 1024L
     private val lock = Any()
 
     fun logFile(context: Context): File = File(context.filesDir, LOG_FILE_NAME)
@@ -22,8 +22,11 @@ object LogTailer {
             try {
                 file.parentFile?.mkdirs()
                 if (file.exists() && file.length() > MAX_LOG_FILE_BYTES) {
-                    val tail = readTailBytes(file, KEEP_LOG_BYTES)
-                    file.writeBytes(tail)
+                    val backup = File(file.parentFile, BACKUP_LOG_FILE_NAME)
+                    if (backup.exists()) {
+                        backup.delete()
+                    }
+                    file.renameTo(backup)
                 }
                 val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
                 file.appendText("[$ts][$tag] $message\n", StandardCharsets.UTF_8)

@@ -28,12 +28,21 @@ val releaseKeystorePath = System.getenv("CHAOXING_KEYSTORE_PATH")?.trim().orEmpt
 val releaseKeystorePassword = System.getenv("CHAOXING_KEYSTORE_PASSWORD")?.trim().orEmpty()
 val releaseKeyAlias = System.getenv("CHAOXING_KEY_ALIAS")?.trim().orEmpty()
 val releaseKeyPassword = System.getenv("CHAOXING_KEY_PASSWORD")?.trim().orEmpty()
+val anyReleaseSigningEnv = listOf(
+    releaseKeystorePath,
+    releaseKeystorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).any { it.isNotEmpty() }
 val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
     File(releaseKeystorePath).isFile &&
     releaseKeystorePassword.isNotEmpty() &&
     releaseKeyAlias.isNotEmpty() &&
     releaseKeyPassword.isNotEmpty()
-val configuredAbis = (findProperty("chaoxingAbis") as String? ?: "arm64-v8a")
+val allowUnsignedRelease = (findProperty("chaoxingAllowUnsignedRelease") as String?)
+    ?.trim()
+    ?.equals("true", ignoreCase = true) == true
+val configuredAbis = (findProperty("chaoxingAbis") as String? ?: "arm64-v8a,armeabi-v7a")
     .split(",")
     .map { it.trim() }
     .filter { it.isNotEmpty() }
@@ -183,17 +192,35 @@ chaquopy {
     sourceSets {
         getByName("main") {
             srcDir("src/main/python")
-            srcDir(generatedPythonDir)
+            srcDir(syncPythonSources.map { it.destinationDir })
+        }
+    }
+}
+
+val verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    group = "verification"
+    description = "Ensure Release builds fail loudly when signing environment variables are missing or invalid."
+    doLast {
+        if (!hasReleaseSigning && !allowUnsignedRelease) {
+            val reason = if (anyReleaseSigningEnv) {
+                "Release signing environment variables are incomplete or keystore file does not exist at '$releaseKeystorePath'."
+            } else {
+                "Missing Release signing environment variables (CHAOXING_KEYSTORE_PATH, CHAOXING_KEYSTORE_PASSWORD, CHAOXING_KEY_ALIAS, CHAOXING_KEY_PASSWORD). Pass -PchaoxingAllowUnsignedRelease=true only for local R8 dry-run builds."
+            }
+            throw GradleException(reason)
         }
     }
 }
 
 tasks.configureEach {
-    if (name.contains("PythonSources", ignoreCase = true) && name != "syncPythonSources") {
+    if (name.startsWith("merge") && name.endsWith("PythonSources")) {
         dependsOn(syncPythonSources)
     }
-    if (name.contains("PythonRequirements", ignoreCase = true)) {
+    if (name.startsWith("install") && name.endsWith("PythonRequirements")) {
         dependsOn(preparePurePythonWheels)
+    }
+    if (name == "assembleRelease" || name == "bundleRelease" || name == "packageRelease") {
+        dependsOn(verifyReleaseSigning)
     }
 }
 

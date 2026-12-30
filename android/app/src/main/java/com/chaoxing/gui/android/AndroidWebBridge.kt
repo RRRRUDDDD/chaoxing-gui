@@ -22,7 +22,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidWebBridge(
     private val activity: MainActivity,
@@ -145,6 +150,14 @@ class AndroidWebBridge(
     }
 
     @JavascriptInterface
+    fun reauthenticate(): String {
+        if (!originValidator()) {
+            return errorJson("unauthorized origin")
+        }
+        return activity.reauthenticateFromBridge()
+    }
+
+    @JavascriptInterface
     fun syncThemeBars(isDark: Boolean) {
         if (!originValidator()) return
         activity.runOnUiThread {
@@ -160,15 +173,78 @@ class AndroidWebBridge(
             return errorJson("unauthorized origin")
         }
         val intents = buildDownloadsFolderIntents()
-        for (intent in intents) {
-            try {
-                activity.startActivity(intent)
-                return JSONObject().put("ok", true).toString()
-            } catch (_: Exception) {
-                // Try next fallback intent
-            }
+        val launched = launchFirstActivityOnUiThread(intents)
+        return if (launched) {
+            JSONObject().put("ok", true).toString()
+        } else {
+            errorJson("未找到可打开下载目录的文件管理器")
         }
-        return errorJson("未找到可打开下载目录的文件管理器")
+    }
+
+    @JavascriptInterface
+    fun shareFile(filePath: String?, mimeType: String?): String {
+        if (!originValidator()) {
+            return errorJson("unauthorized origin")
+        }
+        return try {
+            val shared = prepareShareableFileUri(filePath, mimeType)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = shared.second
+                putExtra(Intent.EXTRA_STREAM, shared.first)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "分享文件")
+            if (launchFirstActivityOnUiThread(listOf(chooser))) {
+                JSONObject().put("ok", true).toString()
+            } else {
+                errorJson("无法打开系统分享面板")
+            }
+        } catch (e: Exception) {
+            errorJson(e.message ?: "分享文件失败")
+        }
+    }
+
+    @JavascriptInterface
+    fun openFile(filePath: String?, mimeType: String?): String {
+        if (!originValidator()) {
+            return errorJson("unauthorized origin")
+        }
+        return try {
+            val shared = prepareShareableFileUri(filePath, mimeType)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(shared.first, shared.second)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(viewIntent, "打开方式")
+            if (launchFirstActivityOnUiThread(listOf(viewIntent, chooser))) {
+                JSONObject().put("ok", true).toString()
+            } else {
+                errorJson("未找到可打开此文件的应用")
+            }
+        } catch (e: Exception) {
+            errorJson(e.message ?: "打开文件失败")
+        }
+    }
+
+    @JavascriptInterface
+    fun exportToDownloads(filePath: String?, filename: String?, mimeType: String?): String {
+        if (!originValidator()) {
+            return errorJson("unauthorized origin")
+        }
+        return try {
+            val source = resolveAllowedUserFile(filePath)
+            val resolvedMime = resolveMimeType(mimeType.orEmpty(), filename ?: source.name, "downloads")
+            val safeName = sanitizeFilename(filename?.takeIf { it.isNotBlank() } ?: source.name, resolvedMime, "downloads")
+            val displayPath = FileInputStream(source).use { input ->
+                saveStreamToDownloads(safeName, resolvedMime, input)
+            }
+            JSONObject()
+                .put("ok", true)
+                .put("displayPath", displayPath)
+                .toString()
+        } catch (e: Exception) {
+            errorJson(e.message ?: "导出到公共下载目录失败")
+        }
     }
 
     @JavascriptInterface
@@ -189,20 +265,14 @@ class AndroidWebBridge(
             Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:${appContext.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
         )
-        for (intent in candidates) {
-            try {
-                activity.startActivity(intent)
-                return JSONObject()
-                    .put("ok", true)
-                    .put("ignoring", false)
-                    .toString()
-            } catch (_: Exception) {
-                // Try fallback settings screen
-            }
+        if (launchFirstActivityOnUiThread(candidates)) {
+            return JSONObject()
+                .put("ok", true)
+                .put("ignoring", false)
+                .toString()
         }
         return JSONObject()
             .put("ok", false)
@@ -222,6 +292,9 @@ class AndroidWebBridge(
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val enabled = NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+            if (!enabled) {
+                activity.requestNotificationPermissionFromBridge()
+            }
             return JSONObject()
                 .put("ok", true)
                 .put("granted", enabled)
@@ -238,6 +311,135 @@ class AndroidWebBridge(
             .put("ok", true)
             .put("granted", granted)
             .toString()
+    }
+
+    private fun launchFirstActivityOnUiThread(intents: List<Intent>): Boolean {
+        if (intents.isEmpty()) return false
+        val launched = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        activity.runOnUiThread {
+            try {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    for (intent in intents) {
+                        try {
+                            activity.startActivity(intent)
+                            launched.set(true)
+                            break
+                        } catch (_: Exception) {
+                            // Try next candidate intent
+                        }
+                    }
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(2, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return launched.get()
+    }
+
+    private fun resolveAllowedUserFile(rawPath: String?): File {
+        val trimmed = rawPath?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("文件路径为空")
+        }
+        val candidate = File(trimmed).canonicalFile
+        if (!candidate.isFile) {
+            throw IllegalArgumentException("目标文件不存在")
+        }
+        val allowedRoots = listOfNotNull(
+            getDefaultDownloadDir(appContext).canonicalFile,
+            File(appContext.filesDir, "downloads").canonicalFile,
+            File(appContext.filesDir, "share").canonicalFile,
+        )
+        val allowed = allowedRoots.any { root ->
+            val rootPath = root.path
+            candidate.path == rootPath || candidate.path.startsWith(rootPath + File.separator)
+        }
+        if (!allowed) {
+            throw SecurityException("拒绝访问受限目录内的文件")
+        }
+        return candidate
+    }
+
+    private fun prepareShareableFileUri(filePath: String?, mimeType: String?): Pair<Uri, String> {
+        val source = resolveAllowedUserFile(filePath)
+        val resolvedMime = resolveMimeType(mimeType.orEmpty(), source.name, "downloads")
+        val shareDir = File(appContext.filesDir, "share").apply { mkdirs() }
+        val target = if (source.parentFile?.canonicalFile == shareDir.canonicalFile) {
+            source
+        } else {
+            val copy = File(shareDir, sanitizeFilename(source.name, resolvedMime, "downloads"))
+            source.copyTo(copy, overwrite = true)
+            copy
+        }
+        val uri = FileProvider.getUriForFile(
+            appContext,
+            "${appContext.packageName}.fileprovider",
+            target,
+        )
+        return uri to resolvedMime
+    }
+
+    internal fun saveStreamToDownloads(filename: String, mimeType: String, input: InputStream): String {
+        val resolvedMime = resolveMimeType(mimeType, filename, "downloads")
+        val safeName = sanitizeFilename(filename, resolvedMime, "downloads")
+        val buffer = ByteArray(32 * 1024)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR_NAME"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = appContext.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法创建下载文件条目")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("无法打开下载输出流")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+                val actualName = queryDisplayName(uri) ?: safeName
+                return "$relativePath/$actualName"
+            } catch (e: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                    // Best-effort cleanup
+                }
+                throw e
+            }
+        }
+
+        val targetDir = getDefaultDownloadDir(appContext)
+        val outFile = createUniqueFile(targetDir, safeName)
+        FileOutputStream(outFile).use { out ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+            }
+            out.flush()
+        }
+        return try {
+            outFile.canonicalPath
+        } catch (_: Exception) {
+            outFile.absolutePath
+        }
     }
 
     private fun areNotificationsAllowed(): Boolean {
@@ -364,6 +566,8 @@ class AndroidWebBridge(
             if (publicSubdir.exists() || publicSubdir.mkdirs()) {
                 return publicSubdir
             }
+        } else {
+            activity.requestLegacyStoragePermissionFromBridge()
         }
         val appPictures = appContext.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
             ?: File(appContext.filesDir, "pictures")
@@ -409,35 +613,15 @@ class AndroidWebBridge(
 
     private fun buildDownloadsFolderIntents(): List<Intent> {
         val intents = mutableListOf<Intent>()
-        intents.add(
-            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        intents.add(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
         intents.add(
             Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(
                     Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload"),
                     DocumentsContract.Document.MIME_TYPE_DIR,
                 )
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
         )
-        try {
-            val dir = getDefaultDownloadDir(appContext)
-            val uri = FileProvider.getUriForFile(
-                appContext,
-                "${appContext.packageName}.fileprovider",
-                dir,
-            )
-            intents.add(
-                Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "*/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                },
-            )
-        } catch (_: Exception) {
-            // Ignore FileProvider fallback if path mapping fails
-        }
         return intents
     }
 

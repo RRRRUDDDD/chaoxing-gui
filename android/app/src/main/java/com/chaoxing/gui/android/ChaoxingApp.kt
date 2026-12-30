@@ -4,21 +4,12 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 
 class ChaoxingApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        ensurePythonStarted()
         createNotificationChannel()
-    }
-
-    private fun ensurePythonStarted() {
-        if (!Python.isStarted()) {
-            Python.start(AndroidPlatform(this))
-        }
     }
 
     private fun createNotificationChannel() {
