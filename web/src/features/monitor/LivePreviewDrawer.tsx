@@ -444,7 +444,11 @@ function ReadOnlyVideoStreamSurface({
       >
         <Film className="h-5 w-5 text-on-surface-variant" aria-hidden="true" />
         <p className="text-xs font-medium text-on-surface">
-          {streamState.error || (!streamUrl ? '当前任务暂未提供视频流地址，仅显示只读进度遥测' : '当前为浏览器模式，已切换为只读进度遥测（桌面端支持静音画面预览）')}
+          {streamState.error || (!streamUrl
+            ? '当前任务暂未提供视频流地址，仅显示只读进度遥测'
+            : (typeof window !== 'undefined' && Boolean((window as { ChaoxingAndroid?: unknown }).ChaoxingAndroid)
+              ? '当前为 Android 端环境，已切换为只读进度遥测（桌面端支持静音画面预览）'
+              : '当前为浏览器模式，已切换为只读进度遥测（桌面端支持静音画面预览）'))}
         </p>
       </div>
     );

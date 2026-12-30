@@ -9,6 +9,7 @@ import { queryKeys } from '../../app/queryClient';
 import {
   Badge, Button, Card, ConfirmDialog, CopyButton, Input, Label, Switch,
 } from '../../components/ui';
+import { useCapabilities } from '../../lib/capabilities';
 import { CollapsibleRow, SettingCardHeader } from './components';
 import {
   generateLocalServerToken,
@@ -65,6 +66,8 @@ export function LocalOcsServerCard({
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
   const [confirmRegenOpen, setConfirmRegenOpen] = useState(false);
+  const { capabilities } = useCapabilities();
+  const localServerSupported = capabilities.local_ocs_server;
 
   const serverQuery = useQuery<AiServerStatus>({
     queryKey: queryKeys.aiServerStatus,
@@ -184,7 +187,7 @@ export function LocalOcsServerCard({
             <Switch
               id="local-ocs-toggle"
               checked={running}
-              disabled={toggling}
+              disabled={toggling || !localServerSupported}
               onCheckedChange={(checked) => handleToggle(Boolean(checked))}
             />
             <Label htmlFor="local-ocs-toggle" className="cursor-pointer text-xs">

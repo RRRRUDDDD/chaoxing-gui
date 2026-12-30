@@ -3,7 +3,7 @@ import {
   Brain, CheckCircle2, ChevronDown, ChevronUp, Eye, PlugZap, Trash2, XCircle,
 } from 'lucide-react';
 import {
-  Badge, Button, FilterChip, Input, Label, Select, Switch,
+  Badge, Button, ConfirmDialog, FilterChip, Input, Label, Select, Switch,
 } from '../../components/ui';
 import type { AiModel, AiModelTestResult, AiPlatform } from './settingsHelpers';
 
@@ -48,6 +48,7 @@ export function ModelRowItem({
   onToggleRoleAgent,
 }: ModelRowItemProps) {
   const [expanded, setExpanded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const disabledModel = model.enabled === false || platform.enabled === false;
 
   const assignedLabels: string[] = [];
@@ -147,7 +148,7 @@ export function ModelRowItem({
             size="icon-sm"
             variant="text"
             aria-label={`删除模型 ${model.displayName}`}
-            onClick={() => onDeleteModel(platform.id, model.id)}
+            onClick={() => setConfirmDelete(true)}
             className="text-on-surface-variant hover:text-error"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -222,6 +223,7 @@ export function ModelRowItem({
               <Input
                 id={`model-temp-${model.id}`}
                 type="number"
+                inputMode="decimal"
                 step="0.1"
                 min="0"
                 max="2"
@@ -232,7 +234,7 @@ export function ModelRowItem({
                     temperature: Number.isFinite(val) ? val : 0.2,
                   });
                 }}
-                className="h-9 text-xs tnum"
+                className="h-9 text-base tnum [@media(pointer:fine)]:text-xs"
               />
             </div>
             <div className="space-y-1">
@@ -240,6 +242,7 @@ export function ModelRowItem({
               <Input
                 id={`model-tokens-${model.id}`}
                 type="number"
+                inputMode="numeric"
                 step="256"
                 min="128"
                 max="128000"
@@ -250,7 +253,7 @@ export function ModelRowItem({
                     maxTokens: Number.isFinite(val) && val > 0 ? val : 4096,
                   });
                 }}
-                className="h-9 text-xs tnum"
+                className="h-9 text-base tnum [@media(pointer:fine)]:text-xs"
               />
             </div>
             <div className="space-y-1">
@@ -259,7 +262,7 @@ export function ModelRowItem({
                 id={`model-effort-${model.id}`}
                 value={model.thinkingEffort || 'medium'}
                 onChange={(e) => onUpdateModel(platform.id, model.id, { thinkingEffort: e.target.value })}
-                className="h-9 text-xs"
+                className="h-9 text-base [@media(pointer:fine)]:text-xs"
               >
                 <option value="low">低 (low)</option>
                 <option value="medium">中 (medium)</option>
@@ -269,6 +272,20 @@ export function ModelRowItem({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title="确认删除模型"
+        message={`确定要从「${platform.displayName || platform.id}」中删除模型「${model.displayName}」吗？若该模型已分配角色，请同步检查角色配置。`}
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="danger"
+        onConfirm={() => {
+          setConfirmDelete(false);
+          onDeleteModel(platform.id, model.id);
+        }}
+        onCancel={() => setConfirmDelete(false)}
+      />
     </div>
   );
 }

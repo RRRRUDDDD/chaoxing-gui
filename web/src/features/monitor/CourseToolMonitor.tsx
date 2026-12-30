@@ -51,21 +51,21 @@ interface ErrorWithResponse {
 const toolLabelsMap: Record<string, string> = courseToolLabels;
 
 const STEPS = [
-  { num: 1, label: '扫描课程清单' },
-  { num: 2, label: '勾选目标与参数' },
-  { num: 3, label: '执行与结果' },
+  { num: 1, label: '扫描课程清单', shortLabel: '扫描清单' },
+  { num: 2, label: '勾选目标与参数', shortLabel: '勾选参数' },
+  { num: 3, label: '执行与结果', shortLabel: '执行结果' },
 ] as const;
 
 function StepBar({ currentStep }: { currentStep: number }) {
   return (
-    <nav aria-label="课程工具执行步骤" className="rounded-[20px] bg-app-card-tonal px-4 py-3.5">
+    <nav aria-label="课程工具执行步骤" className="rounded-[20px] bg-app-card-tonal px-3 py-3 sm:px-4 sm:py-3.5">
       <ol className="flex items-center justify-between gap-2">
         {STEPS.map((step, index) => {
           const done = currentStep > step.num;
           const active = currentStep === step.num;
           return (
             <li key={step.num} className="flex min-w-0 flex-1 items-center gap-2">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-col items-center gap-1 text-center min-[600px]:flex-none min-[600px]:flex-row min-[600px]:gap-2 min-[600px]:text-left">
                 <span
                   aria-current={active ? 'step' : undefined}
                   className={cn(
@@ -77,12 +77,13 @@ function StepBar({ currentStep }: { currentStep: number }) {
                 >
                   {done ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : step.num}
                 </span>
-                <span className={cn('truncate text-xs sm:text-[13px]', active ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>
-                  {step.label}
+                <span className={cn('truncate text-[11px] min-[600px]:text-[13px]', active ? 'font-semibold text-on-surface' : 'text-on-surface-variant')}>
+                  <span className="min-[600px]:hidden">{step.shortLabel}</span>
+                  <span className="hidden min-[600px]:inline">{step.label}</span>
                 </span>
               </div>
               {index < STEPS.length - 1 && (
-                <span aria-hidden="true" className={cn('h-[2px] min-w-[12px] flex-1 rounded-full', done ? 'bg-tertiary/60' : 'bg-outline-variant/60')} />
+                <span aria-hidden="true" className={cn('h-[2px] min-w-[10px] flex-1 rounded-full', done ? 'bg-tertiary/60' : 'bg-outline-variant/60')} />
               )}
             </li>
           );
@@ -285,7 +286,7 @@ function CourseToolMonitorInner({
         />
       )}
 
-      <CourseToolResults results={results} taskType={taskType} />
+      <CourseToolResults results={results} taskType={taskType} taskId={taskId} />
     </div>
   );
 }

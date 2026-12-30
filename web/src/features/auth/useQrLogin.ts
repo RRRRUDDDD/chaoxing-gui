@@ -95,6 +95,7 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
   const qrGenRef = useRef(0);
   const qrTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const qrControllerRef = useRef<AbortController | null>(null);
+  const qrVisibilityCleanupRef = useRef<(() => void) | null>(null);
   const qrTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -115,6 +116,10 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
     if (qrTimerRef.current) {
       clearTimeout(qrTimerRef.current);
       qrTimerRef.current = null;
+    }
+    if (qrVisibilityCleanupRef.current) {
+      qrVisibilityCleanupRef.current();
+      qrVisibilityCleanupRef.current = null;
     }
     qrControllerRef.current?.abort();
     qrControllerRef.current = null;
@@ -188,20 +193,30 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
     }
 
     let consecutiveFailures = 0;
+    let pollInFlight = false;
+
+    const isPageHidden = () => (
+      typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    );
 
     const scheduleNext = (delay: number) => {
       if (!isCurrent()) return;
+      if (isPageHidden()) return;
+      if (qrTimerRef.current !== null) {
+        clearTimeout(qrTimerRef.current);
+      }
       qrTimerRef.current = setTimeout(pollOnce, delay);
     };
 
     const pollOnce = async () => {
       qrTimerRef.current = null;
-      if (!isCurrent()) return;
+      if (!isCurrent() || pollInFlight || isPageHidden()) return;
+      pollInFlight = true;
       try {
         const response = await api.post<ApiEnvelope<QrStatusPayload>>(
           '/login/qr/status',
           { qr_token: token },
-          { signal },
+          { signal, timeout: 10000 },
         );
         if (!isCurrent()) return;
         const body = response.data;
@@ -227,6 +242,8 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
 
         if (data.state === 'confirmed') {
           qrTokenRef.current = null;
+          qrVisibilityCleanupRef.current?.();
+          qrVisibilityCleanupRef.current = null;
           const loggedInUser = typeof data.username === 'string' ? data.username.trim() : '';
           if (!loggedInUser) {
             setQrState('error');
@@ -254,6 +271,8 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
 
         if (data.state === 'expired') {
           qrTokenRef.current = null;
+          qrVisibilityCleanupRef.current?.();
+          qrVisibilityCleanupRef.current = null;
           setQrState('expired');
           setQrError(data.msg || '二维码已失效，请点击刷新');
           return;
@@ -261,16 +280,25 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
 
         if (data.state === 'cancelled') {
           qrTokenRef.current = null;
+          qrVisibilityCleanupRef.current?.();
+          qrVisibilityCleanupRef.current = null;
           setQrState('cancelled');
           setQrError(data.msg || '已在手机端取消登录，请重新扫码');
           return;
         }
 
         qrTokenRef.current = null;
+        qrVisibilityCleanupRef.current?.();
+        qrVisibilityCleanupRef.current = null;
         setQrState('error');
         setQrError(data.msg || '扫码登录失败，请重新获取二维码');
       } catch (err: unknown) {
         if (!isCurrent()) return;
+        // Single-device mobile QR flow: switching to Chaoxing APP pauses the page in the background.
+        // Never count background network suspension as poll failures or destroy the active QR token.
+        if (isPageHidden()) {
+          return;
+        }
         consecutiveFailures += 1;
         if (consecutiveFailures < QR_MAX_POLL_FAILURES) {
           scheduleNext(QR_RETRY_INTERVAL_MS);
@@ -278,6 +306,8 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
         }
         const activeToken = qrTokenRef.current;
         qrTokenRef.current = null;
+        qrVisibilityCleanupRef.current?.();
+        qrVisibilityCleanupRef.current = null;
         cancelQrToken(activeToken);
         const transient = isTransientNetworkError(err);
         if (transient) {
@@ -291,6 +321,46 @@ export function useQrLogin({ onLoginSuccess }: UseQrLoginOptions = {}): UseQrLog
             transient ? DEFAULT_TRANSIENT_NETWORK_HINT : '检查扫码状态失败，请刷新二维码重试',
           ),
         );
+      } finally {
+        pollInFlight = false;
+      }
+    };
+
+    const handleResumePoll = () => {
+      if (!isCurrent() || !qrTokenRef.current || isPageHidden()) return;
+      consecutiveFailures = 0;
+      if (qrTimerRef.current !== null) {
+        clearTimeout(qrTimerRef.current);
+        qrTimerRef.current = null;
+      }
+      if (!pollInFlight) {
+        void pollOnce();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (isPageHidden()) {
+        if (qrTimerRef.current !== null) {
+          clearTimeout(qrTimerRef.current);
+          qrTimerRef.current = null;
+        }
+        return;
+      }
+      handleResumePoll();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleResumePoll);
+    }
+    qrVisibilityCleanupRef.current = () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleResumePoll);
       }
     };
 

@@ -169,8 +169,8 @@ export function QuizReviewSheet({
       description={subtitle}
       desktopVariant="side"
       desktopSize="xl"
-      snapPoints={[0.65, 0.95]}
       zIndexClass="z-[50]"
+      contentClassName="h-[var(--vkb-viewport-height,92dvh)] max-h-[var(--vkb-viewport-height,92dvh)] md:h-auto md:max-h-[calc(100dvh-1.5rem)]"
       dismissible={!submitting}
       closeLabel="暂时收起核验抽屉"
       footer={(
@@ -197,23 +197,23 @@ export function QuizReviewSheet({
             {editedCount > 0 && <span className="text-primary tnum">（将同步修正 {editedCount} 题）</span>}
           </label>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
             {onMinimize ? (
-              <Button type="button" variant="text" size="sm" disabled={submitting} onClick={handleMinimize}>
-                暂时收起
+              <Button type="button" variant="text" size="sm" aria-label="暂时收起" disabled={submitting} onClick={handleMinimize} className="shrink-0 px-2 sm:px-3">
+                <span className="hidden sm:inline">暂时</span>收起
               </Button>
             ) : <span />}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="text" size="sm" disabled={submitting} onClick={() => triggerAction('skip')}>
+            <div className="flex min-w-0 items-center justify-end gap-1.5 sm:gap-2">
+              <Button type="button" variant="text" size="sm" disabled={submitting} onClick={() => triggerAction('skip')} className="shrink-0 px-2 sm:px-3">
                 <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
                 跳过
               </Button>
-              <Button type="button" variant="outlined" size="sm" disabled={submitting} onClick={() => triggerAction('save_only')}>
+              <Button type="button" variant="outlined" size="sm" disabled={submitting} onClick={() => triggerAction('save_only')} className="shrink-0 px-2.5 sm:px-3">
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 仅保存
               </Button>
-              <Button type="button" variant="filled" size="sm" disabled={submitting} onClick={() => triggerAction('submit')}>
+              <Button type="button" variant="filled" size="sm" disabled={submitting} onClick={() => triggerAction('submit')} className="shrink-0">
                 {submitting
                   ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   : <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -242,7 +242,11 @@ export function QuizReviewSheet({
           </div>
 
           {questions.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5" role="navigation" aria-label="题号快速定位">
+            <div
+              className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap"
+              role="navigation"
+              aria-label="题号快速定位"
+            >
               {questions.map((q, idx) => {
                 const modified = Object.hasOwn(edits, q.id) && edits[q.id] !== (q.answer || '');
                 const chipCls = modified
@@ -256,7 +260,10 @@ export function QuizReviewSheet({
                     type="button"
                     onClick={() => scrollToQuestion(q)}
                     aria-label={`定位到第 ${idx + 1} 题`}
-                    className={cn('md-state-layer inline-flex h-7 min-w-[28px] items-center justify-center rounded-full px-2 text-xs font-semibold tnum', chipCls)}
+                    className={cn(
+                      'md-state-layer inline-flex h-9 min-w-[36px] shrink-0 items-center justify-center rounded-full px-2.5 text-xs font-semibold tnum sm:h-7 sm:min-w-[28px] sm:px-2',
+                      chipCls,
+                    )}
                   >
                     {idx + 1}
                   </button>

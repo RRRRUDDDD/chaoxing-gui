@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { useInRouterContext, useNavigate, type NavigateFunction } from 'react-router-dom';
-import { ResponsiveSheet } from '../../components/ui';
+import { AlertCircle, ChevronRight, Loader2, Play } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button, ResponsiveSheet } from '../../components/ui';
 import { useWindowSizeClass } from '../../hooks';
 import { isAndroidShell } from '../../lib/androidBridge';
 import { configSnapshot, defaultSettings } from '../../lib/courseSelection';
@@ -314,6 +316,9 @@ function CoursesPageContent({
       } else if (willNavigate) {
         useTaskStore.getState().ensurePolling();
       }
+    } else if (!isDesktopDual) {
+      const errMsg = useTaskStore.getState().startError || useSessionStore.getState().sessionError;
+      if (errMsg) toast.error(errMsg);
     }
   };
 
@@ -353,6 +358,31 @@ function CoursesPageContent({
         </h1>
       </header>
 
+      {!isDesktopDual && (startError || notice) && (
+        <div className="mb-2.5 space-y-2 px-0.5">
+          {startError && (
+            <div
+              role="alert"
+              data-testid="mobile-start-error"
+              className="flex items-start gap-2 rounded-[14px] bg-error-container px-3.5 py-2.5 text-xs leading-relaxed text-on-error-container"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 break-words">{startError}</span>
+            </div>
+          )}
+          {notice && (
+            <div
+              role="status"
+              data-testid="mobile-start-notice"
+              className="flex items-start gap-2 rounded-[14px] bg-warning-container px-3.5 py-2.5 text-xs leading-relaxed text-on-warning-container"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 break-words">{notice}</span>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className={cn('flex min-h-0 min-w-0 flex-1 gap-3 xl:gap-4', isDesktopDual ? 'flex-row overflow-hidden' : 'flex-col')}>
         <CourseListPanel
           courses={courses}
@@ -365,10 +395,16 @@ function CoursesPageContent({
           loading={loading}
           loadError={loadError}
           onReload={onReload}
+          isDesktopDual={isDesktopDual}
           isLinkMode={isLinkMode}
+          onOpenLinkConfig={!isDesktopDual ? () => setSheetOpen(true) : undefined}
           linkModeHint={homeworkUrlMode
-            ? '当前为按作业链接执行模式，无需勾选课程，请在右侧粘贴作业链接'
-            : '当前为按章节链接执行模式，无需勾选课程，请在右侧粘贴章节链接'}
+            ? (isDesktopDual
+              ? '当前为按作业链接执行模式，无需勾选课程，请在右侧粘贴作业链接'
+              : '当前为按作业链接执行模式，无需勾选课程，点击右侧按钮或下方参数栏粘贴作业链接')
+            : (isDesktopDual
+              ? '当前为按章节链接执行模式，无需勾选课程，请在右侧粘贴章节链接'
+              : '当前为按章节链接执行模式，无需勾选课程，点击右侧按钮或下方参数栏粘贴章节链接')}
         />
 
         {isDesktopDual && <StudyConfigPanel {...configPanelProps} className="w-[356px] shrink-0 xl:w-[380px]" />}
@@ -394,10 +430,61 @@ function CoursesPageContent({
             open={sheetOpen}
             onOpenChange={setSheetOpen}
             title={`${COURSE_TOOL_LABELS[taskType]}配置`}
-            snapPoints={[0.75, 0.95]}
             bodyClassName="p-0"
+            footer={(
+              <div className="space-y-2">
+                {(isRunning || Boolean(taskId)) && (
+                  <Button
+                    type="button"
+                    variant={isRunning ? 'tonal' : 'outlined'}
+                    size="default"
+                    className="w-full"
+                    onClick={navigateToMonitor}
+                  >
+                    <span>{isRunning ? '返回运行任务' : '查看上次任务'}</span>
+                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                )}
+
+                <Button type="button" variant="filled" size="lg" className="h-12 w-full" disabled={!canStart} onClick={() => void handleStart()}>
+                  {starting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      <span>任务启动中</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>{startLabel}</span>
+                    </>
+                  )}
+                </Button>
+
+                {targetSummary && <p className="text-center text-xs text-on-surface-variant tnum">{targetSummary}</p>}
+
+                {startError && (
+                  <div role="alert" className="flex items-start gap-2 rounded-[12px] bg-error-container px-3 py-2 text-xs leading-relaxed text-on-error-container">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 break-words">{startError}</span>
+                  </div>
+                )}
+
+                {notice && (
+                  <div role="alert" className="flex items-start gap-2 rounded-[12px] bg-warning-container px-3 py-2 text-xs leading-relaxed text-on-warning-container">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 break-words">{notice}</span>
+                  </div>
+                )}
+              </div>
+            )}
           >
-            <StudyConfigPanel {...configPanelProps} showHeader={false} className="rounded-none bg-transparent" />
+            <StudyConfigPanel
+              {...configPanelProps}
+              showHeader={false}
+              showFooter={false}
+              embeddedInSheet
+              className="rounded-none bg-transparent"
+            />
           </ResponsiveSheet>
         </>
       )}

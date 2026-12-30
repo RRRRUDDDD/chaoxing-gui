@@ -47,7 +47,7 @@ export function UnsavedChangesBar({
     <div
       data-testid="unsaved-changes-bar"
       className={cn(
-        'fixed inset-x-3 bottom-[84px] z-30 mx-auto max-w-3xl md:inset-x-6 md:bottom-5',
+        'fixed inset-x-3 bottom-[calc(var(--app-bottom-dock-offset,76px)+10px)] z-30 mx-auto max-w-3xl min-[600px]:inset-x-6 min-[600px]:bottom-5',
         className,
       )}
     >

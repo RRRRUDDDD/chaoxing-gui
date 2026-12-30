@@ -1,5 +1,17 @@
 import { memo } from 'react';
-import { Badge, CopyButton } from '../../components/ui';
+import { Download, ExternalLink, Share2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge, Button, CopyButton } from '../../components/ui';
+import {
+  exportAndroidFileToDownloads,
+  isAndroidShell,
+  openAndroidFile,
+  shareAndroidFile,
+} from '../../lib/androidBridge';
+import { useCapabilities } from '../../lib/capabilities';
+import { isTauriDesktop } from '../../lib/desktopBridge';
+import { triggerHttpDownload } from '../../lib/downloadFile';
+import { validTaskId } from '../../lib/sessionStore';
 import { resultLabels } from '../../lib/taskPolling';
 
 export interface CourseToolResultItem {
@@ -25,6 +37,7 @@ export interface CourseToolResultItem {
 export interface CourseToolResultsProps {
   results?: CourseToolResultItem[];
   taskType?: string;
+  taskId?: string | null;
 }
 
 const labelsMap: Record<string, string> = resultLabels;
@@ -63,9 +76,14 @@ function collectManualLines(result: CourseToolResultItem): string[] {
 export const CourseToolResults = memo(function CourseToolResults({
   results = [],
   taskType,
+  taskId = null,
 }: CourseToolResultsProps) {
+  const androidShell = isAndroidShell();
+  const desktop = isTauriDesktop();
+  const { capabilities } = useCapabilities();
   if (!Array.isArray(results) || results.length === 0) return null;
   const isHomeworkTask = taskType === 'homework';
+  const canHttpDownload = taskType === 'download' && !desktop && capabilities.http_file_downloads && validTaskId(taskId);
 
   return (
     <section
@@ -154,6 +172,74 @@ export const CourseToolResults = memo(function CourseToolResults({
                 <p className="selectable-content break-all font-mono text-[11px] text-on-surface-variant">
                   {result.path}
                 </p>
+              )}
+
+              {taskType === 'download' && result.status === 'completed' && result.path && (canHttpDownload || androidShell) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {canHttpDownload && result.id && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => {
+                        const url = `/api/task/${encodeURIComponent(taskId as string)}/downloads/${encodeURIComponent(result.id as string)}`;
+                        const res = triggerHttpDownload(url, result.name || undefined);
+                        if (!res.ok) {
+                          toast.error(res.error || '触发文件下载失败');
+                        }
+                      }}
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{androidShell ? '保存到系统下载' : '下载文件'}</span>
+                    </Button>
+                  )}
+                  {androidShell && !canHttpDownload && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="tonal"
+                      onClick={() => {
+                        const res = exportAndroidFileToDownloads(result.path as string, result.name || '');
+                        if (res.ok) {
+                          toast.success(`已保存至 ${res.displayPath || '系统下载目录'}`);
+                        } else {
+                          toast.error(res.error || '导出失败');
+                        }
+                      }}
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>保存到系统下载</span>
+                    </Button>
+                  )}
+                  {androidShell && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outlined"
+                        onClick={() => {
+                          const res = openAndroidFile(result.path as string);
+                          if (!res.ok) toast.error(res.error || '无法打开文件');
+                        }}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>打开</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="text"
+                        onClick={() => {
+                          const res = shareAndroidFile(result.path as string);
+                          if (!res.ok) toast.error(res.error || '无法分享文件');
+                        }}
+                      >
+                        <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>分享</span>
+                      </Button>
+                    </>
+                  )}
+                </div>
               )}
 
               {isHomeworkTask && result.total_questions != null && (

@@ -5,12 +5,14 @@ import {
   Download,
   Loader2,
   ScanFace,
+  Share2,
   SkipForward,
   Smartphone,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, ResponsiveSheet } from '../../components/ui';
-import { useIsMobileSheet } from '../../hooks';
+import { useIsMobileSheet, useMediaQuery } from '../../hooks';
+import { isAndroidShell } from '../../lib/androidBridge';
 import { downloadDataUrlFile } from '../../lib/downloadFile';
 import { cn } from '../../lib/utils';
 
@@ -19,6 +21,7 @@ export interface FaceVerifyChallenge {
   state?: string;
   status?: string;
   qr_base64?: string;
+  qr_content_url?: string;
   poll_count?: number;
   course_name?: string;
   chapter_name?: string;
@@ -44,16 +47,35 @@ export function FaceVerifyModal({
   onMinimize,
 }: FaceVerifyModalProps) {
   const isMobileSheet = useIsMobileSheet();
-  const [confirmSkip, setConfirmSkip] = useState(false);
-  const [downloadHint, setDownloadHint] = useState('');
+  const isTouch = useMediaQuery('(pointer: coarse)', false);
+  const androidShell = isAndroidShell();
+  const challengeVerifyId = challenge?.verify_id || '';
+  const challengeRawQr = challenge?.qr_base64 || '';
+  const challengeKey = `${challengeVerifyId}::${challengeRawQr}`;
+
+  const [confirmSkipState, setConfirmSkipState] = useState<{ key: string; active: boolean }>({
+    key: '',
+    active: false,
+  });
+  const [downloadHintState, setDownloadHintState] = useState<{ key: string; text: string }>({
+    key: '',
+    text: '',
+  });
+  const confirmSkip = confirmSkipState.key === challengeKey && confirmSkipState.active;
+  const setConfirmSkip = (active: boolean) => setConfirmSkipState({ key: challengeKey, active });
+  const downloadHint = downloadHintState.key === challengeKey ? downloadHintState.text : '';
+  const setDownloadHint = (text: string) => setDownloadHintState({ key: challengeKey, text });
 
   if (!challenge) return null;
 
   const isVerified = challenge.state === 'verified';
-  const rawQr = challenge.qr_base64 || '';
+  const rawQr = challengeRawQr;
   const qrSrc = rawQr.startsWith('data:')
     ? rawQr
     : (rawQr ? `data:image/png;base64,${rawQr}` : '');
+  const canWebShare = !androidShell
+    && typeof navigator !== 'undefined'
+    && typeof navigator.share === 'function';
   const pollCount = Number(challenge.poll_count) || 0;
 
   const breadcrumb = [
@@ -192,10 +214,10 @@ export function FaceVerifyModal({
             <img
               src={qrSrc}
               alt="人脸识别验证二维码"
-              className="qr-safe-img h-52 w-52 object-contain"
+              className="qr-safe-img h-52 w-52 object-contain [@media(max-height:500px)]:h-40 [@media(max-height:500px)]:w-40"
             />
           ) : (
-            <div className="flex h-52 w-52 items-center justify-center text-xs text-[#444746]">
+            <div className="flex h-52 w-52 items-center justify-center text-xs text-[#444746] [@media(max-height:500px)]:h-40 [@media(max-height:500px)]:w-40">
               二维码加载中…
             </div>
           )}
@@ -233,18 +255,45 @@ export function FaceVerifyModal({
 
         {qrSrc && !isVerified && (
           <div className="mt-3.5 flex w-full flex-col items-center gap-1.5">
-            <Button
-              type="button"
-              variant="tonal"
-              size="sm"
-              className={isMobileSheet ? 'w-full' : 'w-full sm:w-auto'}
-              onClick={() => void handleDownloadQr()}
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              保存二维码图片
-            </Button>
+            <div className="flex w-full flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                variant="tonal"
+                size="sm"
+                className={isMobileSheet || isTouch ? 'flex-1 sm:flex-none' : 'w-full sm:w-auto'}
+                onClick={() => void handleDownloadQr()}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                保存二维码图片
+              </Button>
+              {canWebShare && (
+                <Button
+                  type="button"
+                  variant="outlined"
+                  size="sm"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch(qrSrc);
+                      const blob = await res.blob();
+                      const file = new File([blob], `face-verify-${challenge.verify_id || 'qr'}.png`, {
+                        type: blob.type || 'image/png',
+                      });
+                      if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [file] })) {
+                        await navigator.share({ files: [file], title: '人脸验证二维码' });
+                        setDownloadHint('已呼起系统分享，可选择「存储图像」至相册。');
+                      }
+                    } catch {
+                      // User cancelled or share unavailable
+                    }
+                  }}
+                >
+                  <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  分享存图
+                </Button>
+              )}
+            </div>
             <p className="text-center text-xs leading-relaxed text-on-surface-variant">
-              {downloadHint || (isMobileSheet
+              {downloadHint || (isMobileSheet || isTouch || androidShell
                 ? '也可长按上方二维码保存至相册，再打开学习通 APP → 扫一扫 → 选择相册图片'
                 : '手机端可直接长按二维码保存至相册，再打开学习通 APP 扫一扫')}
             </p>

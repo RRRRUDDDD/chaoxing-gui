@@ -7,6 +7,8 @@ import { aiApi } from '../../api/aiApi';
 import {
   Badge, Button, Card, FilterChip, Input, Label,
 } from '../../components/ui';
+import { isAndroidShell } from '../../lib/androidBridge';
+import { useCapabilities } from '../../lib/capabilities';
 import { SettingCardHeader } from './components';
 import {
   QUICK_SETUP_IDS,
@@ -60,6 +62,8 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const { is_android: isAndroid } = useCapabilities();
+  const isMobileEnv = isAndroid || isAndroidShell() || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches));
 
   // Local / LAN LLM discovery state
   const [scanHost, setScanHost] = useState('');
@@ -226,12 +230,12 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
                 setErrorMessage('');
               }}
             >
-              {p.displayName}
+              {p.id === 'ollama' && isMobileEnv ? 'Ollama 局域网' : p.displayName}
             </FilterChip>
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <Input
             aria-label="扫描主机地址"
             value={scanHost}
@@ -239,8 +243,12 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
               setScanHost(e.target.value);
               if (scanError) setScanError('');
             }}
-            placeholder="默认 127.0.0.1（可选局域网 IP）"
-            className="h-8 w-52 font-mono text-xs"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={isMobileEnv ? '填写电脑局域网 IP（如 192.168.1.8）' : '默认 127.0.0.1（可选局域网 IP）'}
+            className="h-9 w-full font-mono text-base sm:w-52 [@media(pointer:fine)]:h-8 [@media(pointer:fine)]:text-xs"
           />
           <Button
             type="button"
@@ -250,7 +258,7 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
             onClick={() => void handleScanLocalModels()}
           >
             <Radar className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>扫描本地模型</span>
+            <span>{isMobileEnv ? '扫描局域网模型' : '扫描本地模型'}</span>
           </Button>
         </div>
       </div>
@@ -340,7 +348,7 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
         {isOllama ? (
           <>
             <div className="space-y-1.5 sm:col-span-4">
-              <Label htmlFor="quick-setup-ollama-url">本地服务 Base URL</Label>
+              <Label htmlFor="quick-setup-ollama-url">{isMobileEnv ? 'Ollama 局域网 Base URL' : '本地服务 Base URL'}</Label>
               <Input
                 id="quick-setup-ollama-url"
                 value={effectiveLocalBaseUrl}
@@ -348,8 +356,12 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
                   setLocalBaseUrl(e.target.value);
                   if (errorMessage) setErrorMessage('');
                 }}
-                placeholder="http://127.0.0.1:11434/v1"
-                className="font-mono text-xs"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder={isMobileEnv ? 'http://192.168.x.x:11434/v1' : 'http://127.0.0.1:11434/v1'}
+                className="font-mono text-base [@media(pointer:fine)]:text-xs"
               />
             </div>
             <div className="space-y-1.5 sm:col-span-3">
@@ -362,8 +374,12 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
                   setSelectedLocalModel(null);
                   if (errorMessage) setErrorMessage('');
                 }}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 placeholder="例如 qwen3:8b"
-                className="font-mono text-xs"
+                className="font-mono text-base [@media(pointer:fine)]:text-xs"
               />
             </div>
           </>
@@ -379,8 +395,12 @@ export function QuickSetupCard({ platforms, onApplyQuickSetup }: QuickSetupCardP
                   setApiKey(e.target.value);
                   if (errorMessage) setErrorMessage('');
                 }}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 placeholder="输入 API Key（如 sk-...）"
-                className="pr-10 font-mono text-xs"
+                className="pr-10 font-mono text-base [@media(pointer:fine)]:text-xs"
               />
               <button
                 type="button"

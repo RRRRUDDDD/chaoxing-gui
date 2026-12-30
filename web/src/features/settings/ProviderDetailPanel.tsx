@@ -160,12 +160,16 @@ export function ProviderDetailPanel({
               type={showKey ? 'text' : 'password'}
               value={platform.apiKey || ''}
               onChange={(e) => onUpdatePlatform(platform.id, { apiKey: e.target.value })}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               placeholder={
                 isOllama
                   ? '本地 Ollama 通常无需填写'
                   : '输入该平台的 API Key（如 sk-...）'
               }
-              className="pr-10 font-mono text-xs"
+              className="pr-10 font-mono text-base [@media(pointer:fine)]:text-xs"
             />
             <button
               type="button"

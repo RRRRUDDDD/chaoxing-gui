@@ -15,6 +15,7 @@ import {
   isAndroidShell,
   requestAndroidNotificationPermission,
 } from '../../lib/androidBridge';
+import { useCapabilities } from '../../lib/capabilities';
 import { desktopBridge, isTauriDesktop } from '../../lib/desktopBridge';
 import { getDefaultDownloadDir, loadDownloadDir, saveDownloadDir } from '../../lib/downloadDir';
 import { useTheme } from '../../lib/themeContext';
@@ -22,6 +23,7 @@ import { useSessionStore } from '../../stores';
 import {
   SettingCardFooter, SettingCardHeader, SettingToggleRow,
 } from './components';
+import { DiagnosticsCard } from './DiagnosticsCard';
 import { NOTIFICATION_PROVIDERS, type ChaoxingSettingsDraft } from './settingsHelpers';
 import type { ChaoxingUpdater } from './useSettingsDraft';
 
@@ -82,6 +84,20 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
     return info ? info.notificationsEnabled : null;
   });
 
+  useEffect(() => {
+    if (!isAndroidShell() || typeof window === 'undefined') return undefined;
+    const refreshShell = () => {
+      const info = getAndroidShellInfo();
+      if (info) setAndroidNotifEnabled(info.notificationsEnabled);
+    };
+    window.addEventListener('cx-android-shell-changed', refreshShell);
+    window.addEventListener('focus', refreshShell);
+    return () => {
+      window.removeEventListener('cx-android-shell-changed', refreshShell);
+      window.removeEventListener('focus', refreshShell);
+    };
+  }, []);
+
   const [encryptionStatus, setEncryptionStatus] = useState<EncryptionStatusState>({
     enabled: false,
     backend: '',
@@ -93,6 +109,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
   const [encryptionUpdating, setEncryptionUpdating] = useState(false);
   const [encryptionError, setEncryptionError] = useState('');
   const [confirmDisableEncryptionOpen, setConfirmDisableEncryptionOpen] = useState(false);
+  const { capabilities } = useCapabilities();
 
   const hasDraft = Boolean(chaoxingDraft);
 
@@ -133,10 +150,14 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
   const androidShell = isAndroidShell();
   const androidInfo = androidShell ? getAndroidShellInfo() : null;
   const desktop = isTauriDesktop() && !androidShell;
+  const canShutdown = capabilities.shutdown;
+  const canWindowsToast = capabilities.windows_toast;
   const defaultDownloadDir = getDefaultDownloadDir();
-  const visibleNotificationProviders = androidShell
-    ? NOTIFICATION_PROVIDERS.filter((item) => item.value !== 'Windows' || provider === 'Windows')
+  const visibleNotificationProviders = !canWindowsToast
+    ? NOTIFICATION_PROVIDERS.filter((item) => item.value !== 'Windows')
     : NOTIFICATION_PROVIDERS;
+  const effectiveProvider = !canWindowsToast && provider === 'Windows' ? '' : provider;
+  const legacyWindowsOnMobile = !canWindowsToast && provider === 'Windows';
   const showAndroidNotifPermissionRow = androidShell
     && (androidInfo?.sdkInt ?? 0) >= 33
     && androidNotifEnabled === false;
@@ -308,9 +329,9 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
         <SettingCardHeader
           icon={Bell}
           tone="primary"
-          title={androidShell ? '任务通知' : '任务通知与完成后行为'}
+          title={!canShutdown ? '任务通知' : '任务通知与完成后行为'}
           description={
-            androidShell
+            !canShutdown
               ? '学习任务完成、异常中断或需要处理时的推送方式'
               : '学习任务完成、异常中断或需要处理时的推送方式与自动关机策略'
           }
@@ -321,7 +342,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
             <Label htmlFor="pref-notify-provider">通知渠道</Label>
             <Select
               id="pref-notify-provider"
-              value={provider}
+              value={effectiveProvider}
               onChange={(e) => updateNotification('provider', e.target.value)}
             >
               {visibleNotificationProviders.map((item) => (
@@ -345,11 +366,13 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
             </div>
           ) : (
             <div className="flex flex-col justify-center rounded-[12px] border border-outline-variant/40 bg-surface-container px-3.5 py-2.5 text-xs leading-relaxed text-on-surface-variant">
-              {provider === 'Windows'
-                ? '直接推送 Windows 系统桌面通知，无需额外配置 Webhook 地址。'
-                : !provider
-                  ? '当前未开启任务通知，可按需选择系统通知或外部 Webhook 推送渠道。'
-                  : `已选择 ${providerMeta.label}，请在下方填写对应的推送 URL。`}
+              {legacyWindowsOnMobile
+                ? '当前为非 Windows 平台，历史配置中的 Windows 桌面通知已自动停用，如需推送请选择外部 Webhook 渠道。'
+                : provider === 'Windows'
+                  ? '直接推送 Windows 系统桌面通知，无需额外配置 Webhook 地址。'
+                  : !provider
+                    ? '当前未开启任务通知，可按需选择外部 Webhook 推送渠道。'
+                    : `已选择 ${providerMeta.label}，请在下方填写对应的推送 URL。`}
             </div>
           )}
 
@@ -387,7 +410,7 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
           </div>
         )}
 
-        {!androidShell && (
+        {canShutdown && (
           <div
             className="rounded-[14px] border border-outline-variant/50 bg-app-canvas px-4 py-1"
             data-testid="shutdown-card"
@@ -639,9 +662,11 @@ export function PreferencesSection({ chaoxingDraft, onUpdateChaoxing }: Preferen
           ) : null}
         />
       </Card>
+
+      {!desktop && <DiagnosticsCard />}
       </div>
 
-      {!androidShell && (
+      {canShutdown && (
         <ConfirmDialog
           open={confirmShutdownOpen}
           title="确认开启完成后自动关机"

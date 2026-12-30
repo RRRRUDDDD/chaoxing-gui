@@ -35,7 +35,12 @@ interface DiscoveredOllamaModel {
 
 function isProviderConfigured(p: AiPlatform): boolean {
   if (p.enabled === false) return false;
-  if (p.id === 'ollama') return true;
+  if (p.id === 'ollama') {
+    const baseUrl = String(p.baseUrl || '').trim();
+    const hasEnabledModel = Array.isArray(p.models) && p.models.some((m) => m.enabled !== false);
+    const hasCustomUrl = Boolean(baseUrl) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
+    return hasEnabledModel && (hasCustomUrl || Boolean(String(p.apiKey || '').trim()));
+  }
   return Boolean(String(p.apiKey || '').trim());
 }
 
@@ -405,7 +410,12 @@ export function ModelsSection({
           onQueryChange={setQuery}
           onSelectPlatform={(pid) => {
             setActivePlatformId(pid);
-            if (isCompact) setMobileDetailId(pid);
+            if (isCompact) {
+              setMobileDetailId(pid);
+              const mainEl = document.getElementById('app-main-content');
+              if (mainEl) mainEl.scrollTo({ top: 0 });
+              else window.scrollTo({ top: 0 });
+            }
           }}
           onAddPlatform={handleAddPlatform}
         />

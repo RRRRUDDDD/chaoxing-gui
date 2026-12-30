@@ -9,7 +9,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { Button, ConfirmDialog, Label, Skeleton, SkeletonCard, Switch } from '../../components/ui';
-import { isAndroidShell } from '../../lib/androidBridge';
+import { useCapabilities } from '../../lib/capabilities';
 import { normalizeSubmitMode, updateTikuSettings } from '../../lib/courseSelection';
 import { cn } from '../../lib/utils';
 import { BankStrategySection } from './BankStrategySection';
@@ -55,6 +55,7 @@ export interface StudyConfigPanelProps {
   disabled?: boolean;
   showHeader?: boolean;
   showFooter?: boolean;
+  embeddedInSheet?: boolean;
   className?: string;
 }
 
@@ -88,11 +89,13 @@ export function StudyConfigPanel({
   disabled = false,
   showHeader = true,
   showFooter = true,
+  embeddedInSheet = false,
   className = '',
 }: StudyConfigPanelProps) {
   const [pendingAutoAction, setPendingAutoAction] = useState<PendingAutoAction | null>(null);
   const [confirmingShutdown, setConfirmingShutdown] = useState(false);
-  const androidShell = isAndroidShell();
+  const { capabilities } = useCapabilities();
+  const canShutdown = capabilities.shutdown;
 
   const submitMode = normalizeSubmitMode(settings.tiku_config?.submit) as SubmitMode;
   const bankHealth = getBankHealthSummary(settings.tiku_config);
@@ -195,7 +198,26 @@ export function StudyConfigPanel({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-5">
+        {!showHeader && (saving || saveStatus) && (
+          <div className="flex shrink-0 items-center justify-end border-b border-outline-variant/40 px-4 py-2 text-xs">
+            {saving && <span role="status" className="text-on-surface-variant">正在自动保存…</span>}
+            {!saving && saveStatus?.type === 'success' && (
+              <span role="status" className="text-tertiary">{saveStatus.message}</span>
+            )}
+            {!saving && saveStatus?.type === 'error' && (
+              <span role="alert" className="inline-flex items-center gap-1.5 text-error">
+                <span>保存失败</span>
+                {onRetrySave && (
+                  <button type="button" onClick={onRetrySave} className="font-semibold underline underline-offset-2">
+                    重试
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className={cn('space-y-5 p-4 sm:p-5', !embeddedInSheet && 'min-h-0 flex-1 overflow-y-auto overscroll-contain')}>
           {taskType === 'study' ? (
             <StudyQuickControls
               settings={settings}
@@ -228,7 +250,7 @@ export function StudyConfigPanel({
 
           {/* 任务结束联动快捷行 */}
           <div className="space-y-3 border-t border-outline-variant/50 pt-4">
-            {!androidShell && (
+            {canShutdown && (
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">
                   <Power className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
@@ -321,7 +343,7 @@ export function StudyConfigPanel({
         onCancel={() => setPendingAutoAction(null)}
       />
 
-      {!androidShell && (
+      {canShutdown && (
         <ConfirmDialog
           open={confirmingShutdown}
           title="确认开启完成后自动关机"

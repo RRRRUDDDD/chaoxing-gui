@@ -413,6 +413,8 @@ export function TaskMonitorPage({
           onStop={handleStop}
         />
 
+        {noticesEl}
+
         <SegmentedButton
           fullWidth
           size="sm"
@@ -424,7 +426,7 @@ export function TaskMonitorPage({
             }
           }}
           options={[
-            { value: 'progress', label: '进度' },
+            { value: 'progress', label: catalogReadyForSelection ? '进度 •' : '进度' },
             { value: 'details', label: '明细' },
             { value: 'logs', label: `日志 (${logs.length})` },
           ]}
@@ -432,13 +434,12 @@ export function TaskMonitorPage({
 
         {mobileTab === 'progress' && (
           <div className="space-y-3 pb-4">
-            {noticesEl}
             {toolMonitorEl}
             <ActiveJobsCard activeJobs={activeJobs} />
             {showLivePreview && (
               <LivePreviewDrawer livePreview={livePreview} taskStatus={taskStatus?.status} />
             )}
-            <TaskMonitorSummary {...summaryProps} canStop={false} />
+            <TaskMonitorSummary {...summaryProps} canStop={false} hideProgressCard />
           </div>
         )}
 
@@ -447,7 +448,10 @@ export function TaskMonitorPage({
         )}
 
         {mobileTab === 'logs' && (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            data-testid="mobile-log-viewer-container"
+            className="flex h-[calc(100dvh-var(--app-bottom-dock-offset,92px)-240px)] min-h-[260px] max-h-[64dvh] flex-col"
+          >
             <ExecutionLogViewer logs={logs} truncated={logsTruncated} fillHeight />
           </div>
         )}

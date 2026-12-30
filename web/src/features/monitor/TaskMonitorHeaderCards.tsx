@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, StopCircle } from 'lucide-react';
 import { Badge, Button, Progress } from '../../components/ui';
 import { cn } from '../../lib/utils';
@@ -42,22 +42,35 @@ export function StopTaskButton({
 }: StopTaskButtonProps) {
   const [countdown, setCountdown] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-  }, []);
-
-  if (!canStop) return null;
-
-  const armed = countdown > 0;
-
-  const disarm = () => {
+  const disarm = useCallback(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
     setCountdown(0);
-  };
+  }, []);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+  }, []);
+
+  const armed = countdown > 0;
+
+  useEffect(() => {
+    if (!armed) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (buttonRef.current && event.target instanceof Node && buttonRef.current.contains(event.target)) {
+        return;
+      }
+      disarm();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [armed, disarm]);
+
+  if (!canStop) return null;
 
   const handleClick = () => {
     if (stopPending) return;
@@ -84,14 +97,14 @@ export function StopTaskButton({
 
   return (
     <Button
+      ref={buttonRef}
       type="button"
       variant={armed ? 'error' : 'outlined'}
       size={size}
       onClick={handleClick}
-      onBlur={disarm}
       disabled={stopPending}
       aria-label={armed ? '确认停止任务' : '停止任务'}
-      className={cn('tnum', className)}
+      className={cn('tnum [@media(pointer:coarse)]:min-h-[40px]', className)}
     >
       {stopPending
         ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -116,12 +129,12 @@ export const MobileCompactProgressCard = memo(function MobileCompactProgressCard
   return (
     <section
       aria-label="任务进度摘要"
-      className="max-h-[132px] shrink-0 rounded-[20px] bg-app-canvas px-4 py-3 shadow-md-1"
+      className="shrink-0 rounded-[20px] bg-app-canvas px-4 py-3 shadow-md-1"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <h1 className="truncate text-sm font-semibold text-on-surface">{title}</h1>
-          <Badge variant={statusInfo.badgeVariant} size="sm">{statusInfo.text}</Badge>
+          <Badge variant={statusInfo.badgeVariant} size="sm" className="shrink-0">{statusInfo.text}</Badge>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-xs font-semibold text-primary tnum">

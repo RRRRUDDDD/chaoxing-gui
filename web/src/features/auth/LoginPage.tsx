@@ -4,6 +4,8 @@ import { AlertTriangle, KeyRound, QrCode, RefreshCw } from 'lucide-react';
 import { Button, LinearProgress, SegmentedButton } from '../../components/ui';
 import ThemeToggle from '../../components/ThemeToggle';
 import api from '../../api/axios';
+import { isAndroidShell } from '../../lib/androidBridge';
+import { useCapabilities } from '../../lib/capabilities';
 import { sessionStore } from '../../lib/sessionStore';
 import { loginLabels } from '../../lib/uiText';
 import { useSessionStore, useTaskStore } from '../../stores';
@@ -254,6 +256,13 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     }
   };
 
+  const focusUserInputIfFinePointer = useCallback(() => {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) {
+      return;
+    }
+    requestAnimationFrame(() => userInputRef.current?.focus());
+  }, []);
+
   const handleCancelRestore = () => {
     requestRef.current?.abort();
     requestRef.current = null;
@@ -263,7 +272,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     setErrorTransient(false);
     setTransientRestore(null);
     setQrNotice('');
-    requestAnimationFrame(() => userInputRef.current?.focus());
+    focusUserInputIfFinePointer();
   };
 
   const handleModeChange = (nextMode: string | string[]) => {
@@ -278,7 +287,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     } else {
       stopQrSession();
       setLoginMode('password');
-      requestAnimationFrame(() => userInputRef.current?.focus());
+      focusUserInputIfFinePointer();
     }
   };
 
@@ -303,7 +312,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
       } finally {
         if (!controller.signal.aborted) {
           setRestoring(false);
-          requestAnimationFrame(() => userInputRef.current?.focus());
+          focusUserInputIfFinePointer();
         }
       }
     };
@@ -313,7 +322,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
       if (requestRef.current === controller) requestRef.current = null;
       stopQrSession({ resetState: false });
     };
-  }, [attemptSavedSessionRestore, stopQrSession]);
+  }, [attemptSavedSessionRestore, focusUserInputIfFinePointer, stopQrSession]);
 
   const modeOptions = useMemo(() => [
     {
@@ -328,11 +337,14 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     },
   ], []);
 
+  const { is_android: isAndroid } = useCapabilities();
+  const isTouchMobile = isAndroid || isAndroidShell() || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches));
+
   return (
-    <main className="relative flex min-h-dvh items-center justify-center bg-surface-container px-4 py-8 text-on-surface">
+    <main className="pt-safe pb-safe px-safe relative flex min-h-dvh flex-col items-center justify-center bg-surface-container px-4 py-6 text-on-surface">
       {inRouter && <RouterNavBridge navRef={navRef} />}
 
-      <div className="absolute right-4 top-4">
+      <div className="mb-3 flex w-full max-w-[420px] justify-end sm:fixed sm:right-4 sm:top-4 sm:mb-0 sm:w-auto">
         <ThemeToggle />
       </div>
 
@@ -389,7 +401,9 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
                       <p className="font-medium">网络或加密连接暂时异常</p>
                       <p className="break-words">{transientRestore.message}</p>
                       <p className="text-xs opacity-90">
-                        已保留本地登录状态，排查代理、Watt Toolkit 或杀软 HTTPS 扫描后可点击重试。
+                        {isTouchMobile
+                          ? '已保留本地登录状态，请检查手机网络、代理或 VPN 设置后点击重试。'
+                          : '已保留本地登录状态，排查代理、Watt Toolkit 或杀软 HTTPS 扫描后可点击重试。'}
                       </p>
                     </div>
                   </div>

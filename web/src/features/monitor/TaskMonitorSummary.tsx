@@ -67,6 +67,7 @@ export interface TaskMonitorSummaryProps {
   recentTasks?: RecentTaskItem[];
   onSelectRecentTask?: (taskId: string) => void;
   shutdownFlags: ShutdownFlags;
+  hideProgressCard?: boolean;
 }
 
 const toolLabelsMap: Record<string, string> = courseToolLabels;
@@ -91,6 +92,7 @@ export const TaskMonitorSummary = memo(function TaskMonitorSummary({
   recentTasks = [],
   onSelectRecentTask,
   shutdownFlags,
+  hideProgressCard = false,
 }: TaskMonitorSummaryProps) {
   const [metaOpen, setMetaOpen] = useState(false);
 
@@ -169,54 +171,78 @@ export const TaskMonitorSummary = memo(function TaskMonitorSummary({
         </DropdownMenu>
       </div>
 
-      <div className="space-y-2 rounded-[16px] bg-app-canvas p-4">
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="text-xs text-on-surface-variant tnum">
-            {knownTotal ? `${taskStatus?.progress || 0} / ${taskStatus?.total} ${isToolTask ? '条目' : '课程'}` : '等待进度总量'}
-          </span>
-          <span className="text-lg font-semibold text-primary tnum">
-            {knownTotal ? `${Math.round(progress)}%` : '--'}
-          </span>
-        </div>
+      {!hideProgressCard && (
+        <div className="space-y-2 rounded-[16px] bg-app-canvas p-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-xs text-on-surface-variant tnum">
+              {knownTotal ? `${taskStatus?.progress || 0} / ${taskStatus?.total} ${isToolTask ? '条目' : '课程'}` : '等待进度总量'}
+            </span>
+            <span className="text-lg font-semibold text-primary tnum">
+              {knownTotal ? `${Math.round(progress)}%` : '--'}
+            </span>
+          </div>
 
-        <Progress value={knownTotal ? progress : null} indeterminate={!knownTotal} size="md" ariaLabel={isToolTask ? '整体任务进度' : '整体学习进度'} />
+          <Progress value={knownTotal ? progress : null} indeterminate={!knownTotal} size="md" ariaLabel={isToolTask ? '整体任务进度' : '整体学习进度'} />
 
-        {taskId && (
-          <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-on-surface-variant">
-            <span className="shrink-0">任务 ID</span>
-            <div className="flex min-w-0 items-center gap-1">
-              <span className="selectable-content truncate font-mono text-on-surface" title={taskId}>
-                {taskId}
-              </span>
-              <CopyButton text={taskId} label="复制" copiedLabel="已复制" size="xs" />
+          {taskId && (
+            <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-on-surface-variant">
+              <span className="shrink-0">任务 ID</span>
+              <div className="flex min-w-0 items-center gap-1">
+                <span className="selectable-content truncate font-mono text-on-surface" title={taskId}>
+                  {taskId}
+                </span>
+                <CopyButton text={taskId} label="复制" copiedLabel="已复制" size="xs" />
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {!terminal && taskStatus?.current_course && (
-          <div className="mt-3 rounded-[12px] bg-surface-container p-3">
-            <p className="text-[11px] font-medium text-primary">{isToolTask ? '正在处理' : '正在学习'}</p>
-            <p className="mt-0.5 truncate text-sm font-medium text-on-surface" title={taskStatus.current_course}>
-              {taskStatus.current_course}
-            </p>
-            {taskStatus.current_chapter && (
-              <p className="mt-0.5 line-clamp-2 text-xs text-on-surface-variant" title={taskStatus.current_chapter}>
-                {taskStatus.current_chapter}
+          {!terminal && taskStatus?.current_course && (
+            <div className="mt-3 rounded-[12px] bg-surface-container p-3">
+              <p className="text-[11px] font-medium text-primary">{isToolTask ? '正在处理' : '正在学习'}</p>
+              <p className="mt-0.5 truncate text-sm font-medium text-on-surface" title={taskStatus.current_course}>
+                {taskStatus.current_course}
               </p>
-            )}
-            {isToolTask && taskStatus.current_task && (
-              <p className="mt-1 break-words text-[11px] text-on-surface-variant">{taskStatus.current_task}</p>
-            )}
-          </div>
-        )}
+              {taskStatus.current_chapter && (
+                <p className="mt-0.5 line-clamp-2 text-xs text-on-surface-variant" title={taskStatus.current_chapter}>
+                  {taskStatus.current_chapter}
+                </p>
+              )}
+              {isToolTask && taskStatus.current_task && (
+                <p className="mt-1 break-words text-[11px] text-on-surface-variant">{taskStatus.current_task}</p>
+              )}
+            </div>
+          )}
 
-        {taskStatus?.error && (
-          <div role="alert" className="mt-3 flex items-start gap-2 rounded-[12px] bg-error-container p-3 text-xs text-on-error-container">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <p className="min-w-0 break-words leading-relaxed">{taskStatus.error}</p>
-          </div>
-        )}
-      </div>
+          {taskStatus?.error && (
+            <div role="alert" className="mt-3 flex items-start gap-2 rounded-[12px] bg-error-container p-3 text-xs text-on-error-container">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <p className="min-w-0 break-words leading-relaxed">{taskStatus.error}</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {hideProgressCard && (taskId || taskStatus?.error) && (
+        <div className="space-y-2 rounded-[16px] bg-app-canvas px-4 py-3">
+          {taskId && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+              <span className="shrink-0">任务 ID</span>
+              <div className="flex min-w-0 items-center gap-1">
+                <span className="selectable-content truncate font-mono text-on-surface" title={taskId}>
+                  {taskId}
+                </span>
+                <CopyButton text={taskId} label="复制" copiedLabel="已复制" size="xs" />
+              </div>
+            </div>
+          )}
+          {taskStatus?.error && (
+            <div role="alert" className="flex items-start gap-2 rounded-[12px] bg-error-container p-3 text-xs text-on-error-container">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <p className="min-w-0 break-words leading-relaxed">{taskStatus.error}</p>
+            </div>
+          )}
+        </div>
+      )}
 
       {!isToolTask && stats && (
         <div className="grid grid-cols-2 gap-2.5">

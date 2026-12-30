@@ -20,6 +20,8 @@ export interface CourseListPanelProps {
   onReload?: () => void;
   isLinkMode?: boolean;
   linkModeHint?: string;
+  isDesktopDual?: boolean;
+  onOpenLinkConfig?: () => void;
   className?: string;
 }
 
@@ -81,7 +83,9 @@ export function CourseListPanel({
   loadError = '',
   onReload,
   isLinkMode = false,
-  linkModeHint = '当前为按链接执行模式，无需勾选课程，请在右侧粘贴链接',
+  linkModeHint = '当前为按链接执行模式，无需勾选课程，请在配置面板粘贴链接',
+  isDesktopDual = true,
+  onOpenLinkConfig,
   className = '',
 }: CourseListPanelProps) {
   const [query, setQuery] = useState('');
@@ -163,7 +167,7 @@ export function CourseListPanel({
     enabled: canSelect && !isLinkMode && filteredCourses.length > 0,
   });
 
-  const shouldVirtualize = filteredCourses.length > VIRTUALIZE_THRESHOLD;
+  const shouldVirtualize = isDesktopDual && filteredCourses.length > VIRTUALIZE_THRESHOLD;
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual hook is standard for large lists
   const virtualizer = useVirtualizer({
     count: shouldVirtualize ? filteredCourses.length : 0,
@@ -190,6 +194,7 @@ export function CourseListPanel({
         canSelect={canSelect}
         isLinkMode={isLinkMode}
         linkModeHint={linkModeHint}
+        onOpenLinkConfig={onOpenLinkConfig}
         query={query}
         onQueryChange={setQuery}
         searchInputRef={searchInputRef}
@@ -287,6 +292,8 @@ export function CourseListPanel({
               return (
                 <div
                   key={rowKey}
+                  data-index={virtualRow.index}
+                  ref={virtualizer.measureElement}
                   role="listitem"
                   style={{
                     position: 'absolute',

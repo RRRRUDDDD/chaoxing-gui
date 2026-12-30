@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { UNSAFE_DataRouterContext, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, Layers, RefreshCw } from 'lucide-react';
 import {
@@ -92,10 +92,22 @@ export function SettingsPage() {
   const showMobileIndex = isCompact && !hasExplicitValidTab;
   const activeMeta = navItems.find((item) => item.id === activeTab) || navItems[0];
 
+  const activeTabRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'nearest', inline: 'center' });
+  }, [activeTab]);
+
   const configuredProviderCount = useMemo(
-    () => (draft.aiDraft?.platforms || []).filter(
-      (p) => p.enabled !== false && (p.id === 'ollama' || Boolean(String(p.apiKey || '').trim())),
-    ).length,
+    () => (draft.aiDraft?.platforms || []).filter((p) => {
+      if (p.enabled === false) return false;
+      if (p.id === 'ollama') {
+        const baseUrl = String(p.baseUrl || '').trim();
+        const hasEnabledModel = Array.isArray(p.models) && p.models.some((m) => m.enabled !== false);
+        const hasCustomUrl = Boolean(baseUrl) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
+        return hasEnabledModel && (hasCustomUrl || Boolean(String(p.apiKey || '').trim()));
+      }
+      return Boolean(String(p.apiKey || '').trim());
+    }).length,
     [draft.aiDraft?.platforms],
   );
 
@@ -275,22 +287,9 @@ export function SettingsPage() {
         <>
           <WorkspaceBar data-testid="settings-workspace-bar">
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              {isCompact && hasExplicitValidTab && (
-                <Button
-                  type="button"
-                  variant="text"
-                  size="sm"
-                  onClick={() => navigate('/settings')}
-                  className="-ml-1.5 h-8 shrink-0 px-2"
-                >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                  <span>设置</span>
-                </Button>
-              )}
-
               <nav
                 aria-label="设置分类导航"
-                className="no-scrollbar flex max-w-full min-w-0 items-center overflow-x-auto"
+                className="no-scrollbar scroll-fade-x flex max-w-full min-w-0 items-center overflow-x-auto"
               >
                 <WorkspacePillTrack>
                   {navItems.map((item) => {
@@ -300,13 +299,14 @@ export function SettingsPage() {
                     return (
                       <button
                         key={item.id}
+                        ref={active ? activeTabRef : undefined}
                         type="button"
                         aria-current={active ? 'page' : undefined}
                         onClick={() => navigate(item.path)}
                         className={workspacePillTabClass(active)}
                       >
                         <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>{item.label}</span>
+                        <span>{isCompact ? item.shortLabel : item.label}</span>
                         {dirty && (
                           <>
                             <span

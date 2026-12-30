@@ -6,11 +6,12 @@ import {
   Play,
   Power,
   ScanFace,
+  ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
 import { Button } from '../../components/ui';
 import { cn } from '../../lib/utils';
-import { useTaskStore } from '../../stores';
+import { selectCaptchaPrompt, useTaskStore } from '../../stores';
 
 export interface MobileCoursesBarTaskData {
   current_course?: string;
@@ -69,15 +70,18 @@ export function MobileCoursesBar({
 }: MobileCoursesBarProps) {
   const storeIsRunning = useTaskStore((s) => s.isRunning);
   const storePendingFaceVerify = useTaskStore((s) => s.pendingFaceVerify);
+  const storePendingCaptcha = useTaskStore(selectCaptchaPrompt);
   const storePendingQuizReview = useTaskStore((s) => s.pendingQuizReview);
   const storeScheduledShutdown = useTaskStore((s) => s.scheduledShutdown);
   const storeTaskData = useTaskStore((s) => s.taskData);
   const storeLastActiveCourse = useTaskStore((s) => s.lastActiveCourse);
   const storeRestoreFaceVerify = useTaskStore((s) => s.restoreFaceVerify);
+  const storeRestoreCaptcha = useTaskStore((s) => s.restoreCaptcha);
   const storeRestoreQuizReview = useTaskStore((s) => s.restoreQuizReview);
 
   const isRunning = isRunningProp ?? storeIsRunning;
   const pendingFaceVerify = pendingFaceVerifyProp !== undefined ? pendingFaceVerifyProp : storePendingFaceVerify;
+  const pendingCaptcha = storePendingCaptcha;
   const pendingQuizReview = pendingQuizReviewProp !== undefined ? pendingQuizReviewProp : storePendingQuizReview;
   const scheduledShutdown = scheduledShutdownProp !== undefined ? scheduledShutdownProp : storeScheduledShutdown;
   const taskData = taskDataProp !== undefined ? taskDataProp : storeTaskData;
@@ -87,8 +91,9 @@ export function MobileCoursesBar({
   const bottomOffsetClass = isCompact
     ? 'bottom-[calc(var(--app-mobile-nav-height,76px)+env(safe-area-inset-bottom,0px))]'
     : 'bottom-0 pb-safe';
+  const hasInterrupt = Boolean(scheduledShutdown || pendingFaceVerify || pendingCaptcha || pendingQuizReview);
 
-  if (isRunning) {
+  if (isRunning || hasInterrupt) {
     let toneCls = 'bg-secondary-container text-on-secondary-container';
     let Icon = Loader2;
     let iconCls = 'h-4 w-4 shrink-0 animate-spin';
@@ -104,6 +109,14 @@ export function MobileCoursesBar({
       iconCls = 'h-4 w-4 shrink-0';
       title = '自动关机倒计时已启动';
       actionLabel = '查看或取消';
+    } else if (pendingCaptcha) {
+      barState = 'captcha';
+      toneCls = 'bg-error-container text-on-error-container';
+      Icon = ShieldAlert;
+      iconCls = 'h-4 w-4 shrink-0';
+      title = '图片验证码等待输入';
+      actionLabel = '去验证';
+      onClick = storeRestoreCaptcha;
     } else if (pendingFaceVerify) {
       barState = 'face-verify';
       toneCls = 'bg-error-container text-on-error-container';
@@ -134,7 +147,7 @@ export function MobileCoursesBar({
         data-bar-mode="running"
         data-bar-state={barState}
         className={cn(
-          'fixed inset-x-0 z-20 border-t border-outline-variant/40 bg-app-canvas px-3 py-2',
+          'fixed inset-x-0 z-30 border-t border-outline-variant/40 bg-app-canvas px-3 py-2',
           bottomOffsetClass,
         )}
       >
@@ -165,7 +178,7 @@ export function MobileCoursesBar({
       data-testid="mobile-courses-bar"
       data-bar-mode="idle"
       className={cn(
-        'fixed inset-x-0 z-20 border-t border-outline-variant/40 bg-app-canvas px-3 py-2',
+        'fixed inset-x-0 z-30 border-t border-outline-variant/40 bg-app-canvas px-3 py-2',
         bottomOffsetClass,
       )}
     >

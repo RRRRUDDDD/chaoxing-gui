@@ -43,6 +43,7 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const isTouchingRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -88,7 +89,9 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (container && following) container.scrollTop = container.scrollHeight;
+    if (container && following && !isTouchingRef.current) {
+      container.scrollTop = container.scrollHeight;
+    }
   }, [lastSeq, displayLogs.length, following]);
 
   const unseenCount = useMemo(() => {
@@ -163,29 +166,48 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
     }
   }, [filtered]);
 
-  const renderLogRow = (item: DisplayLogEntry, idx: number) => (
-    <div
-      key={item.seq}
-      className="group flex items-start gap-2.5 px-3 py-1 font-mono text-xs leading-relaxed text-log-fg hover:bg-white/[0.04]"
-    >
-      <span aria-hidden="true" className={cn('mt-1.5 h-3 w-[3px] shrink-0 rounded-full', item.bar)} />
-      <span className="shrink-0 text-log-muted tnum">[{item.time}]</span>
-      <span className="shrink-0 text-log-muted">[{item.level}]</span>
-      <span className={cn('selectable-content min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]', item.color)}>
-        <HighlightedText text={item.message} query={query} />
-      </span>
-      {item.level === 'error' && (
-        <button
-          type="button"
-          onClick={() => openErrorLogInCopilot(displayLogs, item, idx)}
-          className="md-state-layer inline-flex shrink-0 items-center gap-1 rounded-full bg-error-container/90 px-2.5 py-0.5 font-sans text-[11px] font-medium text-on-error-container"
+  const renderLogRow = (item: DisplayLogEntry, idx: number) => {
+    if (item.level === 'error') {
+      return (
+        <div
+          key={item.seq}
+          className="group flex flex-col gap-1 px-3 py-1.5 font-mono text-xs leading-relaxed text-log-fg hover:bg-white/[0.04] sm:flex-row sm:items-start sm:gap-2.5 sm:py-1"
         >
-          <Bot className="h-3 w-3" aria-hidden="true" />
-          <span>问 AI 排查</span>
-        </button>
-      )}
-    </div>
-  );
+          <div className="flex items-center justify-between gap-2 sm:contents">
+            <div className="flex min-w-0 items-center gap-2 sm:contents">
+              <span aria-hidden="true" className={cn('h-3 w-[3px] shrink-0 rounded-full sm:mt-1.5', item.bar)} />
+              <span className="shrink-0 text-log-muted tnum">[{item.time}]</span>
+              <span className="shrink-0 text-log-muted">[{item.level}]</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => openErrorLogInCopilot(displayLogs, item, idx)}
+              className="md-state-layer inline-flex shrink-0 items-center gap-1 rounded-full bg-error-container/90 px-2.5 py-0.5 font-sans text-[11px] font-medium text-on-error-container sm:order-last"
+            >
+              <Bot className="h-3 w-3" aria-hidden="true" />
+              <span>问 AI 排查</span>
+            </button>
+          </div>
+          <span className={cn('selectable-content min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] pl-3 sm:pl-0', item.color)}>
+            <HighlightedText text={item.message} query={query} />
+          </span>
+        </div>
+      );
+    }
+    return (
+      <div
+        key={item.seq}
+        className="group flex items-start gap-2.5 px-3 py-1 font-mono text-xs leading-relaxed text-log-fg hover:bg-white/[0.04]"
+      >
+        <span aria-hidden="true" className={cn('mt-1.5 h-3 w-[3px] shrink-0 rounded-full', item.bar)} />
+        <span className="shrink-0 text-log-muted tnum">[{item.time}]</span>
+        <span className="shrink-0 text-log-muted">[{item.level}]</span>
+        <span className={cn('selectable-content min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]', item.color)}>
+          <HighlightedText text={item.message} query={query} />
+        </span>
+      </div>
+    );
+  };
 
   return (
     <section
@@ -221,7 +243,7 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
             placeholder="搜索日志关键词"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="h-8 rounded-full bg-surface-container-high pl-8 text-xs"
+            className="h-9 rounded-full bg-surface-container-high pl-8 text-base [@media(pointer:fine)]:h-8 [@media(pointer:fine)]:text-xs"
           />
         </div>
 
@@ -249,6 +271,9 @@ export const ExecutionLogViewer = memo(function ExecutionLogViewer({
           aria-live="off"
           tabIndex={0}
           onScroll={handleScroll}
+          onTouchStart={() => { isTouchingRef.current = true; }}
+          onTouchEnd={() => { isTouchingRef.current = false; }}
+          onTouchCancel={() => { isTouchingRef.current = false; }}
           className={cn(
             'overflow-y-auto overscroll-contain py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
             fillHeight ? 'min-h-[14rem] flex-1' : 'min-h-[10rem] max-h-[clamp(18rem,48vh,40rem)]',

@@ -1,5 +1,14 @@
-import { memo } from 'react';
-import { AlertTriangle, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
+import { memo, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Loader2, MessageSquare, RefreshCw, X, ZoomIn } from 'lucide-react';
+
+function normalizeQuestionImageUrl(raw: string): string {
+  const url = String(raw || '').trim();
+  if (/^http:\/\/([^/]+\.)?(chaoxing\.com|ananas\.chaoxing\.com)(\/|$)/i.test(url)) {
+    return url.replace(/^http:\/\//i, 'https://');
+  }
+  return url;
+}
 import { Badge, Button, Input, Textarea } from '../../components/ui';
 import { cn } from '../../lib/utils';
 import { QuizReanswerPanel } from './QuizReanswerPanel';
@@ -79,6 +88,16 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
   const options = Array.isArray(q.options) ? q.options : [];
   const blankCount = Number(q.blank_count) || 1;
   const isReanswering = reanswerState?.status === 'loading';
+  const [zoomedImg, setZoomedImg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!zoomedImg) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomedImg(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedImg]);
 
   return (
     <article
@@ -135,15 +154,58 @@ export const QuizQuestionCard = memo(function QuizQuestionCard({
 
       {Array.isArray(q.images) && q.images.length > 0 && (
         <div className="flex flex-wrap gap-2">
-          {q.images.map((src, idx) => (
-            <img
-              key={`${q.id}-img-${idx}`}
-              src={src}
-              alt={`第 ${displayIndex} 题配图 ${idx + 1}`}
-              className="max-h-32 rounded-[10px] border border-outline-variant/60 object-contain"
-            />
-          ))}
+          {q.images.map((rawSrc, idx) => {
+            const src = normalizeQuestionImageUrl(rawSrc);
+            return (
+              <button
+                key={`${q.id}-img-${idx}`}
+                type="button"
+                onClick={() => setZoomedImg(src)}
+                aria-label={`放大查看第 ${displayIndex} 题配图 ${idx + 1}`}
+                className="group relative overflow-hidden rounded-[10px] border border-outline-variant/60 bg-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <img
+                  src={src}
+                  alt={`第 ${displayIndex} 题配图 ${idx + 1}`}
+                  className="max-h-32 object-contain"
+                />
+                <span className="pointer-events-none absolute bottom-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white opacity-85 transition-opacity group-hover:opacity-100">
+                  <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+              </button>
+            );
+          })}
         </div>
+      )}
+
+      {zoomedImg && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="放大查看题目配图"
+          className="fixed inset-0 z-[72] flex items-center justify-center bg-black/85 p-4"
+        >
+          <button
+            type="button"
+            aria-label="关闭背景遮罩"
+            onClick={() => setZoomedImg(null)}
+            className="absolute inset-0 h-full w-full cursor-default bg-transparent"
+          />
+          <button
+            type="button"
+            aria-label="关闭大图预览"
+            onClick={() => setZoomedImg(null)}
+            className="absolute right-4 top-4 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+          <img
+            src={zoomedImg}
+            alt={`第 ${displayIndex} 题放大配图`}
+            className="relative z-10 max-h-[88dvh] max-w-[94vw] rounded-[12px] object-contain"
+          />
+        </div>,
+        document.body,
       )}
 
       {q.type === 'single' && options.length > 0 ? (

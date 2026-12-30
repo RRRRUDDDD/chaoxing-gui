@@ -31,6 +31,7 @@ export interface CourseListToolbarProps {
   canSelect: boolean;
   isLinkMode: boolean;
   linkModeHint: string;
+  onOpenLinkConfig?: () => void;
   query: string;
   onQueryChange: (value: string) => void;
   searchInputRef?: Ref<HTMLInputElement>;
@@ -103,6 +104,7 @@ export function CourseListToolbar({
   canSelect,
   isLinkMode,
   linkModeHint,
+  onOpenLinkConfig,
   query,
   onQueryChange,
   searchInputRef,
@@ -377,10 +379,22 @@ export function CourseListToolbar({
         <div className="min-w-0 shrink-0 border-b border-outline-variant/40 px-3.5 py-2.5 sm:px-5">
           <div
             role="status"
-            className="flex items-center gap-2.5 rounded-[14px] bg-secondary-container/60 px-3.5 py-2.5 text-[13px] text-on-secondary-container"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] bg-secondary-container/60 px-3.5 py-2.5 text-[13px] text-on-secondary-container"
           >
-            <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{linkModeHint}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">{linkModeHint}</span>
+            </span>
+            {onOpenLinkConfig && (
+              <button
+                type="button"
+                onClick={onOpenLinkConfig}
+                className="md-state-layer inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-primary px-3 text-xs font-medium text-on-primary"
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>粘贴链接</span>
+              </button>
+            )}
           </div>
         </div>
       )}

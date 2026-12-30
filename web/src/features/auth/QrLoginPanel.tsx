@@ -5,15 +5,32 @@ import {
   Download,
   QrCode,
   RefreshCw,
+  Share2,
   Smartphone,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, LinearProgress } from '../../components/ui';
-import { useIsMobileSheet } from '../../hooks';
+import { useIsMobileSheet, useMediaQuery } from '../../hooks';
 import { isAndroidShell } from '../../lib/androidBridge';
 import { downloadDataUrlFile } from '../../lib/downloadFile';
 import { loginLabels } from '../../lib/uiText';
 import type { QrState } from './useQrLogin';
+
+async function tryShareDataUrlImage(dataUrl: string, filename: string, title: string): Promise<boolean> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false;
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    const file = new File([blob], filename, { type: blob.type || 'image/png' });
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+      return false;
+    }
+    await navigator.share({ files: [file], title });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface QrLoginPanelProps {
   qrState: QrState;
@@ -35,8 +52,18 @@ export function QrLoginPanel({
   onRefresh,
 }: QrLoginPanelProps) {
   const isMobile = useIsMobileSheet();
+  const isTouch = useMediaQuery('(pointer: coarse)', false);
   const androidShell = isAndroidShell();
-  const [downloadHint, setDownloadHint] = useState('');
+  const [downloadHintState, setDownloadHintState] = useState<{ key: string; text: string }>({
+    key: '',
+    text: '',
+  });
+  const downloadHint = downloadHintState.key === qrImage ? downloadHintState.text : '';
+  const setDownloadHint = (text: string) => setDownloadHintState({ key: qrImage, text });
+  const showMobileSaveControls = isMobile || isTouch || androidShell;
+  const canWebShare = !androidShell
+    && typeof navigator !== 'undefined'
+    && typeof navigator.share === 'function';
 
   const qrErrId = 'qr-login-error';
   const showOverlay = qrState === 'expired' || qrState === 'cancelled';
@@ -46,7 +73,6 @@ export function QrLoginPanel({
     const ext = /^data:image\/jpeg(?:;|,)/i.test(qrImage) ? 'jpg' : 'png';
     const result = await downloadDataUrlFile(qrImage, `chaoxing-login-qr.${ext}`, {
       target: 'gallery',
-      revokeDelayMs: 1500,
     });
     if (result.via === 'android') {
       if (result.ok) {
@@ -87,7 +113,7 @@ export function QrLoginPanel({
       )}
 
       {/* 纯 #FFFFFF 静区容器：无论浅色还是暗色主题强锁纯白背景与 12px 静区 */}
-      <div className="relative flex h-52 w-52 items-center justify-center overflow-hidden rounded-[16px] border border-outline-variant/60 bg-[#FFFFFF] p-3">
+      <div className="relative flex h-52 w-52 items-center justify-center overflow-hidden rounded-[16px] border border-outline-variant/60 bg-[#FFFFFF] p-3 [@media(max-height:500px)]:h-40 [@media(max-height:500px)]:w-40">
         {qrState === 'loading' && (
           <div className="flex w-full flex-col items-center gap-3 px-4 text-center text-[#444746]">
             <LinearProgress indeterminate ariaLabel="正在获取二维码" />
@@ -158,12 +184,29 @@ export function QrLoginPanel({
         </p>
       )}
 
-      {(isMobile || androidShell) && qrImage && qrState === 'waiting' && (
+      {showMobileSaveControls && qrImage && qrState === 'waiting' && (
         <div className="flex w-full flex-col items-center gap-2 rounded-[16px] bg-surface-container-low px-3.5 py-3 text-center">
-          <Button type="button" variant="tonal" size="sm" onClick={() => void handleSaveQrImage()}>
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>保存二维码图片</span>
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" variant="tonal" size="sm" onClick={() => void handleSaveQrImage()}>
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>保存二维码图片</span>
+            </Button>
+            {canWebShare && (
+              <Button
+                type="button"
+                variant="outlined"
+                size="sm"
+                onClick={async () => {
+                  const ext = /^data:image\/jpeg(?:;|,)/i.test(qrImage) ? 'jpg' : 'png';
+                  const ok = await tryShareDataUrlImage(qrImage, `chaoxing-login-qr.${ext}`, '学习通登录二维码');
+                  if (ok) setDownloadHint('已呼起系统分享，可选择「存储图像」至相册');
+                }}
+              >
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>分享 / 存图</span>
+              </Button>
+            )}
+          </div>
           <p className="text-xs leading-relaxed text-on-surface-variant">
             {downloadHint || '也可长按上方二维码保存至相册，再打开学习通 APP → 扫一扫 → 选择相册图片'}
           </p>

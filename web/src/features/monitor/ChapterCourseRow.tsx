@@ -160,28 +160,39 @@ export const ChapterCourseRow = memo(function ChapterCourseRow({
           type="button"
           onClick={() => onToggle(course.id)}
           aria-expanded={open}
-          className="md-state-layer flex w-full items-center gap-3 px-4 py-3.5 text-left"
+          className="md-state-layer flex w-full flex-col gap-2 px-4 py-3.5 text-left sm:flex-row sm:items-center sm:gap-3"
         >
-          <StatusIcon status={course.status} />
-          <span className="min-w-0 flex-1 break-words text-sm font-medium text-on-surface" title={course.title}>
-            {course.title}
-          </span>
-          <span className={cn('shrink-0 text-xs font-medium', statusToneClass(course.status))}>
-            {(course.status && labelsMap[course.status]) || '等待中'}
-          </span>
-          {total > 0 && (
-            <Badge variant="neutral" size="sm" className="tnum">
-              {doneCount} / {total} 章节
-            </Badge>
-          )}
-          {homeworks.length > 0 && (
-            <Badge variant="warning" size="sm" className="tnum">
-              独立作业 {savedHomeworks} / {homeworks.length}
-            </Badge>
-          )}
-          {open
-            ? <ChevronDown className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
-            : <ChevronRight className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />}
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <StatusIcon status={course.status} />
+            <span className="min-w-0 flex-1 break-words text-sm font-medium text-on-surface" title={course.title}>
+              {course.title}
+            </span>
+            <span className="sm:hidden">
+              {open
+                ? <ChevronDown className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
+                : <ChevronRight className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-7 sm:shrink-0 sm:pl-0">
+            <span className={cn('shrink-0 text-xs font-medium', statusToneClass(course.status))}>
+              {(course.status && labelsMap[course.status]) || '等待中'}
+            </span>
+            {total > 0 && (
+              <Badge variant="neutral" size="sm" className="tnum">
+                {doneCount} / {total} 章节
+              </Badge>
+            )}
+            {homeworks.length > 0 && (
+              <Badge variant="warning" size="sm" className="tnum">
+                独立作业 {savedHomeworks} / {homeworks.length}
+              </Badge>
+            )}
+            <span className="hidden sm:inline-flex">
+              {open
+                ? <ChevronDown className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />
+                : <ChevronRight className="h-4 w-4 shrink-0 text-on-surface-variant" aria-hidden="true" />}
+            </span>
+          </div>
         </button>
       ) : (
         <div className="flex w-full items-center gap-3 px-4 py-3.5 text-left">

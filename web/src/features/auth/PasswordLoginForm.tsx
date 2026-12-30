@@ -1,6 +1,8 @@
 import { useState, type FormEvent, type Ref } from 'react';
 import { AlertCircle, Eye, EyeOff, Loader2, LogIn, RefreshCw } from 'lucide-react';
 import { Button, Input, Label } from '../../components/ui';
+import { isAndroidShell } from '../../lib/androidBridge';
+import { useCapabilities } from '../../lib/capabilities';
 import { loginLabels } from '../../lib/uiText';
 
 export interface PasswordLoginFormProps {
@@ -29,6 +31,8 @@ export function PasswordLoginForm({
   inputRef,
 }: PasswordLoginFormProps) {
   const [showPassword, setShowPassword] = useState(false);
+  const { is_android: isAndroid } = useCapabilities();
+  const isTouchMobile = isAndroid || isAndroidShell() || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches));
   const errId = 'login-password-error';
 
   return (
@@ -44,7 +48,11 @@ export function PasswordLoginForm({
           ref={inputRef}
           type="text"
           inputMode="tel"
+          enterKeyHint="next"
           autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           placeholder="请输入手机号"
           value={username}
           disabled={loading}
@@ -60,7 +68,11 @@ export function PasswordLoginForm({
           <Input
             id="password"
             type={showPassword ? 'text' : 'password'}
+            enterKeyHint="done"
             autoComplete="current-password"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             placeholder="请输入密码"
             value={password}
             disabled={loading}
@@ -99,7 +111,9 @@ export function PasswordLoginForm({
           {isTransientError && onRetry && (
             <div className="flex items-center justify-between gap-2 pl-6">
               <span className="text-xs opacity-90">
-                可排查 Watt Toolkit、代理或杀软 HTTPS 扫描后重试
+                {isTouchMobile
+                  ? '请检查手机网络、代理或 VPN 设置后重试'
+                  : '可排查 Watt Toolkit、代理或杀软 HTTPS 扫描后重试'}
               </span>
               <Button
                 type="button"
